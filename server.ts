@@ -395,7 +395,7 @@ function startServer() {
   const app = express();
   app.use(express.json({ limit: '30mb' }));
 
-  // Safely serve categorized uploaded images from data/uploads/:category/:filename
+  // Safely serve categorized uploaded files from data/uploads/:category/:filename
   app.get('/uploads/:category/:filename', (req: Request, res: Response) => {
     const category = String(req.params.category || '').trim().toLowerCase();
     if (!(UPLOAD_CATEGORIES as readonly string[]).includes(category)) {
@@ -403,7 +403,11 @@ function startServer() {
       return;
     }
     const safeName = path.basename(String(req.params.filename || ''));
-    if (!safeName || !/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp)$/.test(safeName)) {
+    const validPattern =
+      category === 'documents'
+        ? /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf)$/
+        : /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp)$/;
+    if (!safeName || !validPattern.test(safeName)) {
       res.status(404).end();
       return;
     }
@@ -413,6 +417,7 @@ function startServer() {
       res.status(404).end();
       return;
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.sendFile(resolved);
   });
 

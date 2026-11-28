@@ -94,6 +94,9 @@ if ($bootstrapJson === false) {
         </div>
       </header>
 
+      <!-- Home News Ticker Bar -->
+      <div id="homeNewsTickerBar" class="news-ticker-bar hidden"></div>
+
       <!-- Workspace Body -->
       <div class="workspace">
         <aside id="appSidebar" class="sidebar">
@@ -103,10 +106,18 @@ if ($bootstrapJson === false) {
               <button type="button" id="btnHideSidebarInner" class="sidebar-hide-btn desktop-only">◧ ซ่อน</button>
             </div>
             <nav id="sidebarNav" class="sidebar-nav"></nav>
+
+            <div id="sidebarLoginSection" class="sidebar-login-section"></div>
           </div>
 
           <div class="sidebar-account">
-            <div class="sidebar-account-label">สถานะของผู้ใช้</div>
+            <div class="sidebar-account-header">
+              <span class="sidebar-account-label">สถานะของผู้ใช้</span>
+              <span id="sidebarStatusBadge" class="sidebar-status-badge guest">
+                <span class="sidebar-status-dot"></span>
+                <span id="sidebarStatusBadgeText">ผู้เยี่ยมชม</span>
+              </span>
+            </div>
             <div id="sidebarAccountCard" class="account-card"></div>
           </div>
         </aside>
@@ -119,7 +130,7 @@ if ($bootstrapJson === false) {
       <!-- Footer -->
       <footer class="app-footer">
         <div class="footer-inner">
-          © พ.ศ. 2570 ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์
+          © ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์
         </div>
       </footer>
     </div>

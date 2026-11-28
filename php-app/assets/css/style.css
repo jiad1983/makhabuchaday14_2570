@@ -204,6 +204,68 @@ button, input, select, textarea {
   color: #d1fae5;
 }
 
+/* Home News Ticker Bar */
+.news-ticker-bar {
+  background: linear-gradient(90deg, #fffbeb, #fefce8 55%, #fff7ed);
+  border-bottom: 1px solid rgba(253, 230, 138, 0.9);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.news-ticker-inner {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 8px 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.news-ticker-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b, #f97316);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 700;
+  box-shadow: 0 1px 3px rgba(245, 158, 11, 0.28);
+}
+
+.news-ticker-viewport {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+@keyframes phpNewsTickerLoop {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.news-ticker-track {
+  display: flex;
+  width: max-content;
+  min-width: 200%;
+  animation: phpNewsTickerLoop 34s linear infinite;
+}
+
+.news-ticker-viewport:hover .news-ticker-track {
+  animation-play-state: paused;
+}
+
+.news-ticker-item {
+  flex-shrink: 0;
+  min-width: 50%;
+  padding-right: 64px;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: #78350f;
+}
+
 /* Workspace & Sidebar */
 .workspace {
   flex: 1;
@@ -344,45 +406,149 @@ button, input, select, textarea {
 }
 
 .sidebar-account {
+  margin-top: auto;
+  padding-top: 20px;
+  border-top: 1px solid #e2e8f0;
+}
+
+.sidebar-login-section {
   margin-top: 16px;
   padding-top: 16px;
   border-top: 1px solid #e2e8f0;
+}
+
+.sidebar-login-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 8px;
+}
+
+.sidebar-login-card {
+  border-radius: 16px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sidebar-account-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 10px;
 }
 
 .sidebar-account-label {
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
+  letter-spacing: 0.04em;
   color: #94a3b8;
-  padding: 0 8px 8px;
+}
+
+.sidebar-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  border: 1px solid;
+}
+
+.sidebar-status-badge.online {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
+.sidebar-status-badge.guest {
+  background: #f1f5f9;
+  color: #64748b;
+  border-color: #e2e8f0;
+}
+
+.sidebar-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.sidebar-status-badge.online .sidebar-status-dot {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+
+.sidebar-status-badge.guest .sidebar-status-dot {
+  background: #94a3b8;
 }
 
 .account-card {
-  border-radius: 16px;
-  background: linear-gradient(135deg, #f8fafc, rgba(255, 251, 235, 0.7));
+  border-radius: 18px;
+  background: #ffffff;
   border: 1px solid #e2e8f0;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.account-accent-bar {
+  height: 6px;
+  width: 100%;
+}
+
+.account-accent-bar.admin { background: linear-gradient(90deg, #f59e0b, #f97316, #f43f5e); }
+.account-accent-bar.manager { background: linear-gradient(90deg, #8b5cf6, #a855f7, #d946ef); }
+.account-accent-bar.registrar { background: linear-gradient(90deg, #6366f1, #3b82f6, #06b6d4); }
+.account-accent-bar.school { background: linear-gradient(90deg, #10b981, #14b8a6, #06b6d4); }
+.account-accent-bar.judge { background: linear-gradient(90deg, #0ea5e9, #3b82f6, #6366f1); }
+.account-accent-bar.guest { background: linear-gradient(90deg, #cbd5e1, #94a3b8, #cbd5e1); }
+
+.account-profile-wrap {
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
+.account-profile-wrap.admin { background: linear-gradient(180deg, rgba(255, 247, 237, 0.9), #ffffff); }
+.account-profile-wrap.manager { background: linear-gradient(180deg, rgba(245, 243, 255, 0.9), #ffffff); }
+.account-profile-wrap.registrar { background: linear-gradient(180deg, rgba(238, 242, 255, 0.9), #ffffff); }
+.account-profile-wrap.school { background: linear-gradient(180deg, rgba(236, 253, 245, 0.9), #ffffff); }
+.account-profile-wrap.judge { background: linear-gradient(180deg, rgba(240, 249, 255, 0.9), #ffffff); }
+.account-profile-wrap.guest { background: linear-gradient(180deg, rgba(248, 250, 252, 0.95), #ffffff); }
+
 .account-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
+}
+
+.account-avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
 }
 
 .account-avatar {
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
   color: #ffffff;
+  font-size: 18px;
   font-weight: 800;
-  flex-shrink: 0;
+  border: 2px solid #ffffff;
+  box-shadow: 0 6px 14px rgba(15, 23, 42, 0.12);
 }
 
 .account-avatar.admin { background: linear-gradient(135deg, #f59e0b, #ea580c); }
@@ -390,7 +556,108 @@ button, input, select, textarea {
 .account-avatar.registrar { background: linear-gradient(135deg, #6366f1, #4f46e5); }
 .account-avatar.school { background: linear-gradient(135deg, #10b981, #0d9488); }
 .account-avatar.judge { background: linear-gradient(135deg, #0ea5e9, #4f46e5); }
-.account-avatar.guest { background: #94a3b8; }
+.account-avatar.guest { background: linear-gradient(135deg, #94a3b8, #64748b); }
+
+.account-presence-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  border: 2px solid #ffffff;
+  background: #cbd5e1;
+}
+
+.account-presence-dot.online {
+  background: #10b981;
+}
+
+.account-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #1e293b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+
+.account-role-chip {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1px solid;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-role-chip.admin { background: #fff7ed; color: #c2410c; border-color: #fed7aa; }
+.account-role-chip.manager { background: #f5f3ff; color: #6d28d9; border-color: #ddd6fe; }
+.account-role-chip.registrar { background: #eef2ff; color: #4338ca; border-color: #c7d2fe; }
+.account-role-chip.school { background: #ecfdf5; color: #047857; border-color: #a7f3d0; }
+.account-role-chip.judge { background: #f0f9ff; color: #0369a1; border-color: #bae6fd; }
+.account-role-chip.guest { background: #f1f5f9; color: #475569; border-color: #e2e8f0; }
+
+.account-logout-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid #fecdd3;
+  background: rgba(255, 241, 242, 0.9);
+  color: #e11d48;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.account-logout-btn:hover {
+  background: #f43f5e;
+  border-color: #f43f5e;
+  color: #ffffff;
+}
+
+.account-roles-section {
+  padding: 10px;
+  background: #f8fafc;
+  border-top: 1px solid #f1f5f9;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.account-roles-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.account-roles-toggle:hover {
+  background: #eef2f6;
+  color: #334155;
+}
 
 .main-content {
   flex: 1;
@@ -838,10 +1105,113 @@ button, input, select, textarea {
 .acc-login-submenu {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding-top: 8px;
-  border-top: 1px solid #e2e8f0;
+  gap: 5px;
+  padding-top: 2px;
 }
+
+.acc-role-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: rgba(255, 255, 255, 0.9);
+  color: #475569;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.acc-role-btn:hover {
+  background: #ffffff;
+  color: #0f172a;
+  border-color: #e2e8f0;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+}
+
+.acc-role-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.acc-role-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.acc-role-btn:hover .acc-role-icon {
+  transform: scale(1.06);
+}
+
+.acc-role-icon.admin { background: #ffedd5; color: #ea580c; }
+.acc-role-icon.manager { background: #ede9fe; color: #7c3aed; }
+.acc-role-icon.registrar { background: #e0e7ff; color: #4f46e5; }
+.acc-role-icon.school { background: #d1fae5; color: #059669; }
+.acc-role-icon.judge { background: #e0f2fe; color: #0284c7; }
+
+.acc-role-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.acc-role-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.acc-role-using {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #475569;
+}
+
+.acc-role-using-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+}
+
+.acc-role-chevron {
+  font-size: 14px;
+  line-height: 1;
+  color: #94a3b8;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.acc-role-btn:hover .acc-role-chevron {
+  color: #475569;
+  transform: translateX(2px);
+}
+
+.acc-role-btn.active-admin { background: #fff7ed; color: #9a3412; border-color: #fed7aa; }
+.acc-role-btn.active-manager { background: #f5f3ff; color: #5b21b6; border-color: #ddd6fe; }
+.acc-role-btn.active-registrar { background: #eef2ff; color: #3730a3; border-color: #c7d2fe; }
+.acc-role-btn.active-school { background: #ecfdf5; color: #065f46; border-color: #a7f3d0; }
+.acc-role-btn.active-judge { background: #f0f9ff; color: #075985; border-color: #bae6fd; }
 .topbar-login-wrap {
   position: relative;
 }

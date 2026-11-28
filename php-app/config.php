@@ -10,7 +10,94 @@ define('EVENT_DATE_TH', 'วันพุธที่ 17 กุมภาพัน
 define('EVENT_TITLE_TH', 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570');
 define('EVENT_VENUE_TH', 'วัดหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
 
-define('UPLOAD_CATEGORIES', ['students', 'coaches', 'judges', 'backgrounds']);
+define('UPLOAD_CATEGORIES', ['students', 'coaches', 'judges', 'backgrounds', 'documents']);
+define('DOCUMENT_KEYS', ['suthibat', 'sitemap', 'schedule']);
+
+function getDefaultDocuments(): array
+{
+    return [
+        'suthibat' => [
+            'key' => 'suthibat',
+            'title' => '1. สูติบัตร',
+            'fileUrl' => '',
+            'fileName' => '',
+            'mimeType' => '',
+            'fileSize' => 0,
+            'updatedAt' => '',
+            'visible' => true,
+        ],
+        'sitemap' => [
+            'key' => 'sitemap',
+            'title' => '2. แผนผังจัดงาน',
+            'fileUrl' => '',
+            'fileName' => '',
+            'mimeType' => '',
+            'fileSize' => 0,
+            'updatedAt' => '',
+            'visible' => true,
+        ],
+        'schedule' => [
+            'key' => 'schedule',
+            'title' => '3. กำหนดการ',
+            'fileUrl' => '',
+            'fileName' => '',
+            'mimeType' => '',
+            'fileSize' => 0,
+            'updatedAt' => '',
+            'visible' => true,
+        ],
+    ];
+}
+
+function mergeDocumentsMap(array $rawDocs): array
+{
+    $defaults = getDefaultDocuments();
+    foreach (DOCUMENT_KEYS as $k) {
+        if (!empty($rawDocs[$k]) && is_array($rawDocs[$k])) {
+            $item = $rawDocs[$k];
+            $defaults[$k] = [
+                'key' => $k,
+                'title' => $defaults[$k]['title'],
+                'fileUrl' => trim((string)($item['fileUrl'] ?? '')),
+                'fileName' => trim((string)($item['fileName'] ?? '')),
+                'mimeType' => trim((string)($item['mimeType'] ?? '')),
+                'fileSize' => max(0, (int)($item['fileSize'] ?? 0)),
+                'updatedAt' => trim((string)($item['updatedAt'] ?? '')),
+                'visible' => array_key_exists('visible', $item) ? (bool)$item['visible'] : true,
+            ];
+        }
+    }
+    return $defaults;
+}
+
+function getDefaultNewsTicker(): array
+{
+    return [
+        'enabled' => true,
+        'text' => 'ขอเชิญชวนสถานศึกษาในเขตอำเภอศีขรภูมิ ส่งนักเรียนเข้าร่วมการแข่งขันทักษะทางพระพุทธศาสนา เนื่องในเทศกาลวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570 ณ วัดจอมพระ • ติดตามตารางการแข่งขัน ดาวน์โหลดเอกสาร และตรวจสอบประกาศผลคะแนนได้ผ่านระบบนี้',
+    ];
+}
+
+function mergeNewsTicker($raw): array
+{
+    $def = getDefaultNewsTicker();
+    if (!is_array($raw)) {
+        return $def;
+    }
+    $enabled = array_key_exists('enabled', $raw) ? (bool)$raw['enabled'] : $def['enabled'];
+    $text = array_key_exists('text', $raw)
+        ? trim((string)preg_replace('/\s+/u', ' ', (string)$raw['text']))
+        : $def['text'];
+    if (function_exists('mb_substr')) {
+        $text = mb_substr($text, 0, 800, 'UTF-8');
+    } else {
+        $text = substr($text, 0, 800);
+    }
+    return [
+        'enabled' => $enabled,
+        'text' => $text,
+    ];
+}
 
 function getStoreFiles(): array
 {
@@ -286,6 +373,7 @@ function getDbDefaults(): array
             'displayName' => 'ผู้ดูแลระบบ',
         ],
         'registrationOpen' => true,
+        'newsTicker' => getDefaultNewsTicker(),
         'menuPermissions' => [
             'student-card' => true,
             'coach-card' => true,
@@ -302,6 +390,7 @@ function getDbDefaults(): array
             'judgeCardBgUrl' => '',
             'certBgUrl' => '',
         ],
+        'documents' => getDefaultDocuments(),
         'schools' => [],
         'judges' => [],
         'managers' => [],
@@ -345,6 +434,7 @@ function createInitialDb(): array
             'displayName' => 'ผู้ดูแลระบบ',
         ],
         'registrationOpen' => true,
+        'newsTicker' => getDefaultNewsTicker(),
         'menuPermissions' => [
             'student-card' => true,
             'coach-card' => true,
@@ -539,6 +629,7 @@ function createInitialDb(): array
         'customCriteriaByComp' => $criteriaMap,
         'managers' => [],
         'registrars' => [],
+        'documents' => getDefaultDocuments(),
     ];
 }
 
@@ -582,6 +673,8 @@ function hydrateDbShape(array $decoded): array
     $decoded['schedules'] = array_merge($defaults['schedules'], is_array($decoded['schedules'] ?? null) ? $decoded['schedules'] : []);
     $decoded['menuPermissions'] = array_merge($defaults['menuPermissions'], is_array($decoded['menuPermissions'] ?? null) ? $decoded['menuPermissions'] : []);
     $decoded['backgrounds'] = array_merge($defaults['backgrounds'], is_array($decoded['backgrounds'] ?? null) ? $decoded['backgrounds'] : []);
+    $decoded['documents'] = mergeDocumentsMap(is_array($decoded['documents'] ?? null) ? $decoded['documents'] : []);
+    $decoded['newsTicker'] = mergeNewsTicker($decoded['newsTicker'] ?? null);
     if (!isset($decoded['registrationOpen'])) {
         $decoded['registrationOpen'] = true;
     } else {
@@ -627,8 +720,10 @@ function loadDb(): array
         $combined = [
             'adminCredentials' => $sys['adminCredentials'] ?? null,
             'registrationOpen' => $sys['registrationOpen'] ?? true,
+            'newsTicker' => $sys['newsTicker'] ?? null,
             'menuPermissions' => $sys['menuPermissions'] ?? [],
             'backgrounds' => $sys['backgrounds'] ?? [],
+            'documents' => $sys['documents'] ?? [],
             'schools' => is_array($schools) ? $schools : [],
             'judges' => is_array($judges) ? $judges : [],
             'managers' => is_array($managers) ? $managers : [],
@@ -666,7 +761,7 @@ function loadDb(): array
 
 function normalizeJsonMaps(array $db): array
 {
-    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'customCriteriaByComp'];
+    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'documents', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'customCriteriaByComp'];
     foreach ($mapKeys as $k) {
         if (!isset($db[$k]) || (is_array($db[$k]) && count($db[$k]) === 0)) {
             $db[$k] = new stdClass();
@@ -687,8 +782,10 @@ function saveDb(array $db): bool
     $systemDoc = [
         'adminCredentials' => $normalized['adminCredentials'] ?? [],
         'registrationOpen' => (bool)($normalized['registrationOpen'] ?? true),
+        'newsTicker' => mergeNewsTicker($normalized['newsTicker'] ?? null),
         'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
         'backgrounds' => $asObj($normalized['backgrounds'] ?? []),
+        'documents' => $asObj($normalized['documents'] ?? getDefaultDocuments()),
     ];
     $scoresDoc = [
         'scores' => $asObj($normalized['scores'] ?? []),
@@ -795,9 +892,9 @@ function startAppSession(): void
         @session_save_path($sessionDir);
     }
 
-    $lifetime = 86400 * 365;
-    @ini_set('session.gc_maxlifetime', (string)$lifetime);
-    @ini_set('session.cookie_lifetime', (string)$lifetime);
+    $gcLifetime = 43200; // 12 hours server-side GC while browser stays open
+    @ini_set('session.gc_maxlifetime', (string)$gcLifetime);
+    @ini_set('session.cookie_lifetime', '0');
 
     $proto = strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''));
     $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
@@ -806,28 +903,28 @@ function startAppSession(): void
 
     if (PHP_VERSION_ID >= 70300) {
         @session_set_cookie_params([
-            'lifetime' => $lifetime,
+            'lifetime' => 0,
             'path' => '/',
             'httponly' => true,
             'samesite' => 'Lax',
             'secure' => $isHttps,
         ]);
     } else {
-        @session_set_cookie_params($lifetime, '/', '', $isHttps, true);
+        @session_set_cookie_params(0, '/', '', $isHttps, true);
     }
     @session_start();
 
     if (session_id() !== '') {
         if (PHP_VERSION_ID >= 70300) {
             @setcookie(session_name(), session_id(), [
-                'expires' => time() + $lifetime,
+                'expires' => 0,
                 'path' => '/',
                 'httponly' => true,
                 'samesite' => 'Lax',
                 'secure' => $isHttps,
             ]);
         } else {
-            @setcookie(session_name(), session_id(), time() + $lifetime, '/', '', $isHttps, true);
+            @setcookie(session_name(), session_id(), 0, '/', '', $isHttps, true);
         }
     }
 
@@ -1005,8 +1102,30 @@ function buildClientPayload(array $db, array $auth): array
             'displayName' => (string)($db['adminCredentials']['displayName'] ?? 'ผู้ดูแลระบบ'),
         ],
         'registrationOpen' => (bool)($db['registrationOpen'] ?? true),
+        'newsTicker' => mergeNewsTicker($db['newsTicker'] ?? null),
         'menuPermissions' => $asObj($db['menuPermissions'] ?? []),
         'backgrounds' => $asObj($db['backgrounds'] ?? []),
+        'documents' => (static function () use ($db, $role) {
+            $merged = mergeDocumentsMap(is_array($db['documents'] ?? null) ? $db['documents'] : []);
+            if ($role === 'admin') {
+                return $merged;
+            }
+            foreach (DOCUMENT_KEYS as $dk) {
+                if (isset($merged[$dk]) && empty($merged[$dk]['visible'])) {
+                    $merged[$dk] = [
+                        'key' => $dk,
+                        'title' => $merged[$dk]['title'],
+                        'fileUrl' => '',
+                        'fileName' => '',
+                        'mimeType' => '',
+                        'fileSize' => 0,
+                        'updatedAt' => '',
+                        'visible' => false,
+                    ];
+                }
+            }
+            return $merged;
+        })(),
         'schools' => $schoolsOut,
         'judges' => $judgesOut,
         'managers' => $managersOut,

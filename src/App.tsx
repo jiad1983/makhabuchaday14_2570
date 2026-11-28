@@ -53,10 +53,15 @@ import {
   Filter,
   Medal,
   UserX,
-  ClipboardCheck
+  ClipboardCheck,
+  ZoomIn,
+  ZoomOut,
+  Megaphone
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
+import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { PdfCanvasViewer } from './components/PdfCanvasViewer';
 
 // ============================================================================
 // 1. MASTER DATA, TYPES & CONSTANTS (รายการแข่งขัน 10 รายการ & ระดับชั้น)
@@ -160,6 +165,7 @@ const MANAGER_ALLOWED_MENUS = [
   'register',
   'competitions',
   'schedule',
+  'documents',
   'results',
   'judge-card',
   'judge-cert',
@@ -172,6 +178,7 @@ const REGISTRAR_ALLOWED_MENUS = [
   'home',
   'competitions',
   'schedule',
+  'documents',
   'competition-checkin'
 ];
 
@@ -260,6 +267,59 @@ type BackgroundKey =
   | 'coachCardBgUrl'
   | 'judgeCardBgUrl'
   | 'certBgUrl';
+
+type DocumentKey = 'suthibat' | 'sitemap' | 'schedule';
+
+interface AppDocumentItem {
+  key: DocumentKey;
+  title: string;
+  fileUrl: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  updatedAt: string;
+  visible: boolean;
+}
+
+const DOCUMENT_META_LIST: Array<{
+  key: DocumentKey;
+  orderLabel: string;
+  title: string;
+  subtitle: string;
+}> = [
+  {
+    key: 'suthibat',
+    orderLabel: 'เอกสารที่ 1',
+    title: '1. สูติบัตร',
+    subtitle: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และรายชื่อข้อมูลสำคัญประจำงาน'
+  },
+  {
+    key: 'sitemap',
+    orderLabel: 'เอกสารที่ 2',
+    title: '2. แผนผังจัดงาน',
+    subtitle: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม'
+  },
+  {
+    key: 'schedule',
+    orderLabel: 'เอกสารที่ 3',
+    title: '3. กำหนดการ',
+    subtitle: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด'
+  }
+];
+
+function createDefaultDocuments(): Record<DocumentKey, AppDocumentItem> {
+  return {
+    suthibat: { key: 'suthibat', title: '1. สูติบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    sitemap: { key: 'sitemap', title: '2. แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    schedule: { key: 'schedule', title: '3. กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
+  };
+}
+
+function formatDocumentBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '-';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 const LEGACY_LOCAL_KEYS = [
   'makhapuja_2570_dashboard_v1',
@@ -1600,10 +1660,65 @@ function buildPrintableHtmlDoc(
 
 const SESSION_TOKEN_KEY = 'mb_session_token';
 const ACTIVE_MENU_KEY = 'mb_active_menu';
+const TAB_ID_KEY = 'mb_tab_id';
+const OPEN_TABS_KEY = 'mb_open_tabs';
+const ALL_CLOSED_AT_KEY = 'mb_all_closed_at';
+
+function getNavigationType(): string {
+  try {
+    const entries = performance.getEntriesByType?.('navigation');
+    if (entries && entries.length > 0) {
+      return (entries[0] as PerformanceNavigationTiming).type || 'navigate';
+    }
+  } catch {
+    // ignore
+  }
+  return 'navigate';
+}
+
+function getOrCreateTabId(): string {
+  try {
+    let id = sessionStorage.getItem(TAB_ID_KEY) || '';
+    if (!id) {
+      id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      sessionStorage.setItem(TAB_ID_KEY, id);
+    }
+    return id;
+  } catch {
+    return `${Date.now()}_fallback`;
+  }
+}
+
+function readOpenTabsMap(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(OPEN_TABS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const now = Date.now();
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && now - v < 12 * 60 * 60 * 1000) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeOpenTabsMap(map: Record<string, number>): void {
+  try {
+    localStorage.setItem(OPEN_TABS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
 
 function readStoredSessionToken(): string {
   try {
-    return localStorage.getItem(SESSION_TOKEN_KEY) || sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
+    return sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
   } catch {
     return '';
   }
@@ -1612,9 +1727,9 @@ function readStoredSessionToken(): string {
 function persistSessionToken(token: string): void {
   if (!token) return;
   try {
-    localStorage.setItem(SESSION_TOKEN_KEY, token);
+    localStorage.removeItem(SESSION_TOKEN_KEY);
   } catch {
-    // ignore storage quota/privacy mode errors
+    // ignore
   }
   try {
     sessionStorage.setItem(SESSION_TOKEN_KEY, token);
@@ -1640,7 +1755,7 @@ function clearStoredSessionToken(): void {
 
 function readStoredActiveMenu(): string {
   try {
-    const saved = sessionStorage.getItem(ACTIVE_MENU_KEY) || localStorage.getItem(ACTIVE_MENU_KEY) || '';
+    const saved = sessionStorage.getItem(ACTIVE_MENU_KEY) || '';
     return saved && !saved.startsWith('login') ? saved : 'home';
   } catch {
     return 'home';
@@ -1652,6 +1767,11 @@ export default function App() {
   const restoreBackupInputRef = useRef<HTMLInputElement | null>(null);
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [isUploadingImage, setIsUploadingImage] = useState<boolean>(false);
+  const [documentsMap, setDocumentsMap] = useState<Record<DocumentKey, AppDocumentItem>>(() => createDefaultDocuments());
+  const [uploadingDocumentKey, setUploadingDocumentKey] = useState<DocumentKey | null>(null);
+  const [previewDocumentKey, setPreviewDocumentKey] = useState<DocumentKey | null>(null);
+  const [docPreviewZoom, setDocPreviewZoom] = useState<number>(1);
+  const [docPreviewPageCount, setDocPreviewPageCount] = useState<number>(0);
   const [isRestoringBackup, setIsRestoringBackup] = useState<boolean>(false);
   const [restoreConfirmData, setRestoreConfirmData] = useState<{
     filename: string;
@@ -1669,7 +1789,6 @@ export default function App() {
 
   // ---------------- Session & Navigation State ----------------
   // role: 'guest' | 'admin' | 'manager' | 'registrar' | 'school' | 'judge'
-  const [rememberLogin, setRememberLogin] = useState<boolean>(true);
   const [authSession, setAuthSession] = useState<AuthSession>({
     role: 'guest',
     userId: null,
@@ -2206,6 +2325,13 @@ export default function App() {
 
   // ---------------- System Settings & Backgrounds ----------------
   const [registrationOpen, setRegistrationOpen] = useState<boolean>(true);
+  const [newsTicker, setNewsTicker] = useState<{ enabled: boolean; text: string }>({
+    enabled: true,
+    text: 'ขอเชิญชวนสถานศึกษาในเขตอำเภอศีขรภูมิ ส่งนักเรียนเข้าร่วมการแข่งขันทักษะทางพระพุทธศาสนา เนื่องในเทศกาลวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570 ณ วัดจอมพระ • ติดตามตารางการแข่งขัน ดาวน์โหลดเอกสาร และตรวจสอบประกาศผลคะแนนได้ผ่านระบบนี้'
+  });
+  const [newsTickerDraftText, setNewsTickerDraftText] = useState<string>(
+    'ขอเชิญชวนสถานศึกษาในเขตอำเภอศีขรภูมิ ส่งนักเรียนเข้าร่วมการแข่งขันทักษะทางพระพุทธศาสนา เนื่องในเทศกาลวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570 ณ วัดจอมพระ • ติดตามตารางการแข่งขัน ดาวน์โหลดเอกสาร และตรวจสอบประกาศผลคะแนนได้ผ่านระบบนี้'
+  );
   const [menuPermissions, setMenuPermissions] = useState<Record<string, boolean>>({
     'student-card': true,
     'coach-card': true,
@@ -2276,6 +2402,7 @@ export default function App() {
   const [scoreEntryRound, setScoreEntryRound] = useState<SingingRound>('qualifying');
   const [scoreEntryDraft, setScoreEntryDraft] = useState<Record<string, Record<string, string>>>({});
   const [judgeScoringRound, setJudgeScoringRound] = useState<SingingRound>('qualifying');
+  const [judgeScoringSchoolFilter, setJudgeScoringSchoolFilter] = useState<string>('all');
   const [cardPrintLayout, setCardPrintLayout] = useState<'4-up' | '1-up'>('4-up');
   const [certRecipientType, setCertRecipientType] = useState<'student' | 'coach' | 'director'>('student');
   const [expandedScheduleKey, setExpandedScheduleKey] = useState<string | null>(null);
@@ -2534,6 +2661,14 @@ export default function App() {
     if (typeof srv.registrationOpen === 'boolean') {
       setRegistrationOpen(srv.registrationOpen);
     }
+    if (srv.newsTicker && typeof srv.newsTicker === 'object') {
+      const nextTicker = {
+        enabled: typeof srv.newsTicker.enabled === 'boolean' ? srv.newsTicker.enabled : true,
+        text: String(srv.newsTicker.text || '').trim()
+      };
+      setNewsTicker(nextTicker);
+      setNewsTickerDraftText(nextTicker.text);
+    }
     if (srv.menuPermissions && typeof srv.menuPermissions === 'object') {
       setMenuPermissions((prev) => ({ ...prev, ...srv.menuPermissions }));
     }
@@ -2543,6 +2678,25 @@ export default function App() {
       setCoachCardBgUrl(String(srv.backgrounds.coachCardBgUrl || ''));
       setJudgeCardBgUrl(String(srv.backgrounds.judgeCardBgUrl || ''));
       setCertBgUrl(String(srv.backgrounds.certBgUrl || ''));
+    }
+    if (srv.documents && typeof srv.documents === 'object') {
+      const mergedDocs = createDefaultDocuments();
+      (Object.keys(mergedDocs) as DocumentKey[]).forEach((docKey) => {
+        const rawItem = srv.documents[docKey];
+        if (rawItem && typeof rawItem === 'object') {
+          mergedDocs[docKey] = {
+            key: docKey,
+            title: mergedDocs[docKey].title,
+            fileUrl: String(rawItem.fileUrl || ''),
+            fileName: String(rawItem.fileName || ''),
+            mimeType: String(rawItem.mimeType || ''),
+            fileSize: Number(rawItem.fileSize || 0),
+            updatedAt: String(rawItem.updatedAt || ''),
+            visible: typeof rawItem.visible === 'boolean' ? rawItem.visible : true
+          };
+        }
+      });
+      setDocumentsMap(mergedDocs);
     }
     if (Array.isArray(srv.schools)) {
       setSchools(srv.schools);
@@ -2672,6 +2826,106 @@ export default function App() {
     }
   };
 
+  const resolvedPdfWorkerSrc = useMemo(() => {
+    if (!pdfWorkerUrl || /^https?:\/\//i.test(pdfWorkerUrl) || pdfWorkerUrl.startsWith('data:') || pdfWorkerUrl.startsWith('blob:')) {
+      return pdfWorkerUrl;
+    }
+    const basePath = getAppBasePath().replace(/\/$/, '');
+    if (basePath && pdfWorkerUrl.startsWith('/') && !pdfWorkerUrl.startsWith(`${basePath}/`)) {
+      return `${basePath}${pdfWorkerUrl}`;
+    }
+    return pdfWorkerUrl;
+  }, []);
+
+  const getDocumentEndpoint = (key: DocumentKey, download = false, version = ''): string => {
+    const base = getAppApiUrl(`/documents/${key}/file`);
+    const params: string[] = [];
+    if (download) params.push('download=1');
+    if (version) params.push(`v=${encodeURIComponent(version)}`);
+    return params.length > 0 ? `${base}?${params.join('&')}` : base;
+  };
+
+  const openDocumentPreview = (key: DocumentKey) => {
+    setDocPreviewZoom(1);
+    setDocPreviewPageCount(0);
+    setPreviewDocumentKey(key);
+  };
+
+  const handleUploadDocumentFile = async (key: DocumentKey, file?: File | null) => {
+    if (!file) return;
+    if (authSession.role !== 'admin') {
+      showToast('เฉพาะผู้ดูแลระบบเท่านั้นที่อัปโหลดเอกสารได้', 'error');
+      return;
+    }
+    if (file.size <= 0 || file.size > 15 * 1024 * 1024) {
+      showToast('ไฟล์เอกสารต้องมีขนาดไม่เกิน 15 MB', 'error');
+      return;
+    }
+    const lowerName = file.name.toLowerCase();
+    const isPdfOrImg =
+      file.type === 'application/pdf' ||
+      file.type.startsWith('image/') ||
+      /\.(pdf|png|jpe?g|gif|webp)$/i.test(lowerName);
+    if (!isPdfOrImg) {
+      showToast('รองรับเฉพาะไฟล์ PDF หรือรูปภาพ (PNG, JPG, GIF, WebP) เพื่อให้พรีวิวก่อนดาวน์โหลดได้', 'error');
+      return;
+    }
+
+    setUploadingDocumentKey(key);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์ที่เลือกได้'));
+        reader.readAsDataURL(file);
+      });
+      const res = await appApiCall('/admin/documents', {
+        key,
+        fileName: file.name,
+        dataUrl
+      });
+      showToast(res.message || 'อัปโหลดเอกสารเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดเอกสารได้', 'error');
+    } finally {
+      setUploadingDocumentKey(null);
+    }
+  };
+
+  const handleDeleteDocumentFile = async (key: DocumentKey) => {
+    if (authSession.role !== 'admin') return;
+    setUploadingDocumentKey(key);
+    try {
+      const res = await appApiCall('/admin/documents', { key, dataUrl: '' });
+      if (previewDocumentKey === key) {
+        setPreviewDocumentKey(null);
+      }
+      showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถลบไฟล์เอกสารได้', 'error');
+    } finally {
+      setUploadingDocumentKey(null);
+    }
+  };
+
+  const handleToggleDocumentVisibility = async (key: DocumentKey) => {
+    if (authSession.role !== 'admin') return;
+    const currentVisible = documentsMap[key]?.visible !== false;
+    const nextVisible = !currentVisible;
+    setUploadingDocumentKey(key);
+    try {
+      const res = await appApiCall('/admin/documents/visibility', { key, visible: nextVisible });
+      if (!nextVisible && previewDocumentKey === key) {
+        setPreviewDocumentKey(null);
+      }
+      showToast(res.message || `${nextVisible ? 'เปิดแสดงผล' : 'ซ่อน'}รายการเอกสารเรียบร้อยแล้ว`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนสถานะการแสดงผลเอกสารได้', 'error');
+    } finally {
+      setUploadingDocumentKey(null);
+    }
+  };
+
   const handleDownloadServerBackup = async () => {
     try {
       const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
@@ -2757,11 +3011,74 @@ export default function App() {
         // ignore storage errors
       }
     });
+    // Ensure auth tokens & active menu never persist in localStorage across browser closes
+    try {
+      localStorage.removeItem(SESSION_TOKEN_KEY);
+      localStorage.removeItem(ACTIVE_MENU_KEY);
+    } catch {
+      // ignore
+    }
+
+    const navType = getNavigationType();
+    const myTabId = getOrCreateTabId();
+    const existingTabs = readOpenTabsMap();
+    const allClosedAt = (() => {
+      try {
+        return Number(localStorage.getItem(ALL_CLOSED_AT_KEY) || '0');
+      } catch {
+        return 0;
+      }
+    })();
+    const hadBrowserClosedBeforeReopen =
+      navType !== 'reload' &&
+      allClosedAt > 0 &&
+      Object.keys(existingTabs).length === 0 &&
+      Date.now() - allClosedAt > 3000;
+
+    // Register this tab as active
+    existingTabs[myTabId] = Date.now();
+    writeOpenTabsMap(existingTabs);
+    try {
+      localStorage.removeItem(ALL_CLOSED_AT_KEY);
+    } catch {
+      // ignore
+    }
+
+    const touchTab = () => {
+      const tabs = readOpenTabsMap();
+      tabs[myTabId] = Date.now();
+      writeOpenTabsMap(tabs);
+      try {
+        localStorage.removeItem(ALL_CLOSED_AT_KEY);
+      } catch {
+        // ignore
+      }
+    };
+    const handleTabUnload = () => {
+      const tabs = readOpenTabsMap();
+      delete tabs[myTabId];
+      writeOpenTabsMap(tabs);
+      if (Object.keys(tabs).length === 0) {
+        try {
+          localStorage.setItem(ALL_CLOSED_AT_KEY, String(Date.now()));
+        } catch {
+          // ignore
+        }
+      }
+    };
+    const handleVisChange = () => {
+      if (document.visibilityState === 'visible') touchTab();
+    };
+    const hbTimer = window.setInterval(touchTab, 15000);
+    window.addEventListener('pagehide', handleTabUnload);
+    window.addEventListener('beforeunload', handleTabUnload);
+    document.addEventListener('visibilitychange', handleVisChange);
+
     let cancelled = false;
     (async () => {
       try {
         const headers: Record<string, string> = {};
-        const storedTok = apiTokenRef.current || readStoredSessionToken();
+        const storedTok = hadBrowserClosedBeforeReopen ? '' : (apiTokenRef.current || readStoredSessionToken());
         if (storedTok) {
           apiTokenRef.current = storedTok;
           headers.Authorization = `Bearer ${storedTok}`;
@@ -2774,8 +3091,34 @@ export default function App() {
         if (!resp.ok || cancelled) return;
         const data = await resp.json();
         if (!cancelled && data?.ok && data?.state) {
-          const restoredRole = (data.state?.authSession?.role || 'guest') as RoleType;
-          if (restoredRole === 'guest') {
+          let restoredRole = (data.state?.authSession?.role || 'guest') as RoleType;
+          let finalState = data.state;
+
+          if (hadBrowserClosedBeforeReopen && restoredRole !== 'guest') {
+            try {
+              const loResp = await fetch(getAppApiUrl('/logout'), {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                body: JSON.stringify({})
+              });
+              if (loResp.ok) {
+                const loData = await loResp.json().catch(() => null);
+                if (loData?.state) finalState = loData.state;
+              }
+            } catch {
+              // fallback to guest locally
+            }
+            restoredRole = 'guest';
+            apiTokenRef.current = '';
+            clearStoredSessionToken();
+            setActiveMenu('home');
+            setToast({
+              id: Date.now(),
+              message: 'ออกจากระบบอัตโนมัติเนื่องจากมีการปิดเว็บเบราว์เซอร์ก่อนหน้านี้',
+              type: 'success'
+            });
+          } else if (restoredRole === 'guest') {
             apiTokenRef.current = '';
             clearStoredSessionToken();
             setActiveMenu((cur) =>
@@ -2797,15 +3140,15 @@ export default function App() {
             }
           }
           if (restoredRole === 'judge') {
-            const loggedJudgeId = data.state?.authSession?.judgeId;
-            const srvJudges: JudgeItem[] = Array.isArray(data.state?.judges) ? data.state.judges : [];
+            const loggedJudgeId = finalState?.authSession?.judgeId;
+            const srvJudges: JudgeItem[] = Array.isArray(finalState?.judges) ? finalState.judges : [];
             const foundJudge = srvJudges.find((j) => j.id === loggedJudgeId);
-            const srvRegs: RegistrationItem[] = Array.isArray(data.state?.registrations) ? data.state.registrations : [];
-            const srvCriteria = data.state?.customCriteriaByComp || customCriteriaByComp;
-            const srvDetails = data.state?.scoreCriteriaDetails || {};
-            const srvScores = data.state?.scores || {};
-            const srvRoundDetails = data.state?.roundScoreCriteriaDetails || {};
-            const srvRoundScores = data.state?.roundScores || {};
+            const srvRegs: RegistrationItem[] = Array.isArray(finalState?.registrations) ? finalState.registrations : [];
+            const srvCriteria = finalState?.customCriteriaByComp || customCriteriaByComp;
+            const srvDetails = finalState?.scoreCriteriaDetails || {};
+            const srvScores = finalState?.scores || {};
+            const srvRoundDetails = finalState?.roundScoreCriteriaDetails || {};
+            const srvRoundScores = finalState?.roundScores || {};
             if (foundJudge) {
               setDraftCriteriaScores(
                 buildJudgeDraftForRound(
@@ -2821,7 +3164,7 @@ export default function App() {
               );
             }
           }
-          applyAppServerState(data.state);
+          applyAppServerState(finalState);
         }
       } catch {
         // keep default view if offline during boot
@@ -2829,6 +3172,10 @@ export default function App() {
     })();
     return () => {
       cancelled = true;
+      window.clearInterval(hbTimer);
+      window.removeEventListener('pagehide', handleTabUnload);
+      window.removeEventListener('beforeunload', handleTabUnload);
+      document.removeEventListener('visibilitychange', handleVisChange);
     };
   }, []);
 
@@ -2836,7 +3183,6 @@ export default function App() {
     if (!activeMenu || activeMenu.startsWith('login')) return;
     try {
       sessionStorage.setItem(ACTIVE_MENU_KEY, activeMenu);
-      localStorage.setItem(ACTIVE_MENU_KEY, activeMenu);
     } catch {
       // ignore storage errors
     }
@@ -2888,6 +3234,7 @@ export default function App() {
       },
       { id: 'competitions', baseLabel: 'รายการแข่งขัน', icon: ListChecks, roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
       { id: 'schedule', baseLabel: 'ตารางการแข่งขัน', icon: Calendar, roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
+      { id: 'documents', baseLabel: 'ดาวน์โหลดเอกสาร', icon: FileDown, roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
       { id: 'by-school', baseLabel: 'รายชื่อแยกตามโรงเรียน', icon: Users, roles: ['admin', 'school'] },
       { id: 'by-activity', baseLabel: 'รายชื่อแยกตามกิจกรรม', icon: Layers, roles: ['admin', 'school'] },
       { id: 'student-card', baseLabel: 'พิมพ์บัตรผู้เข้าแข่งขัน', icon: IdCard, roles: ['admin', 'school'] },
@@ -2996,7 +3343,7 @@ export default function App() {
   const resolvePostLoginMenu = (role: RoleType, fallbackMenu: string): string => {
     if (!postLoginRedirect) return fallbackMenu;
     const roleAllowedMenus: Record<RoleType, string[]> = {
-      guest: ['home', 'competitions', 'schedule', 'results'],
+      guest: ['home', 'competitions', 'schedule', 'documents', 'results'],
       admin: [
         'register',
         'by-school',
@@ -3013,12 +3360,13 @@ export default function App() {
         'admin-competition-manage',
         'admin-manage',
         'competitions',
-        'schedule'
+        'schedule',
+        'documents'
       ],
       manager: MANAGER_ALLOWED_MENUS,
       registrar: REGISTRAR_ALLOWED_MENUS,
-      school: ['register', 'by-school', 'by-activity', 'student-card', 'coach-card', 'school-cert', 'school-results', 'competitions', 'schedule'],
-      judge: ['judge-card', 'judge-cert', 'judge-scoring', 'judge-absent', 'results', 'competitions', 'schedule']
+      school: ['register', 'by-school', 'by-activity', 'student-card', 'coach-card', 'school-cert', 'school-results', 'competitions', 'schedule', 'documents'],
+      judge: ['judge-card', 'judge-cert', 'judge-scoring', 'judge-absent', 'results', 'competitions', 'schedule', 'documents']
     };
     const allowed = roleAllowedMenus[role] || [];
     return allowed.includes(postLoginRedirect) ? postLoginRedirect : fallbackMenu;
@@ -3041,8 +3389,7 @@ export default function App() {
       const res = await appApiCall('/login', {
         loginTab,
         username: u,
-        password: p,
-        remember: rememberLogin
+        password: p
       });
       const nextRole = (res.state?.authSession?.role || loginTab) as RoleType;
       if (nextRole === 'judge') {
@@ -3057,6 +3404,7 @@ export default function App() {
         const srvRoundScores = res.state?.roundScores || roundScores;
         if (foundJudge) {
           setJudgeScoringRound('qualifying');
+          setJudgeScoringSchoolFilter('all');
           setUnlockedScoreCards({});
           setDraftCriteriaScores(
             buildJudgeDraftForRound(
@@ -3130,8 +3478,7 @@ export default function App() {
         name,
         director,
         phone: newSchoolForm.phone.trim() || '-',
-        password,
-        remember: rememberLogin
+        password
       });
       setNewSchoolForm({ schoolCode: '', password: '', name: '', director: '', phone: '' });
       setSignupConfirmPass('');
@@ -6725,6 +7072,269 @@ export default function App() {
             );
           })}
         </div>
+      </div>
+    );
+  };
+
+  const renderDocumentsPage = () => {
+    const isAdmin = authSession.role === 'admin';
+    const visibleMetaList = isAdmin
+      ? DOCUMENT_META_LIST
+      : DOCUMENT_META_LIST.filter((m) => documentsMap[m.key]?.visible !== false);
+    const uploadedCount = visibleMetaList.filter((m) => Boolean(documentsMap[m.key]?.fileUrl)).length;
+
+    return (
+      <div className="space-y-6">
+        <div className="rounded-3xl bg-gradient-to-r from-emerald-800 via-emerald-700 to-teal-700 p-6 sm:p-8 text-white shadow-lg">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-bold text-amber-200">
+                <FileDown className="w-4 h-4" />
+                <span>ศูนย์เอกสารทางการ • {EVENT_TITLE_TH}</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+                ดาวน์โหลดเอกสารประกอบการแข่งขัน
+              </h2>
+              <p className="text-sm text-emerald-100 max-w-2xl">
+                ท่านสามารถกด <strong>ดูตัวอย่าง (Preview)</strong> เพื่อเปิดอ่านเอกสารในหน้าจอนี้ก่อนกดดาวน์โหลดใช้งาน
+                {isAdmin ? ' • ท่านเข้าสู่ระบบในฐานะผู้ดูแลระบบ สามารถอัปโหลด เปลี่ยน ลบ หรือกำหนดการมองเห็นแต่ละรายการได้ทันที' : ''}
+              </p>
+            </div>
+            <div className="shrink-0 rounded-2xl bg-white/10 border border-white/20 px-4 py-3 text-center">
+              <div className="text-xs text-emerald-100">เอกสารพร้อมดาวน์โหลด</div>
+              <div className="text-2xl font-extrabold text-amber-300 mt-0.5">
+                {uploadedCount} / {visibleMetaList.length}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {visibleMetaList.length === 0 ? (
+          <div className="rounded-3xl bg-white border border-slate-200/80 p-10 text-center space-y-2 shadow-sm">
+            <EyeOff className="w-10 h-10 text-slate-300 mx-auto" />
+            <div className="text-base font-bold text-slate-700">ขณะนี้ยังไม่มีรายการเอกสารที่เปิดแสดงผล</div>
+            <p className="text-sm text-slate-500">ผู้ดูแลระบบได้ปิดการแสดงผลเอกสารชั่วคราว</p>
+          </div>
+        ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {visibleMetaList.map((meta) => {
+            const doc = documentsMap[meta.key];
+            const hasFile = Boolean(doc?.fileUrl);
+            const isVisible = doc?.visible !== false;
+            const isPdf = doc?.mimeType === 'application/pdf' || /\.pdf$/i.test(doc?.fileUrl || '');
+            const isBusy = uploadingDocumentKey === meta.key;
+
+            return (
+              <div
+                key={meta.key}
+                className={`rounded-3xl bg-white border shadow-sm hover:shadow-md transition overflow-hidden flex flex-col ${
+                  isAdmin && !isVisible ? 'border-rose-200 bg-rose-50/20' : 'border-slate-200/80'
+                }`}
+              >
+                <div className="p-5 sm:p-6 flex-1 flex flex-col gap-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
+                          hasFile
+                            ? isPdf
+                              ? 'bg-rose-50 text-rose-600 border border-rose-200'
+                              : 'bg-sky-50 text-sky-600 border border-sky-200'
+                            : 'bg-slate-100 text-slate-400 border border-slate-200'
+                        }`}
+                      >
+                        {isPdf ? <FileText className="w-6 h-6" /> : <ImageIcon className="w-6 h-6" />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                          {meta.orderLabel}
+                        </div>
+                        <h3 className="text-lg font-extrabold text-slate-800 truncate">{meta.title}</h3>
+                      </div>
+                    </div>
+                    <div className="shrink-0 flex flex-col items-end gap-1">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                          hasFile
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-slate-100 text-slate-500 border border-slate-200'
+                        }`}
+                      >
+                        {hasFile ? (
+                          <>
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>พร้อมใช้งาน</span>
+                          </>
+                        ) : (
+                          <>
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>รออัปโหลด</span>
+                          </>
+                        )}
+                      </span>
+                      {isAdmin && (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                            isVisible
+                              ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                              : 'bg-rose-50 text-rose-700 border border-rose-200'
+                          }`}
+                        >
+                          {isVisible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                          <span>{isVisible ? 'แสดงในเมนู' : 'ซ่อนจากผู้ใช้'}</span>
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{meta.subtitle}</p>
+
+                  {hasFile ? (
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-3">
+                      {!isPdf ? (
+                        <button
+                          type="button"
+                          onClick={() => openDocumentPreview(meta.key)}
+                          className="w-full h-40 rounded-xl overflow-hidden border border-slate-200 bg-white block group cursor-pointer"
+                        >
+                          <img
+                            src={getDocumentEndpoint(meta.key, false, doc.updatedAt)}
+                            alt={meta.title}
+                            className="w-full h-full object-contain group-hover:scale-[1.02] transition"
+                          />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openDocumentPreview(meta.key)}
+                          className="w-full rounded-xl border border-rose-200 bg-gradient-to-br from-rose-50 to-amber-50/60 p-4 flex items-center gap-3 text-left hover:border-rose-300 transition cursor-pointer"
+                        >
+                          <div className="w-11 h-11 rounded-xl bg-rose-600 text-white flex items-center justify-center font-extrabold text-xs shrink-0 shadow-sm">
+                            PDF
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-slate-800 truncate">{doc.fileName || meta.title}</div>
+                            <div className="text-[11px] text-rose-700 font-semibold mt-0.5">
+                              คลิกเพื่อเปิดดูตัวอย่างเอกสาร PDF ก่อนดาวน์โหลด
+                            </div>
+                          </div>
+                          <Eye className="w-4 h-4 text-rose-600 shrink-0" />
+                        </button>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span className="font-semibold text-slate-700 truncate max-w-[65%]" title={doc.fileName}>
+                          ไฟล์: {doc.fileName || '-'}
+                        </span>
+                        <span className="font-bold text-slate-600">
+                          {isPdf ? 'PDF' : 'รูปภาพ'} • {formatDocumentBytes(doc.fileSize)}
+                        </span>
+                      </div>
+                      {doc.updatedAt && (
+                        <div className="text-[11px] text-slate-400">
+                          อัปเดตล่าสุด:{' '}
+                          {new Date(doc.updatedAt).toLocaleDateString('th-TH', {
+                            year: 'numeric',
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50 p-6 text-center text-xs text-slate-400 flex-1 flex flex-col items-center justify-center gap-1.5">
+                      <FileText className="w-7 h-7 text-slate-300" />
+                      <span>ผู้ดูแลระบบยังไม่ได้อัปโหลดเอกสารรายการนี้</span>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-5 sm:px-6 pb-5 pt-3 border-t border-slate-100 bg-slate-50/50 space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={!hasFile}
+                      onClick={() => hasFile && openDocumentPreview(meta.key)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs sm:text-sm font-bold py-2.5 px-3 transition cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Eye className="w-4 h-4" />
+                      <span>ดูตัวอย่าง</span>
+                    </button>
+                    {hasFile ? (
+                      <a
+                        href={getDocumentEndpoint(meta.key, true)}
+                        download={doc.fileName || `${meta.title}`}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold py-2.5 px-3 transition shadow-sm"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>ดาวน์โหลด</span>
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-200 text-slate-400 text-xs sm:text-sm font-bold py-2.5 px-3 cursor-not-allowed"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>ดาวน์โหลด</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {isAdmin && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold py-2 px-3 cursor-pointer transition">
+                          {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                          <span>{isBusy ? 'กำลังอัปโหลด...' : hasFile ? 'เปลี่ยนไฟล์เอกสาร' : 'อัปโหลดเอกสาร (PDF/ภาพ)'}</span>
+                          <input
+                            type="file"
+                            accept=".pdf,application/pdf,image/png,image/jpeg,image/gif,image/webp"
+                            disabled={isBusy}
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              e.currentTarget.value = '';
+                              void handleUploadDocumentFile(meta.key, f);
+                            }}
+                          />
+                        </label>
+                        {hasFile && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleDeleteDocumentFile(meta.key)}
+                            title="ลบไฟล์เอกสาร"
+                            className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold py-2 px-3 cursor-pointer transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>ลบ</span>
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleToggleDocumentVisibility(meta.key)}
+                        className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl border text-xs font-bold py-2 px-3 cursor-pointer transition ${
+                          isVisible
+                            ? 'border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700'
+                            : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {isVisible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        <span>{isVisible ? 'ซ่อนรายการนี้จากเมนูดาวน์โหลด' : 'เปิดแสดงผลรายการนี้ในเมนูดาวน์โหลด'}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        )}
       </div>
     );
   };
@@ -12310,6 +12920,63 @@ export default function App() {
                 {registrationOpen ? 'ปิดรับสมัคร' : 'เปิดรับสมัคร'}
               </button>
             </div>
+
+            {/* ตั้งค่าแถบข่าวสารตัวอักษรวิ่งหน้าแรก */}
+            <div className="pt-4 mt-2 border-t border-slate-100 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span className="text-sm font-bold text-slate-800">แถบข่าวสารตัวอักษรวิ่ง (หน้าแรก)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextEnabled = !newsTicker.enabled;
+                    try {
+                      await appApiCall('/admin/settings', {
+                        newsTicker: { enabled: nextEnabled, text: newsTickerDraftText }
+                      });
+                      showToast(nextEnabled ? 'เปิดแสดงแถบข่าวสารหน้าแรกแล้ว' : 'ซ่อนแถบข่าวสารหน้าแรกแล้ว');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'บันทึกการตั้งค่าแถบข่าวสารไม่สำเร็จ', 'error');
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer ${
+                    newsTicker.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {newsTicker.enabled ? 'ซ่อนแถบข่าวสาร' : 'แสดงแถบข่าวสาร'}
+                </button>
+              </div>
+              <textarea
+                rows={2}
+                value={newsTickerDraftText}
+                onChange={(e) => setNewsTickerDraftText(e.target.value)}
+                placeholder="พิมพ์ข้อความข่าวสารประชาสัมพันธ์ที่ต้องการให้วิ่งบนหน้าแรก..."
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-400"
+              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-400">
+                  ใช้สัญลักษณ์ • คั่นระหว่างแต่ละประกาศได้
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await appApiCall('/admin/settings', {
+                        newsTicker: { enabled: newsTicker.enabled, text: newsTickerDraftText }
+                      });
+                      showToast('บันทึกข้อความแถบข่าวสารเรียบร้อยแล้ว');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'บันทึกข้อความแถบข่าวสารไม่สำเร็จ', 'error');
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-xs cursor-pointer"
+                >
+                  บันทึกข่าวสาร
+                </button>
+              </div>
+            </div>
           </div>
 
           <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
@@ -12487,6 +13154,116 @@ export default function App() {
                 )}
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* 1.5 อัปโหลดเอกสารสำหรับดาวน์โหลด (1. สูติบัตร 2. แผนผังจัดงาน 3. กำหนดการ) */}
+        <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                <FileDown className="w-5 h-5 text-emerald-600" />
+                <span>อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร" (1. สูติบัตร, 2. แผนผังจัดงาน, 3. กำหนดการ)</span>
+              </h3>
+              <p className="text-sm text-slate-500 mt-0.5">
+                รองรับไฟล์ PDF และรูปภาพ (PNG, JPG, GIF, WebP) ขนาดไม่เกิน 15 MB พร้อมเลือกเปิด/ซ่อนการแสดงผลแต่ละรายการได้ทันที
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSelectMenu('documents')}
+              className="shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 px-3.5 py-2 text-xs font-bold cursor-pointer"
+            >
+              <Eye className="w-4 h-4" />
+              <span>ไปที่หน้าดาวน์โหลดเอกสาร</span>
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {DOCUMENT_META_LIST.map((meta) => {
+              const doc = documentsMap[meta.key];
+              const hasFile = Boolean(doc?.fileUrl);
+              const isVisible = doc?.visible !== false;
+              const isBusy = uploadingDocumentKey === meta.key;
+              return (
+                <div
+                  key={meta.key}
+                  className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                    isVisible ? 'border-slate-200 bg-slate-50/70' : 'border-rose-200 bg-rose-50/30'
+                  }`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-slate-800">{meta.title}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                          hasFile ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {hasFile ? 'อัปโหลดแล้ว' : 'ยังไม่มไฟล์'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-[11px] font-bold inline-flex items-center gap-1 ${isVisible ? 'text-sky-700' : 'text-rose-700'}`}>
+                        {isVisible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+                        <span>การมองเห็น: {isVisible ? 'แสดงในเมนู' : 'ซ่อนจากผู้ใช้'}</span>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleToggleDocumentVisibility(meta.key)}
+                        className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer transition ${
+                          isVisible ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                        }`}
+                      >
+                        {isVisible ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                        <span>{isVisible ? 'ซ่อน' : 'แสดง'}</span>
+                      </button>
+                    </div>
+                    <div className="text-xs text-slate-500 truncate">
+                      {hasFile ? `${doc.fileName} (${formatDocumentBytes(doc.fileSize)})` : 'รองรับไฟล์ PDF หรือรูปภาพ'}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold py-2 px-3 cursor-pointer">
+                      {isBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                      <span>{isBusy ? 'กำลังอัปโหลด...' : hasFile ? 'เปลี่ยนไฟล์' : 'อัปโหลดไฟล์'}</span>
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf,image/png,image/jpeg,image/gif,image/webp"
+                        disabled={isBusy}
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.currentTarget.value = '';
+                          void handleUploadDocumentFile(meta.key, f);
+                        }}
+                      />
+                    </label>
+                    {hasFile && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openDocumentPreview(meta.key)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold py-2 px-2.5 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>พรีวิว</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDeleteDocumentFile(meta.key)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold py-2 px-2.5 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>ลบ</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -13142,7 +13919,7 @@ export default function App() {
                 <span>ระบบจัดเก็บข้อมูลและไฟล์ภาพบนเซิร์ฟเวอร์ (Systematic Server Storage)</span>
               </h3>
               <p className="text-sm text-slate-500 mt-0.5">
-                ข้อมูลทั้งหมดจัดเก็บแยกเป็นหมวดหมู่บนเซิร์ฟเวอร์ (data/store/*.json) และรูปภาพจัดเก็บเป็นไฟล์จริงแยกโฟลเดอร์ (students / coaches / judges / backgrounds)
+                ข้อมูลทั้งหมดจัดเก็บแยกเป็นหมวดหมู่บนเซิร์ฟเวอร์ (data/store/*.json) และไฟล์รูปภาพ/เอกสารจัดเก็บเป็นไฟล์จริงแยกโฟลเดอร์ (students / coaches / judges / backgrounds / documents)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -13173,9 +13950,9 @@ export default function App() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 text-center">
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-              <div className="text-xs text-slate-500">ไฟล์ภาพรวม</div>
+              <div className="text-xs text-slate-500">ไฟล์ภาพและเอกสาร</div>
               <div className="text-lg font-extrabold text-slate-800 mt-0.5">
                 {storageStats ? storageStats.totalUploadFiles : 0} ไฟล์
               </div>
@@ -13205,6 +13982,12 @@ export default function App() {
               <div className="text-xs text-indigo-800">พื้นหลัง/แบนเนอร์</div>
               <div className="text-lg font-extrabold text-indigo-900 mt-0.5">
                 {storageStats?.categories?.backgrounds?.files ?? 0}
+              </div>
+            </div>
+            <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
+              <div className="text-xs text-rose-800">เอกสารดาวน์โหลด</div>
+              <div className="text-lg font-extrabold text-rose-900 mt-0.5">
+                {storageStats?.categories?.documents?.files ?? 0}
               </div>
             </div>
             <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3">
@@ -13324,7 +14107,8 @@ export default function App() {
       const newlySavedIds: string[] = [];
 
       for (const r of assignedRegs) {
-        if (absentRegs[r.id]) continue;
+        if (absentRegs[r.id] || recusedJudges[r.id]?.[currentJudge.id]) continue;
+        if (activeJudgeSchoolFilter !== 'all' && r.schoolId !== activeJudgeSchoolFilter) continue;
         const { total, hasAny } = computeRowTotal(r.id);
         if (!hasAny) continue;
         if (total < 0 || total > 100) {
@@ -13580,6 +14364,64 @@ export default function App() {
       ? assignedRegs.filter((r) => qualRankByRegId[r.id] !== undefined && qualRankByRegId[r.id] <= 10).length
       : 0;
 
+    const regOrderIndexById: Record<string, number> = {};
+    orderedAssignedRegs.forEach((r, idx) => {
+      regOrderIndexById[r.id] = idx;
+    });
+
+    const schoolStatsMap = new Map<
+      string,
+      {
+        schoolId: string;
+        schoolName: string;
+        teamCount: number;
+        scoredCount: number;
+        absentCount: number;
+        recusedCount: number;
+        isOwnSchool: boolean;
+      }
+    >();
+    orderedAssignedRegs.forEach((r) => {
+      const schName = schools.find((s) => s.id === r.schoolId)?.name || 'ไม่ระบุโรงเรียน';
+      let item = schoolStatsMap.get(r.schoolId);
+      if (!item) {
+        item = {
+          schoolId: r.schoolId,
+          schoolName: schName,
+          teamCount: 0,
+          scoredCount: 0,
+          absentCount: 0,
+          recusedCount: 0,
+          isOwnSchool: Boolean(currentJudge.schoolId && r.schoolId === currentJudge.schoolId)
+        };
+        schoolStatsMap.set(r.schoolId, item);
+      }
+      item.teamCount += 1;
+      const isAb = Boolean(absentRegs[r.id]);
+      const isRec = Boolean(recusedJudges[r.id]?.[currentJudge.id]);
+      const hasRoundStore = Boolean(roundScores[r.id] || roundScoreCriteriaDetails[r.id]);
+      const savedScoreVal = isTwoRound
+        ? roundScores[r.id]?.[judgeScoringRound]?.[currentJudge.id] ??
+          (judgeScoringRound === 'qualifying' && !hasRoundStore ? scores[r.id]?.[currentJudge.id] : undefined)
+        : scores[r.id]?.[currentJudge.id];
+      if (isAb) item.absentCount += 1;
+      else if (isRec) item.recusedCount += 1;
+      else if (savedScoreVal !== undefined && savedScoreVal !== null) item.scoredCount += 1;
+    });
+    const judgeSchoolOptions = Array.from(schoolStatsMap.values());
+    const activeJudgeSchoolFilter = judgeSchoolOptions.some((o) => o.schoolId === judgeScoringSchoolFilter)
+      ? judgeScoringSchoolFilter
+      : 'all';
+    const filteredAssignedRegs =
+      activeJudgeSchoolFilter === 'all'
+        ? orderedAssignedRegs
+        : orderedAssignedRegs.filter((r) => r.schoolId === activeJudgeSchoolFilter);
+    const activeSchoolIdx =
+      activeJudgeSchoolFilter === 'all'
+        ? -1
+        : judgeSchoolOptions.findIndex((o) => o.schoolId === activeJudgeSchoolFilter);
+    const activeSchoolOption = activeSchoolIdx >= 0 ? judgeSchoolOptions[activeSchoolIdx] : null;
+
     return (
       <div className="space-y-6">
         <div className="rounded-2xl bg-gradient-to-r from-sky-600 to-indigo-600 p-6 text-white shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -13715,14 +14557,172 @@ export default function App() {
           </div>
         )}
 
+        {orderedAssignedRegs.length > 0 && (
+          <div className="rounded-2xl bg-white p-4 sm:p-5 border border-sky-200/80 shadow-sm space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                  <School className="w-4 h-4 text-sky-600" />
+                  <span>แถบเลือกโรงเรียนที่จะลงคะแนน ({assignedComp?.name})</span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  เลือกโรงเรียนที่ต้องการลงคะแนนได้ทันที หรือเลือก &quot;แสดงทุกโรงเรียน&quot; เพื่อดูทั้งหมด ({judgeSchoolOptions.length} โรงเรียน • {orderedAssignedRegs.length} ทีม)
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200 text-sky-800 px-3 py-1 text-xs font-bold">
+                  กำลังแสดง {filteredAssignedRegs.length} / {orderedAssignedRegs.length} ทีม
+                </span>
+                {activeSchoolIdx >= 0 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={activeSchoolIdx <= 0}
+                      onClick={() =>
+                        activeSchoolIdx > 0 &&
+                        setJudgeScoringSchoolFilter(judgeSchoolOptions[activeSchoolIdx - 1].schoolId)
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>ก่อนหน้า</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeSchoolIdx >= judgeSchoolOptions.length - 1}
+                      onClick={() =>
+                        activeSchoolIdx < judgeSchoolOptions.length - 1 &&
+                        setJudgeScoringSchoolFilter(judgeSchoolOptions[activeSchoolIdx + 1].schoolId)
+                      }
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <span>ถัดไป</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setJudgeScoringSchoolFilter('all')}
+                      className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                    >
+                      <span>แสดงทั้งหมด</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1">
+                <select
+                  value={activeJudgeSchoolFilter}
+                  onChange={(e) => setJudgeScoringSchoolFilter(e.target.value)}
+                  aria-label="เลือกโรงเรียนที่จะลงคะแนน"
+                  className="w-full rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-sky-500 px-3.5 py-2.5 text-sm font-semibold text-slate-800 outline-none"
+                >
+                  <option value="all">
+                    -- แสดงทุกโรงเรียน ({judgeSchoolOptions.length} โรงเรียน / {orderedAssignedRegs.length} ทีม) --
+                  </option>
+                  {judgeSchoolOptions.map((opt, oIdx) => {
+                    const activeTeamCount = Math.max(0, opt.teamCount - opt.absentCount - opt.recusedCount);
+                    let statusText = `รอลงคะแนน (${opt.scoredCount}/${activeTeamCount} ทีม)`;
+                    if (opt.absentCount === opt.teamCount) statusText = 'ไม่เข้าร่วมแข่งขัน';
+                    else if (opt.recusedCount === opt.teamCount) statusText = 'งดเว้นลงคะแนน';
+                    else if (activeTeamCount > 0 && opt.scoredCount >= activeTeamCount) statusText = `ลงคะแนนแล้ว (${opt.scoredCount}/${activeTeamCount})`;
+                    return (
+                      <option key={opt.schoolId} value={opt.schoolId}>
+                        {oIdx + 1}. {opt.schoolName} — {statusText}
+                        {opt.isOwnSchool ? ' [โรงเรียนของตน]' : ''}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              {activeSchoolOption && (
+                <div className="rounded-xl bg-sky-50 border border-sky-200 px-3.5 py-2 text-xs font-bold text-sky-900 shrink-0">
+                  โรงเรียนที่เลือก: {activeSchoolOption.schoolName}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2 pt-0.5 max-h-40 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => setJudgeScoringSchoolFilter('all')}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  activeJudgeSchoolFilter === 'all'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+              >
+                <span>ทุกโรงเรียน</span>
+                <span
+                  className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                    activeJudgeSchoolFilter === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
+                  }`}
+                >
+                  {orderedAssignedRegs.length}
+                </span>
+              </button>
+              {judgeSchoolOptions.map((opt) => {
+                const isSelected = activeJudgeSchoolFilter === opt.schoolId;
+                const activeTeamCount = Math.max(0, opt.teamCount - opt.absentCount - opt.recusedCount);
+                const isDone = activeTeamCount > 0 && opt.scoredCount >= activeTeamCount;
+                const isAllAbsent = opt.absentCount === opt.teamCount;
+                const isAllRecused = opt.recusedCount === opt.teamCount;
+                return (
+                  <button
+                    key={opt.schoolId}
+                    type="button"
+                    onClick={() => setJudgeScoringSchoolFilter(opt.schoolId)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                      isSelected
+                        ? 'bg-sky-600 text-white border-sky-600 shadow-sm'
+                        : isDone
+                        ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200'
+                        : isAllRecused
+                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                        : isAllAbsent
+                        ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200'
+                        : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <span className="truncate max-w-[200px]">{opt.schoolName}</span>
+                    {isDone && (
+                      <span className={`text-[10px] font-extrabold ${isSelected ? 'text-emerald-200' : 'text-emerald-600'}`}>
+                        ✓
+                      </span>
+                    )}
+                    {isAllRecused && !isDone && (
+                      <span className={`text-[10px] ${isSelected ? 'text-amber-200' : 'text-amber-600'}`}>งดเว้น</span>
+                    )}
+                    {isAllAbsent && !isDone && (
+                      <span className={`text-[10px] ${isSelected ? 'text-rose-200' : 'text-rose-600'}`}>ไม่มา</span>
+                    )}
+                    {!isDone && !isAllRecused && !isAllAbsent && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-md text-[10px] ${
+                          isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {opt.scoredCount}/{activeTeamCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <form onSubmit={handleSaveScores} className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
-          {orderedAssignedRegs.length === 0 ? (
+          {filteredAssignedRegs.length === 0 ? (
             <div className="text-center py-8 text-sm text-slate-400">
               ยังไม่มีผู้เข้าแข่งขันในรายการและระดับชั้นที่ท่านรับผิดชอบ
             </div>
           ) : (
             <div className="space-y-4">
-              {orderedAssignedRegs.map((r, idx) => {
+              {filteredAssignedRegs.map((r) => {
+                const idx = regOrderIndexById[r.id] ?? 0;
                 const sch = schools.find((s) => s.id === r.schoolId);
                 const isAbsent = Boolean(absentRegs[r.id]);
                 const isCheckedIn = Boolean(checkIns[r.id]?.checkedIn);
@@ -14035,7 +15035,11 @@ export default function App() {
                     : 'bg-gradient-to-r from-sky-600 to-indigo-600 hover:opacity-95 text-white cursor-pointer'
                 }`}
               >
-                {isApprovedByAdmin ? 'อนุมัติผลแล้ว (ไม่สามารถแก้ไขคะแนนได้)' : 'บันทึกคะแนน'}
+                {isApprovedByAdmin
+                  ? 'อนุมัติผลแล้ว (ไม่สามารถแก้ไขคะแนนได้)'
+                  : activeJudgeSchoolFilter !== 'all'
+                  ? `บันทึกคะแนน (${activeSchoolOption?.schoolName || 'โรงเรียนที่เลือก'})`
+                  : 'บันทึกคะแนนทั้งหมด'}
               </button>
             </div>
           )}
@@ -14548,15 +15552,10 @@ export default function App() {
                   </button>
                 </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberLogin}
-                  onChange={(e) => setRememberLogin(e.target.checked)}
-                  className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
-                />
-                <span>จดจำการเข้าสู่ระบบในเบราว์เซอร์นี้</span>
-              </label>
+              <div className="flex items-center gap-2 rounded-xl bg-amber-50/80 border border-amber-200/80 px-3 py-2 text-xs text-amber-800">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+              </div>
               <button
                 type="submit"
                 className="w-full rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
@@ -14636,15 +15635,10 @@ export default function App() {
                       </button>
                     </div>
                   </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={rememberLogin}
-                      onChange={(e) => setRememberLogin(e.target.checked)}
-                      className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-                    />
-                    <span>จดจำการเข้าสู่ระบบในเบราว์เซอร์นี้</span>
-                  </label>
+                  <div className="flex items-center gap-2 rounded-xl bg-emerald-50/80 border border-emerald-200/80 px-3 py-2 text-xs text-emerald-800">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+                  </div>
                   <button
                     type="submit"
                     className="w-full rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
@@ -14817,15 +15811,10 @@ export default function App() {
                   </button>
                 </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberLogin}
-                  onChange={(e) => setRememberLogin(e.target.checked)}
-                  className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-                />
-                <span>จดจำการเข้าสู่ระบบในเบราว์เซอร์นี้</span>
-              </label>
+              <div className="flex items-center gap-2 rounded-xl bg-sky-50/80 border border-sky-200/80 px-3 py-2 text-xs text-sky-800">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+              </div>
               <button
                 type="submit"
                 className="w-full rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
@@ -14876,15 +15865,10 @@ export default function App() {
                   </button>
                 </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberLogin}
-                  onChange={(e) => setRememberLogin(e.target.checked)}
-                  className="rounded border-slate-300 text-violet-600 focus:ring-violet-500"
-                />
-                <span>จดจำการเข้าสู่ระบบในเบราว์เซอร์นี้</span>
-              </label>
+              <div className="flex items-center gap-2 rounded-xl bg-violet-50/80 border border-violet-200/80 px-3 py-2 text-xs text-violet-800">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+              </div>
               <button
                 type="submit"
                 className="w-full rounded-xl bg-gradient-to-r from-violet-600 to-purple-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
@@ -14935,15 +15919,10 @@ export default function App() {
                   </button>
                 </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={rememberLogin}
-                  onChange={(e) => setRememberLogin(e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                />
-                <span>จดจำการเข้าสู่ระบบในเบราว์เซอร์นี้</span>
-              </label>
+              <div className="flex items-center gap-2 rounded-xl bg-indigo-50/80 border border-indigo-200/80 px-3 py-2 text-xs text-indigo-800">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+              </div>
               <button
                 type="submit"
                 className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
@@ -14978,6 +15957,8 @@ export default function App() {
         return renderCompetitionsPage();
       case 'schedule':
         return renderSchedulePage();
+      case 'documents':
+        return renderDocumentsPage();
       case 'by-school':
         return renderBySchoolPage();
       case 'by-activity':
@@ -15513,6 +16494,134 @@ export default function App() {
         </div>
       )}
 
+      {/* Document Preview & Download Modal */}
+      {previewDocumentKey &&
+        documentsMap[previewDocumentKey]?.fileUrl &&
+        (authSession.role === 'admin' || documentsMap[previewDocumentKey]?.visible !== false) &&
+        (() => {
+        const previewDoc = documentsMap[previewDocumentKey];
+        const previewIsPdf = previewDoc.mimeType === 'application/pdf' || /\.pdf$/i.test(previewDoc.fileUrl || '');
+        const availableDocs = DOCUMENT_META_LIST.filter(
+          (m) => Boolean(documentsMap[m.key]?.fileUrl) && (authSession.role === 'admin' || documentsMap[m.key]?.visible !== false)
+        );
+        const inlineUrl = getDocumentEndpoint(previewDoc.key, false, previewDoc.updatedAt);
+        const downloadUrl = getDocumentEndpoint(previewDoc.key, true);
+
+        return (
+          <div
+            onClick={() => setPreviewDocumentKey(null)}
+            className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-6xl h-[92vh] flex flex-col overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-emerald-800 via-emerald-700 to-teal-700 px-5 py-3.5 text-white shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Eye className="w-5 h-5 text-amber-300 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="text-sm sm:text-base font-bold truncate">
+                      ตัวอย่างเอกสาร: {previewDoc.title}
+                    </h3>
+                    <div className="text-[11px] text-emerald-100 truncate">
+                      {previewDoc.fileName || previewDoc.title} ({previewIsPdf ? `PDF${docPreviewPageCount > 0 ? ` • ${docPreviewPageCount} หน้า` : ''}` : 'รูปภาพ'} • {formatDocumentBytes(previewDoc.fileSize)})
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {availableDocs.length > 1 && (
+                    <div className="hidden md:flex items-center gap-1 rounded-xl bg-white/10 p-1">
+                      {availableDocs.map((m) => (
+                        <button
+                          key={m.key}
+                          type="button"
+                          onClick={() => openDocumentPreview(m.key)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                            m.key === previewDoc.key
+                              ? 'bg-white text-emerald-900 shadow-sm'
+                              : 'text-emerald-100 hover:bg-white/15'
+                          }`}
+                        >
+                          {m.title}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1 rounded-xl bg-white/15 px-2 py-1">
+                    <button
+                      type="button"
+                      onClick={() => setDocPreviewZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                      title="ย่อ"
+                      className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+                    >
+                      <ZoomOut className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDocPreviewZoom(1)}
+                      className="px-1.5 text-xs font-bold cursor-pointer"
+                    >
+                      {Math.round(docPreviewZoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDocPreviewZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
+                      title="ขยาย"
+                      className="p-1 rounded-lg hover:bg-white/20 cursor-pointer"
+                    >
+                      <ZoomIn className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <a
+                    href={downloadUrl}
+                    download={previewDoc.fileName || previewDoc.title}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 px-4 py-2 text-xs sm:text-sm font-bold shadow-sm transition"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>ดาวน์โหลดเอกสาร</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewDocumentKey(null)}
+                    className="inline-flex items-center gap-1 rounded-xl bg-rose-500/85 hover:bg-rose-500 text-white px-3 py-2 text-xs sm:text-sm font-bold transition cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                    <span>ปิด</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 bg-slate-200 overflow-hidden flex flex-col">
+                {previewIsPdf ? (
+                  <PdfCanvasViewer
+                    key={inlineUrl}
+                    url={inlineUrl}
+                    downloadUrl={downloadUrl}
+                    fileName={previewDoc.fileName || previewDoc.title}
+                    zoom={docPreviewZoom}
+                    workerSrc={resolvedPdfWorkerSrc}
+                    authToken={apiTokenRef.current || readStoredSessionToken()}
+                    onPagesLoaded={setDocPreviewPageCount}
+                  />
+                ) : (
+                  <div className="flex-1 overflow-auto p-4 sm:p-6 flex items-start justify-center">
+                    <img
+                      src={inlineUrl}
+                      alt={previewDoc.title}
+                      style={{
+                        width: `${Math.round(docPreviewZoom * 100)}%`,
+                        maxWidth: docPreviewZoom <= 1 ? '100%' : 'none'
+                      }}
+                      className="h-auto rounded-2xl shadow-xl bg-white border border-slate-300"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Modern Pop-up Modal for Disabled/Closed Menus */}
       {closedMenuModal && (
         <div
@@ -15816,6 +16925,26 @@ export default function App() {
         </div>
       </header>
 
+      {/* Scrolling News Ticker Bar (Home Page under Navbar) */}
+      {activeMenu === 'home' && newsTicker.enabled && newsTicker.text.trim() !== '' && (
+        <div className="bg-gradient-to-r from-amber-50 via-yellow-50/95 to-orange-50 border-b border-amber-200/80 shadow-2xs">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex items-center gap-3">
+            <div className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 text-white px-3 py-1 text-[11px] sm:text-xs font-bold shadow-xs">
+              <Megaphone className="w-3.5 h-3.5 shrink-0" />
+              <span>ข่าวสารประชาสัมพันธ์</span>
+            </div>
+            <div className="news-ticker-viewport flex-1 min-w-0 overflow-hidden">
+              <div className="news-ticker-track text-xs sm:text-sm font-semibold text-amber-950">
+                <div className="news-ticker-item">{newsTicker.text}</div>
+                <div className="news-ticker-item" aria-hidden="true">
+                  {newsTicker.text}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div className="flex-1 flex relative">
         {/* Sidebar (Collapsible Desktop + Mobile Drawer) */}
         <aside
@@ -15890,111 +17019,233 @@ export default function App() {
                   );
                 })}
             </nav>
-          </div>
 
-          {/* Sidebar: สถานะของผู้ใช้ และปุ่มเข้าสู่ระบบแยกตามบทบาท */}
-          <div className="mt-4 pt-4 border-t border-slate-200/80">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-2 mb-2">
-              สถานะของผู้ใช้
-            </div>
-            <div className="rounded-2xl bg-gradient-to-br from-slate-50 to-amber-50/60 border border-slate-200/90 p-3.5 space-y-3 shadow-xs">
-              <div className="flex items-center gap-3">
-                <div
-                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 text-white shadow-xs ${
-                    authSession.role === 'admin'
-                      ? 'bg-gradient-to-br from-amber-500 to-orange-600'
-                      : authSession.role === 'manager'
-                      ? 'bg-gradient-to-br from-violet-500 to-purple-600'
-                      : authSession.role === 'registrar'
-                      ? 'bg-gradient-to-br from-indigo-500 to-blue-600'
-                      : authSession.role === 'school'
-                      ? 'bg-gradient-to-br from-emerald-500 to-teal-600'
-                      : authSession.role === 'judge'
-                      ? 'bg-gradient-to-br from-sky-500 to-indigo-600'
-                      : 'bg-slate-400'
-                  }`}
-                >
-                  {authSession.role === 'admin' ? (
-                    <ShieldCheck className="w-5 h-5" />
-                  ) : authSession.role === 'manager' ? (
-                    <FileText className="w-5 h-5" />
-                  ) : authSession.role === 'registrar' ? (
-                    <ClipboardCheck className="w-5 h-5" />
-                  ) : authSession.role === 'school' ? (
-                    <School className="w-5 h-5" />
-                  ) : authSession.role === 'judge' ? (
-                    <Gavel className="w-5 h-5" />
-                  ) : (
-                    <Users className="w-5 h-5" />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-xs font-bold text-slate-800 truncate" title={authSession.displayName}>
-                    {authSession.displayName}
-                  </div>
-                  <div className="text-[11px] font-semibold text-slate-500 flex items-center gap-1.5 mt-0.5">
-                    <span
-                      className={`w-2 h-2 rounded-full ${
-                        authSession.role === 'guest' ? 'bg-slate-400' : 'bg-emerald-500'
-                      }`}
-                    />
-                    <span>
-                      {authSession.role === 'admin'
-                        ? 'ผู้ดูแลระบบ (Admin)'
-                        : authSession.role === 'manager'
-                        ? 'ผู้จัดการแข่งขัน'
-                        : authSession.role === 'registrar'
-                        ? 'เจ้าหน้าที่ลงทะเบียน'
-                        : authSession.role === 'school'
-                        ? `โรงเรียน (${currentSchool?.schoolCode || 'School'})`
-                        : authSession.role === 'judge'
-                        ? 'กรรมการตัดสิน'
-                        : 'ยังไม่ได้เข้าสู่ระบบ'}
-                    </span>
-                  </div>
-                </div>
+            {/* Separated Sidebar Section: เข้าสู่ระบบ */}
+            <div className="mt-4 pt-4 border-t border-slate-200/80">
+              <div className="flex items-center justify-between gap-2 px-1.5 mb-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  เข้าสู่ระบบ
+                </span>
+                <KeyRound className="w-3.5 h-3.5 text-slate-400" />
               </div>
-
-              {authSession.role !== 'guest' && (
-                <button
-                  type="button"
-                  onClick={handleLogout}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-1.5 text-xs font-bold transition cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span>ออกจากระบบ</span>
-                </button>
-              )}
-
-              <div className="pt-2 border-t border-slate-200/80 space-y-1">
+              <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-2 space-y-1">
                 {[
-                  { id: 'login-admin', label: 'ผู้ดูแลระบบ', icon: ShieldCheck, activeCls: 'bg-orange-100/80 text-orange-800 border-orange-300', iconCls: 'text-orange-600' },
-                  { id: 'login-manager', label: 'ผู้จัดการแข่งขัน', icon: FileText, activeCls: 'bg-violet-100/80 text-violet-800 border-violet-300', iconCls: 'text-violet-600' },
-                  { id: 'login-registrar', label: 'เจ้าหน้าที่ลงทะเบียน', icon: ClipboardCheck, activeCls: 'bg-indigo-100/80 text-indigo-800 border-indigo-300', iconCls: 'text-indigo-600' },
-                  { id: 'login-school', label: 'ระบบโรงเรียน', icon: School, activeCls: 'bg-emerald-100/80 text-emerald-800 border-emerald-300', iconCls: 'text-emerald-600' },
-                  { id: 'login-judge', label: 'ระบบกรรมการ', icon: Gavel, activeCls: 'bg-sky-100/80 text-sky-800 border-sky-300', iconCls: 'text-sky-600' }
+                  {
+                    id: 'login-admin',
+                    roleKey: 'admin',
+                    label: 'ผู้ดูแลระบบ',
+                    icon: ShieldCheck,
+                    activeCls: 'bg-orange-50 text-orange-800 border-orange-200 ring-1 ring-orange-200/70 shadow-2xs',
+                    iconWrapCls: 'bg-orange-100 text-orange-600',
+                    dotCls: 'bg-orange-500'
+                  },
+                  {
+                    id: 'login-manager',
+                    roleKey: 'manager',
+                    label: 'ผู้จัดการแข่งขัน',
+                    icon: FileText,
+                    activeCls: 'bg-violet-50 text-violet-800 border-violet-200 ring-1 ring-violet-200/70 shadow-2xs',
+                    iconWrapCls: 'bg-violet-100 text-violet-600',
+                    dotCls: 'bg-violet-500'
+                  },
+                  {
+                    id: 'login-registrar',
+                    roleKey: 'registrar',
+                    label: 'เจ้าหน้าที่ลงทะเบียน',
+                    icon: ClipboardCheck,
+                    activeCls: 'bg-indigo-50 text-indigo-800 border-indigo-200 ring-1 ring-indigo-200/70 shadow-2xs',
+                    iconWrapCls: 'bg-indigo-100 text-indigo-600',
+                    dotCls: 'bg-indigo-500'
+                  },
+                  {
+                    id: 'login-school',
+                    roleKey: 'school',
+                    label: 'ระบบโรงเรียน',
+                    icon: School,
+                    activeCls: 'bg-emerald-50 text-emerald-800 border-emerald-200 ring-1 ring-emerald-200/70 shadow-2xs',
+                    iconWrapCls: 'bg-emerald-100 text-emerald-600',
+                    dotCls: 'bg-emerald-500'
+                  },
+                  {
+                    id: 'login-judge',
+                    roleKey: 'judge',
+                    label: 'ระบบกรรมการ',
+                    icon: Gavel,
+                    activeCls: 'bg-sky-50 text-sky-800 border-sky-200 ring-1 ring-sky-200/70 shadow-2xs',
+                    iconWrapCls: 'bg-sky-100 text-sky-600',
+                    dotCls: 'bg-sky-500'
+                  }
                 ].map((sub) => {
                   const SubIcon = sub.icon;
                   const subActive = activeMenu === sub.id;
+                  const isCurrentRole = authSession.role === sub.roleKey;
                   return (
                     <button
                       key={sub.id}
                       type="button"
                       onClick={() => handleSelectMenu(sub.id)}
-                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs font-bold transition text-left cursor-pointer border ${
+                      className={`group w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl text-xs font-bold transition-all duration-150 text-left cursor-pointer border ${
                         subActive
                           ? sub.activeCls
-                          : 'border-transparent bg-white/70 text-slate-600 hover:bg-white hover:text-slate-900'
+                          : 'border-transparent bg-white/90 text-slate-600 hover:bg-white hover:text-slate-900 hover:border-slate-200/80 hover:shadow-2xs'
                       }`}
                     >
-                      <SubIcon className={`w-3.5 h-3.5 shrink-0 ${sub.iconCls}`} />
-                      <span className="truncate">{sub.label}</span>
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105 ${sub.iconWrapCls}`}
+                        >
+                          <SubIcon className="w-3.5 h-3.5" />
+                        </span>
+                        <span className="truncate">{sub.label}</span>
+                      </span>
+                      <span className="flex items-center gap-1 shrink-0">
+                        {isCurrentRole && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/90 text-[9.5px] font-bold text-slate-600 border border-slate-200/80">
+                            <span className={`w-1.5 h-1.5 rounded-full ${sub.dotCls}`} />
+                            <span>ใช้งาน</span>
+                          </span>
+                        )}
+                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-600 group-hover:translate-x-0.5 transition-transform" />
+                      </span>
                     </button>
                   );
                 })}
               </div>
             </div>
           </div>
+
+          {/* Bottom Sidebar: สถานะของผู้ใช้ */}
+          {(() => {
+            const roleStyle =
+              authSession.role === 'admin'
+                ? {
+                    bar: 'from-amber-500 via-orange-500 to-rose-500',
+                    headerBg: 'from-amber-50/90 via-orange-50/50 to-white',
+                    avatar: 'from-amber-500 to-orange-600 shadow-orange-500/25',
+                    badge: 'bg-orange-50 text-orange-700 border-orange-200/80',
+                    roleLabel: 'ผู้ดูแลระบบ (Admin)',
+                    Icon: ShieldCheck
+                  }
+                : authSession.role === 'manager'
+                ? {
+                    bar: 'from-violet-500 via-purple-500 to-fuchsia-500',
+                    headerBg: 'from-violet-50/90 via-purple-50/50 to-white',
+                    avatar: 'from-violet-500 to-purple-600 shadow-violet-500/25',
+                    badge: 'bg-violet-50 text-violet-700 border-violet-200/80',
+                    roleLabel: 'ผู้จัดการแข่งขัน',
+                    Icon: FileText
+                  }
+                : authSession.role === 'registrar'
+                ? {
+                    bar: 'from-indigo-500 via-blue-500 to-cyan-500',
+                    headerBg: 'from-indigo-50/90 via-blue-50/50 to-white',
+                    avatar: 'from-indigo-500 to-blue-600 shadow-indigo-500/25',
+                    badge: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+                    roleLabel: 'เจ้าหน้าที่ลงทะเบียน',
+                    Icon: ClipboardCheck
+                  }
+                : authSession.role === 'school'
+                ? {
+                    bar: 'from-emerald-500 via-teal-500 to-cyan-500',
+                    headerBg: 'from-emerald-50/90 via-teal-50/50 to-white',
+                    avatar: 'from-emerald-500 to-teal-600 shadow-emerald-500/25',
+                    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+                    roleLabel: `โรงเรียน • ${currentSchool?.schoolCode || 'School'}`,
+                    Icon: School
+                  }
+                : authSession.role === 'judge'
+                ? {
+                    bar: 'from-sky-500 via-blue-500 to-indigo-500',
+                    headerBg: 'from-sky-50/90 via-blue-50/50 to-white',
+                    avatar: 'from-sky-500 to-indigo-600 shadow-sky-500/25',
+                    badge: 'bg-sky-50 text-sky-700 border-sky-200/80',
+                    roleLabel: 'กรรมการตัดสิน',
+                    Icon: Gavel
+                  }
+                : {
+                    bar: 'from-slate-300 via-slate-400 to-slate-300',
+                    headerBg: 'from-slate-50 via-slate-50/60 to-white',
+                    avatar: 'from-slate-400 to-slate-500 shadow-slate-400/20',
+                    badge: 'bg-slate-100 text-slate-600 border-slate-200',
+                    roleLabel: 'ยังไม่ได้เข้าสู่ระบบ',
+                    Icon: Users
+                  };
+            const RoleIcon = roleStyle.Icon;
+            const isSignedIn = authSession.role !== 'guest';
+
+            return (
+              <div className="mt-auto pt-5">
+                <div className="pt-4 border-t border-slate-200/80">
+                  <div className="flex items-center justify-between gap-2 px-1.5 mb-2.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      สถานะของผู้ใช้
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        isSignedIn
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                          : 'bg-slate-100 text-slate-500 border-slate-200/80'
+                      }`}
+                    >
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full ${
+                          isSignedIn ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                        }`}
+                      />
+                      <span>{isSignedIn ? 'ออนไลน์' : 'ผู้เยี่ยมชม'}</span>
+                    </span>
+                  </div>
+
+                  <div className="rounded-2xl bg-white border border-slate-200/90 shadow-sm overflow-hidden">
+                    <div className={`h-1.5 w-full bg-gradient-to-r ${roleStyle.bar}`} />
+                    <div className={`p-3.5 bg-gradient-to-b ${roleStyle.headerBg} space-y-3`}>
+                      <div className="flex items-center gap-3">
+                        <div className="relative shrink-0">
+                          <div
+                            className={`w-11 h-11 rounded-2xl bg-gradient-to-br ${roleStyle.avatar} flex items-center justify-center text-white ring-2 ring-white shadow-md`}
+                          >
+                            <RoleIcon className="w-5 h-5" />
+                          </div>
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-white ${
+                              isSignedIn ? 'bg-emerald-500' : 'bg-slate-300'
+                            }`}
+                          />
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="text-[13px] font-extrabold text-slate-800 truncate leading-tight"
+                            title={authSession.displayName}
+                          >
+                            {authSession.displayName}
+                          </div>
+                          <div className="mt-1">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${roleStyle.badge} max-w-full truncate`}
+                            >
+                              {roleStyle.roleLabel}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      {isSignedIn && (
+                        <button
+                          type="button"
+                          onClick={handleLogout}
+                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-50/90 hover:bg-rose-500 text-rose-600 hover:text-white border border-rose-200/90 hover:border-rose-500 px-3 py-2 text-xs font-bold shadow-2xs transition-all duration-150 cursor-pointer"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>ออกจากระบบ</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </aside>
 
         {/* Mobile Overlay */}
@@ -16014,7 +17265,7 @@ export default function App() {
       {/* Standard Application Footer */}
       <footer className="bg-white border-t border-slate-200/90 text-slate-600 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 text-center text-xs text-slate-500">
-          © พ.ศ. 2570 ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์
+          © ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์
         </div>
       </footer>
     </div>

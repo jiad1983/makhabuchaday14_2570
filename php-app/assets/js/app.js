@@ -13,8 +13,8 @@
     initialState = {};
   }
 
-  const MANAGER_ALLOWED_MENUS = ['home', 'register', 'competitions', 'schedule', 'results', 'judge-card', 'judge-cert', 'admin-competition-manage', 'competition-checkin', 'score-entry'];
-  const REGISTRAR_ALLOWED_MENUS = ['home', 'register', 'competitions', 'schedule', 'competition-checkin', 'results'];
+  const MANAGER_ALLOWED_MENUS = ['home', 'register', 'competitions', 'schedule', 'documents', 'results', 'judge-card', 'judge-cert', 'admin-competition-manage', 'competition-checkin', 'score-entry'];
+  const REGISTRAR_ALLOWED_MENUS = ['home', 'register', 'competitions', 'schedule', 'documents', 'competition-checkin', 'results'];
 
   const state = {
     csrfToken: initialState.csrfToken || '',
@@ -23,8 +23,10 @@
     eventMeta: initialState.eventMeta || {},
     adminProfile: initialState.adminProfile || {},
     registrationOpen: Boolean(initialState.registrationOpen),
+    newsTicker: initialState.newsTicker || { enabled: true, text: '' },
     menuPermissions: initialState.menuPermissions || {},
     backgrounds: initialState.backgrounds || {},
+    documents: initialState.documents || {},
     schools: Array.isArray(initialState.schools) ? initialState.schools : [],
     judges: Array.isArray(initialState.judges) ? initialState.judges : [],
     managers: Array.isArray(initialState.managers) ? initialState.managers : [],
@@ -77,6 +79,7 @@
     scoreEntryRound: 'qualifying',
     scoreEntryDrafts: {},
     judgeScoringRound: 'qualifying',
+    judgeScoringSchoolFilter: 'all',
     editingCriterionIdx: null,
     editingScheduleKey: null,
     judgeAbsentSearch: '',
@@ -162,8 +165,10 @@
     state.authSession = s.authSession || state.authSession;
     state.adminProfile = s.adminProfile || state.adminProfile;
     state.registrationOpen = Boolean(s.registrationOpen);
+    state.newsTicker = s.newsTicker || state.newsTicker || { enabled: true, text: '' };
     state.menuPermissions = s.menuPermissions || {};
     state.backgrounds = s.backgrounds || {};
+    state.documents = s.documents || state.documents || {};
     state.schools = Array.isArray(s.schools) ? s.schools : [];
     state.judges = Array.isArray(s.judges) ? s.judges : [];
     state.managers = Array.isArray(s.managers) ? s.managers : [];
@@ -254,6 +259,267 @@
     }
     const fallbackRes = await apiCall('upload_image', { category: category || 'students', dataUrl: dataUrl });
     return fallbackRes.url;
+  }
+
+  const DOCUMENT_META = [
+    { key: 'suthibat', order: 'เอกสารที่ 1', title: '1. สูติบัตร', desc: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และข้อมูลสำคัญประจำงาน' },
+    { key: 'sitemap', order: 'เอกสารที่ 2', title: '2. แผนผังจัดงาน', desc: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม' },
+    { key: 'schedule', order: 'เอกสารที่ 3', title: '3. กำหนดการ', desc: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด' },
+  ];
+
+  function formatDocBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (!Number.isFinite(n) || n <= 0) return '-';
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    return Math.max(1, Math.round(n / 1024)) + ' KB';
+  }
+
+  function getPhpDocUrl(key, isDownload) {
+    return 'api.php?action=download_document&key=' + encodeURIComponent(key) + (isDownload ? '&download=1' : '');
+  }
+
+  async function uploadDocumentFile(docKey, file) {
+    if (!file) return;
+    if (file.size <= 0 || file.size > 15 * 1024 * 1024) {
+      throw new Error('ไฟล์เอกสารต้องมีขนาดไม่เกิน 15 MB');
+    }
+    const fd = new FormData();
+    fd.append('key', docKey);
+    fd.append('document', file, file.name || (docKey + '.pdf'));
+    const res = await fetch('api.php?action=upload_document', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': state.csrfToken },
+      body: fd,
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'อัปโหลดเอกสารไม่สำเร็จ');
+    }
+    if (data.state) {
+      applyServerState(data.state);
+    }
+    return data;
+  }
+
+  async function deleteDocumentFile(docKey) {
+    return await apiCall('delete_document', { key: docKey });
+  }
+
+  async function toggleDocumentVisibility(docKey, nextVisible) {
+    return await apiCall('set_document_visibility', { key: docKey, visible: Boolean(nextVisible) });
+  }
+
+  let phpPdfJsPromise = null;
+  function loadPhpPdfJs() {
+    if (!phpPdfJsPromise) {
+      phpPdfJsPromise = import('../vendor/pdfjs/pdf.min.mjs').then(function (mod) {
+        if (mod && mod.GlobalWorkerOptions) {
+          mod.GlobalWorkerOptions.workerSrc = 'assets/vendor/pdfjs/pdf.worker.min.mjs';
+        }
+        return mod;
+      });
+    }
+    return phpPdfJsPromise;
+  }
+
+  function openDocumentPreviewModal(docKey) {
+    const isAdmin = state.authSession.role === 'admin';
+    const doc = state.documents && state.documents[docKey];
+    if (!doc || !doc.fileUrl || (!isAdmin && doc.visible === false)) {
+      showToast('ยังไม่มีไฟล์เอกสารให้ดูตัวอย่าง', 'error');
+      return;
+    }
+    const container = document.getElementById('modalContainer');
+    if (!container) return;
+    let zoom = 1;
+    let modalClosed = false;
+    let cachedPdfBytes = null;
+    let renderGen = 0;
+    const isPdf = doc.mimeType === 'application/pdf' || /\.pdf$/i.test(doc.fileUrl || '');
+    const inlineUrl = getPhpDocUrl(docKey, false) + '&v=' + encodeURIComponent(doc.updatedAt || '1');
+    const downloadUrl = getPhpDocUrl(docKey, true);
+    const availableDocs = DOCUMENT_META.filter(function (m) {
+      const item = state.documents && state.documents[m.key];
+      return Boolean(item && item.fileUrl && (isAdmin || item.visible !== false));
+    });
+
+    container.innerHTML =
+      '<div class="modal-backdrop z-print" id="docPreviewBackdrop">' +
+        '<div class="modal-box wide" id="docPreviewBox">' +
+          '<div class="modal-header">' +
+            '<div style="min-width:0;">' +
+              '<div style="font-weight:800;font-size:15px;">👁 ตัวอย่างเอกสาร: ' + esc(doc.title) + '</div>' +
+              '<div id="docPreviewSub" style="font-size:12px;color:#d1fae5;">' + esc(doc.fileName || doc.title) + ' (' + (isPdf ? 'PDF' : 'รูปภาพ') + ' • ' + esc(formatDocBytes(doc.fileSize)) + ')</div>' +
+            '</div>' +
+            '<div class="row-wrap">' +
+              (availableDocs.length > 1
+                ? availableDocs.map(function (m) {
+                    const active = m.key === docKey;
+                    return '<button type="button" class="btn btn-xs doc-switch ' + (active ? 'btn-amber' : 'btn-outline') + '" style="' + (active ? '' : 'background:rgba(255,255,255,0.12);color:#fff;border-color:rgba(255,255,255,0.28);') + '" data-key="' + esc(m.key) + '">' + esc(m.title) + '</button>';
+                  }).join('')
+                : '') +
+              '<div class="row-wrap" style="background:rgba(255,255,255,0.14);padding:3px 6px;border-radius:10px;gap:4px;">' +
+                '<button type="button" class="btn btn-xs btn-outline" id="docZoomOut" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.3);">- ย่อ</button>' +
+                '<span id="docZoomLabel" style="font-size:12px;font-weight:800;padding:0 4px;">100%</span>' +
+                '<button type="button" class="btn btn-xs btn-outline" id="docZoomIn" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.3);">+ ขยาย</button>' +
+              '</div>' +
+              '<a href="' + esc(downloadUrl) + '" download="' + esc(doc.fileName || doc.title) + '" class="btn btn-amber btn-sm">⬇ ดาวน์โหลดเอกสาร</a>' +
+              '<button type="button" class="btn btn-rose btn-sm" id="docPreviewClose">✕ ปิด</button>' +
+            '</div>' +
+          '</div>' +
+          (isPdf
+            ? '<div id="docPdfViewport" style="flex:1;min-height:0;overflow:auto;background:#e2e8f0;padding:18px;display:flex;flex-direction:column;align-items:center;gap:14px;">' +
+                '<div id="docPdfStatus" style="background:#fff;border:1px solid #a7f3d0;color:#065f46;padding:8px 16px;border-radius:999px;font-size:13px;font-weight:700;">⏳ กำลังโหลดตัวอย่างเอกสาร PDF...</div>' +
+                '<div id="docPdfPages" style="display:flex;flex-direction:column;align-items:center;gap:16px;width:100%;"></div>' +
+              '</div>'
+            : '<div style="flex:1;min-height:0;overflow:auto;background:#e2e8f0;padding:18px;text-align:center;">' +
+                '<img id="docPreviewImg" src="' + esc(inlineUrl) + '" alt="' + esc(doc.title) + '" style="width:100%;max-width:100%;height:auto;border-radius:14px;background:#fff;box-shadow:0 12px 30px rgba(15,23,42,0.18);" />' +
+              '</div>') +
+        '</div>' +
+      '</div>';
+
+    function closeModal() {
+      modalClosed = true;
+      renderGen += 1;
+      container.innerHTML = '';
+    }
+
+    document.getElementById('docPreviewBackdrop').onclick = function (e) { if (e.target.id === 'docPreviewBackdrop') closeModal(); };
+    document.getElementById('docPreviewClose').onclick = closeModal;
+    container.querySelectorAll('.doc-switch').forEach(function (b) {
+      b.onclick = function () {
+        modalClosed = true;
+        renderGen += 1;
+        openDocumentPreviewModal(b.getAttribute('data-key'));
+      };
+    });
+
+    async function renderPhpPdfPages() {
+      const myGen = ++renderGen;
+      const viewportBox = document.getElementById('docPdfViewport');
+      const statusEl = document.getElementById('docPdfStatus');
+      const pagesEl = document.getElementById('docPdfPages');
+      const subEl = document.getElementById('docPreviewSub');
+      if (!viewportBox || !statusEl || !pagesEl) return;
+
+      statusEl.style.display = 'inline-block';
+      statusEl.textContent = '⏳ กำลังโหลดตัวอย่างเอกสาร PDF...';
+
+      let pdfDoc = null;
+      let loadingTask = null;
+      try {
+        const pdfjsLib = await loadPhpPdfJs();
+        if (modalClosed || myGen !== renderGen) return;
+
+        if (!cachedPdfBytes) {
+          const resp = await fetch(inlineUrl, { credentials: 'include' });
+          if (!resp.ok) {
+            throw new Error('ไม่สามารถโหลดไฟล์เอกสารได้ (HTTP ' + resp.status + ')');
+          }
+          const buf = await resp.arrayBuffer();
+          if (modalClosed || myGen !== renderGen) return;
+          cachedPdfBytes = new Uint8Array(buf);
+        }
+
+        loadingTask = pdfjsLib.getDocument({
+          data: cachedPdfBytes.slice(),
+          verbosity: pdfjsLib.VerbosityLevel ? pdfjsLib.VerbosityLevel.ERRORS : 0,
+        });
+        pdfDoc = await loadingTask.promise;
+        if (modalClosed || myGen !== renderGen) {
+          return;
+        }
+
+        const totalPages = pdfDoc.numPages;
+        if (subEl) {
+          subEl.textContent = (doc.fileName || doc.title) + ' (PDF • ' + totalPages + ' หน้า • ' + formatDocBytes(doc.fileSize) + ')';
+        }
+        pagesEl.innerHTML = '';
+        const availW = Math.max(280, (viewportBox.clientWidth || 840) - 44);
+        const baseTargetW = Math.min(availW, 920);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+        for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
+          if (modalClosed || myGen !== renderGen) break;
+          statusEl.textContent = '⏳ กำลังสร้างหน้าตัวอย่าง (' + pageNum + '/' + totalPages + ')';
+          const page = await pdfDoc.getPage(pageNum);
+          if (modalClosed || myGen !== renderGen) break;
+
+          const baseVp = page.getViewport({ scale: 1 });
+          const fitScale = baseTargetW / Math.max(baseVp.width, 1);
+          const vp = page.getViewport({ scale: Math.max(0.35, fitScale * zoom) });
+
+          const wrap = document.createElement('div');
+          wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:6px;width:100%;';
+
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.floor(vp.width * dpr));
+          canvas.height = Math.max(1, Math.floor(vp.height * dpr));
+          canvas.style.width = Math.floor(vp.width) + 'px';
+          canvas.style.height = Math.floor(vp.height) + 'px';
+          canvas.style.cssText += ';background:#fff;border-radius:12px;border:1px solid #cbd5e1;box-shadow:0 10px 26px rgba(15,23,42,0.16);display:block;max-width:none;';
+
+          const badge = document.createElement('div');
+          badge.style.cssText = 'font-size:11.5px;font-weight:700;color:#475569;background:rgba(255,255,255,0.92);padding:2px 10px;border-radius:999px;border:1px solid #e2e8f0;';
+          badge.textContent = 'หน้า ' + pageNum + ' / ' + totalPages;
+
+          wrap.appendChild(canvas);
+          wrap.appendChild(badge);
+          pagesEl.appendChild(wrap);
+
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
+            await page.render({ canvas: canvas, canvasContext: ctx, viewport: vp, transform: transform }).promise;
+          }
+        }
+        if (!modalClosed && myGen === renderGen) {
+          statusEl.style.display = 'none';
+        }
+      } catch (err) {
+        if (modalClosed || myGen !== renderGen) return;
+        statusEl.style.display = 'none';
+        pagesEl.innerHTML =
+          '<div class="card" style="max-width:420px;text-align:center;border-color:#fecdd3;">' +
+            '<div style="font-weight:800;color:#9f1239;margin-bottom:6px;">ไม่สามารถแสดงตัวอย่าง PDF ในหน้าต่างนี้ได้</div>' +
+            '<div style="font-size:13px;color:#475569;margin-bottom:14px;">' + esc((err && err.message) || 'กรุณากดดาวน์โหลดเอกสารเพื่อเปิดอ่าน') + '</div>' +
+            '<a href="' + esc(downloadUrl) + '" download="' + esc(doc.fileName || doc.title) + '" class="btn btn-primary btn-sm">⬇ ดาวน์โหลดเอกสาร</a>' +
+          '</div>';
+      } finally {
+        if (loadingTask && loadingTask.destroy) {
+          try { void loadingTask.destroy(); } catch (_e) {}
+        }
+        if (pdfDoc && pdfDoc.cleanup) {
+          try { void pdfDoc.cleanup(); } catch (_e) {}
+        }
+      }
+    }
+
+    const lblEl = document.getElementById('docZoomLabel');
+    const applyZoom = function () {
+      const pct = Math.round(zoom * 100);
+      if (lblEl) lblEl.textContent = pct + '%';
+      if (isPdf) {
+        void renderPhpPdfPages();
+      } else {
+        const imgEl = document.getElementById('docPreviewImg');
+        if (imgEl) {
+          imgEl.style.width = pct + '%';
+          imgEl.style.maxWidth = zoom <= 1 ? '100%' : 'none';
+        }
+      }
+    };
+
+    if (document.getElementById('docZoomOut')) {
+      document.getElementById('docZoomOut').onclick = function () { zoom = Math.max(0.5, Number((zoom - 0.25).toFixed(2))); applyZoom(); };
+    }
+    if (document.getElementById('docZoomIn')) {
+      document.getElementById('docZoomIn').onclick = function () { zoom = Math.min(2.5, Number((zoom + 0.25).toFixed(2))); applyZoom(); };
+    }
+
+    if (isPdf) {
+      void renderPhpPdfPages();
+    }
   }
 
   function getComp(id) {
@@ -547,6 +813,7 @@
       { id: 'register', baseLabel: 'ระบบสมัครแข่งขัน', icon: state.registrationOpen ? '📝' : '🔒', roles: ['guest', 'admin', 'manager', 'registrar', 'school'] },
       { id: 'competitions', baseLabel: 'รายการแข่งขัน', icon: '📋', roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
       { id: 'schedule', baseLabel: 'ตารางการแข่งขัน', icon: '📅', roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
+      { id: 'documents', baseLabel: 'ดาวน์โหลดเอกสาร', icon: '📥', roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
       { id: 'by-school', baseLabel: 'รายชื่อแยกตามโรงเรียน', icon: '🏫', roles: ['admin', 'school'] },
       { id: 'by-activity', baseLabel: 'รายชื่อแยกตามกิจกรรม', icon: '🗂', roles: ['admin', 'school'] },
       { id: 'student-card', baseLabel: 'พิมพ์บัตรผู้เข้าแข่งขัน', icon: '🪪', roles: ['admin', 'school'] },
@@ -725,6 +992,7 @@
     try {
       const res = await apiCall('logout', {});
       state.activeMenu = 'home';
+      state.judgeScoringSchoolFilter = 'all';
       showToast(res.message || 'ออกจากระบบเรียบร้อยแล้ว');
       renderAll();
     } catch (err) {
@@ -1330,61 +1598,124 @@
       btn.onclick = function () { selectMenu(btn.getAttribute('data-menu')); };
     });
 
-    // Sidebar Account Card: สถานะของผู้ใช้ และการเข้าสู่ระบบทั้ง 5 ระบบ
+    // Home News Ticker Bar (shown on Home page under Navbar)
+    const tickerEl = document.getElementById('homeNewsTickerBar');
+    if (tickerEl) {
+      const nt = state.newsTicker || {};
+      const tickerText = String(nt.text || '').trim();
+      if (state.activeMenu === 'home' && nt.enabled !== false && tickerText !== '') {
+        tickerEl.classList.remove('hidden');
+        tickerEl.innerHTML =
+          '<div class="news-ticker-inner">' +
+            '<span class="news-ticker-badge">📢 ข่าวสารประชาสัมพันธ์</span>' +
+            '<div class="news-ticker-viewport">' +
+              '<div class="news-ticker-track">' +
+                '<div class="news-ticker-item">' + esc(tickerText) + '</div>' +
+                '<div class="news-ticker-item" aria-hidden="true">' + esc(tickerText) + '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+      } else {
+        tickerEl.classList.add('hidden');
+        tickerEl.innerHTML = '';
+      }
+    }
+
+    // Separated Sidebar Login Section: เข้าสู่ระบบ
+    const loginSectionEl = document.getElementById('sidebarLoginSection');
+    const roleItems = [
+      { id: 'login-admin', roleKey: 'admin', label: 'ผู้ดูแลระบบ', icon: '🛡', dot: '#f97316' },
+      { id: 'login-manager', roleKey: 'manager', label: 'ผู้จัดการแข่งขัน', icon: '📄', dot: '#8b5cf6' },
+      { id: 'login-registrar', roleKey: 'registrar', label: 'เจ้าหน้าที่ลงทะเบียน', icon: '📋', dot: '#6366f1' },
+      { id: 'login-school', roleKey: 'school', label: 'ระบบโรงเรียน', icon: '🏫', dot: '#10b981' },
+      { id: 'login-judge', roleKey: 'judge', label: 'ระบบกรรมการ', icon: '⚖', dot: '#0ea5e9' }
+    ];
+
+    const subLoginHtml = state.loginMenuExpanded
+      ? '<div class="acc-login-submenu">' +
+          roleItems.map(function (sub) {
+            const activeCls = state.activeMenu === sub.id ? ' active-' + sub.roleKey : '';
+            const usingHtml = role === sub.roleKey
+              ? '<span class="acc-role-using"><span class="acc-role-using-dot" style="background:' + sub.dot + ';"></span><span>ใช้งาน</span></span>'
+              : '';
+            return '<button type="button" class="acc-role-btn' + activeCls + '" data-acc-menu="' + sub.id + '">' +
+              '<span class="acc-role-left">' +
+                '<span class="acc-role-icon ' + sub.roleKey + '">' + sub.icon + '</span>' +
+                '<span class="acc-role-label">' + esc(sub.label) + '</span>' +
+              '</span>' +
+              '<span class="acc-role-right">' +
+                usingHtml +
+                '<span class="acc-role-chevron">›</span>' +
+              '</span>' +
+            '</button>';
+          }).join('') +
+        '</div>'
+      : '';
+
+    if (loginSectionEl) {
+      loginSectionEl.innerHTML =
+        '<div class="sidebar-login-header">' +
+          '<span class="sidebar-account-label">เข้าสู่ระบบ</span>' +
+          '<span style="font-size:12px;color:#94a3b8;">🔑</span>' +
+        '</div>' +
+        '<div class="sidebar-login-card">' +
+          '<button type="button" id="btnToggleLoginAccordion" class="account-roles-toggle" aria-expanded="' + (state.loginMenuExpanded ? 'true' : 'false') + '">' +
+            '<span>เลือกบทบาทเข้าสู่ระบบ</span>' +
+            '<span>' + (state.loginMenuExpanded ? '▾' : '▸') + '</span>' +
+          '</button>' +
+          subLoginHtml +
+        '</div>';
+
+      document.getElementById('btnToggleLoginAccordion').onclick = function (e) {
+        e.stopPropagation();
+        state.loginMenuExpanded = !state.loginMenuExpanded;
+        renderLayoutChrome();
+      };
+      loginSectionEl.querySelectorAll('[data-acc-menu]').forEach(function (btn) {
+        btn.onclick = function () { selectMenu(btn.getAttribute('data-acc-menu')); };
+      });
+    }
+
+    // Bottom Sidebar Account Card: สถานะของผู้ใช้
     const accEl = document.getElementById('sidebarAccountCard');
+    const statusBadgeEl = document.getElementById('sidebarStatusBadge');
+    const statusBadgeTextEl = document.getElementById('sidebarStatusBadgeText');
+    const isSignedIn = role !== 'guest';
+
+    if (statusBadgeEl && statusBadgeTextEl) {
+      statusBadgeEl.className = 'sidebar-status-badge ' + (isSignedIn ? 'online' : 'guest');
+      statusBadgeTextEl.textContent = isSignedIn ? 'ออนไลน์' : 'ผู้เยี่ยมชม';
+    }
+
     const avatarIcon = role === 'admin' ? '🛡' : role === 'manager' ? '📄' : role === 'registrar' ? '📋' : role === 'school' ? '🏫' : role === 'judge' ? '⚖' : '👥';
     const subRoleText = role === 'admin' ? 'ผู้ดูแลระบบ (Admin)'
       : role === 'manager' ? 'ผู้จัดการแข่งขัน'
       : role === 'registrar' ? 'เจ้าหน้าที่ลงทะเบียน'
-      : role === 'school' ? 'โรงเรียน (' + (currentSch ? currentSch.schoolCode : 'School') + ')'
+      : role === 'school' ? 'โรงเรียน • ' + (currentSch ? currentSch.schoolCode : 'School')
       : role === 'judge' ? 'กรรมการตัดสิน'
       : 'ยังไม่ได้เข้าสู่ระบบ';
-    const dotColor = role === 'guest' ? '#94a3b8' : '#10b981';
-
-    const subLoginHtml = state.loginMenuExpanded
-      ? '<div class="acc-login-submenu">' +
-          '<button type="button" class="nav-subbtn ' + (state.activeMenu === 'login-admin' ? 'active-admin' : '') + '" data-acc-menu="login-admin">🛡 ผู้ดูแลระบบ</button>' +
-          '<button type="button" class="nav-subbtn ' + (state.activeMenu === 'login-manager' ? 'active-manager' : '') + '" data-acc-menu="login-manager">📄 ผู้จัดการแข่งขัน</button>' +
-          '<button type="button" class="nav-subbtn ' + (state.activeMenu === 'login-registrar' ? 'active-registrar' : '') + '" data-acc-menu="login-registrar">📋 เจ้าหน้าที่ลงทะเบียน</button>' +
-          '<button type="button" class="nav-subbtn ' + (state.activeMenu === 'login-school' ? 'active-school' : '') + '" data-acc-menu="login-school">🏫 ระบบโรงเรียน</button>' +
-          '<button type="button" class="nav-subbtn ' + (state.activeMenu === 'login-judge' ? 'active-judge' : '') + '" data-acc-menu="login-judge">⚖ ระบบกรรมการ</button>' +
-        '</div>'
-      : '';
 
     accEl.innerHTML =
-      '<div class="account-row">' +
-        '<div class="account-avatar ' + esc(role) + '">' + avatarIcon + '</div>' +
-        '<div style="min-width:0;flex:1;">' +
-          '<div style="font-size:12.5px;font-weight:700;color:#1e293b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(state.authSession.displayName) + '</div>' +
-          '<div style="font-size:11px;font-weight:600;color:#64748b;display:flex;align-items:center;gap:6px;margin-top:2px;">' +
-            '<span style="width:7px;height:7px;border-radius:999px;background:' + dotColor + ';display:inline-block;flex-shrink:0;"></span>' +
-            '<span>' + esc(subRoleText) + '</span>' +
+      '<div class="account-accent-bar ' + esc(role) + '"></div>' +
+      '<div class="account-profile-wrap ' + esc(role) + '">' +
+        '<div class="account-row">' +
+          '<div class="account-avatar-wrap">' +
+            '<div class="account-avatar ' + esc(role) + '">' + avatarIcon + '</div>' +
+            '<span class="account-presence-dot' + (isSignedIn ? ' online' : '') + '"></span>' +
+          '</div>' +
+          '<div style="min-width:0;flex:1;">' +
+            '<div class="account-name" title="' + esc(state.authSession.displayName) + '">' + esc(state.authSession.displayName) + '</div>' +
+            '<div class="account-role-chip ' + esc(role) + '">' + esc(subRoleText) + '</div>' +
           '</div>' +
         '</div>' +
-      '</div>' +
-      (role !== 'guest'
-        ? '<button type="button" id="btnAccLogout" class="btn btn-rose btn-xs" style="width:100%;">🚪 ออกจากระบบ</button>'
-        : '') +
-      '<div style="padding-top:8px;border-top:1px solid rgba(226,232,240,0.9);display:flex;flex-direction:column;gap:6px;">' +
-        '<button type="button" id="btnToggleLoginAccordion" aria-expanded="' + (state.loginMenuExpanded ? 'true' : 'false') + '" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border:none;border-radius:10px;background:transparent;font-size:11.5px;font-weight:700;color:#475569;cursor:pointer;">' +
-          '<span>🔑 การเข้าสู่ระบบทั้ง 5 ระบบ</span>' +
-          '<span>' + (state.loginMenuExpanded ? '▾' : '▸') + '</span>' +
-        '</button>' +
-        subLoginHtml +
+        (isSignedIn
+          ? '<button type="button" id="btnAccLogout" class="account-logout-btn">🚪 ออกจากระบบ</button>'
+          : '') +
       '</div>';
 
     if (document.getElementById('btnAccLogout')) {
       document.getElementById('btnAccLogout').onclick = doLogout;
     }
-    document.getElementById('btnToggleLoginAccordion').onclick = function (e) {
-      e.stopPropagation();
-      state.loginMenuExpanded = !state.loginMenuExpanded;
-      renderLayoutChrome();
-    };
-
-    accEl.querySelectorAll('[data-acc-menu]').forEach(function (btn) {
-      btn.onclick = function () { selectMenu(btn.getAttribute('data-acc-menu')); };
-    });
   }
 
   // ---------------- Page Renderers ----------------
@@ -1777,6 +2108,119 @@
           });
           state.editingScheduleKey = null;
           showToast(res.message);
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+  }
+
+  function renderDocuments(main) {
+    const isAdmin = state.authSession.role === 'admin';
+    const visibleDocsMeta = isAdmin
+      ? DOCUMENT_META
+      : DOCUMENT_META.filter(function (m) {
+          const item = state.documents && state.documents[m.key];
+          return !item || item.visible !== false;
+        });
+    const uploadedCount = visibleDocsMeta.filter(function (m) {
+      return Boolean(state.documents && state.documents[m.key] && state.documents[m.key].fileUrl);
+    }).length;
+
+    main.innerHTML =
+      '<div class="stack">' +
+        '<div class="hero-card row-between">' +
+          '<div>' +
+            '<div class="hero-badge">📥 ศูนย์เอกสารทางการ</div>' +
+            '<h2 class="hero-title" style="margin:8px 0 4px;">ดาวน์โหลดเอกสารประกอบการแข่งขัน</h2>' +
+            '<p style="margin:0;color:#d1fae5;font-size:13.5px;">ท่านสามารถกด <strong>ดูตัวอย่าง (Preview)</strong> เพื่อตรวจสอบเอกสารก่อนดาวน์โหลด' + (isAdmin ? ' • ผู้ดูแลระบบสามารถอัปโหลด/เปลี่ยน/ลบ/กำหนดการมองเห็นแต่ละรายการได้ที่นี่' : '') + '</p>' +
+          '</div>' +
+          '<div style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.22);border-radius:16px;padding:12px 18px;text-align:center;">' +
+            '<div style="font-size:11.5px;color:#d1fae5;">เอกสารพร้อมใช้งาน</div>' +
+            '<div style="font-size:22px;font-weight:800;color:#fde68a;">' + uploadedCount + ' / ' + visibleDocsMeta.length + '</div>' +
+          '</div>' +
+        '</div>' +
+        (visibleDocsMeta.length === 0
+          ? '<div class="card" style="text-align:center;padding:36px 20px;"><div style="font-size:28px;margin-bottom:8px;">🙈</div><strong>ขณะนี้ยังไม่มีรายการเอกสารที่เปิดแสดงผล</strong><div style="font-size:13px;color:#64748b;margin-top:4px;">ผู้ดูแลระบบได้ปิดการแสดงผลเอกสารชั่วคราว</div></div>'
+          : '<div class="grid-3">' +
+          visibleDocsMeta.map(function (meta) {
+            const doc = (state.documents && state.documents[meta.key]) || {};
+            const hasFile = Boolean(doc.fileUrl);
+            const isVisible = doc.visible !== false;
+            const isPdf = doc.mimeType === 'application/pdf' || /\.pdf$/i.test(doc.fileUrl || '');
+            const previewUrl = hasFile ? (getPhpDocUrl(meta.key, false) + '&v=' + encodeURIComponent(doc.updatedAt || '1')) : '';
+            const downloadUrl = hasFile ? getPhpDocUrl(meta.key, true) : '';
+            return '<div class="card stack" style="justify-content:space-between;' + (isAdmin && !isVisible ? 'border-color:#fecdd3;background:#fff1f2;' : '') + '">' +
+              '<div class="stack-sm">' +
+                '<div class="row-between" style="align-items:flex-start;">' +
+                  '<div><div style="font-size:11.5px;font-weight:800;color:#047857;">' + esc(meta.order) + '</div><h3 style="margin:2px 0 0;">' + esc(meta.title) + '</h3></div>' +
+                  '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">' +
+                    '<span class="badge ' + (hasFile ? 'badge-emerald' : 'badge-slate') + '">' + (hasFile ? 'พร้อมใช้งาน' : 'รออัปโหลด') + '</span>' +
+                    (isAdmin ? '<span class="badge ' + (isVisible ? 'badge-sky' : 'badge-rose') + '">' + (isVisible ? '👁 แสดงในเมนู' : '🙈 ซ่อนจากผู้ใช้') + '</span>' : '') +
+                  '</div>' +
+                '</div>' +
+                '<p style="margin:0;font-size:13px;color:#64748b;line-height:1.55;">' + esc(meta.desc) + '</p>' +
+                (hasFile
+                  ? '<div class="card-compact stack-sm" style="background:#f8fafc;">' +
+                      (!isPdf
+                        ? '<button type="button" class="doc-preview" data-key="' + esc(meta.key) + '" style="border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:4px;cursor:pointer;width:100%;"><img src="' + esc(previewUrl) + '" alt="' + esc(meta.title) + '" style="width:100%;height:150px;object-fit:contain;border-radius:8px;" /></button>'
+                        : '<button type="button" class="doc-preview" data-key="' + esc(meta.key) + '" style="border:1px solid #fecdd3;background:#fff1f2;border-radius:12px;padding:12px;display:flex;align-items:center;gap:10px;text-align:left;cursor:pointer;width:100%;"><span style="background:#e11d48;color:#fff;font-weight:800;font-size:12px;padding:8px 10px;border-radius:10px;">PDF</span><span style="min-width:0;flex:1;"><strong style="display:block;font-size:12.5px;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(doc.fileName || meta.title) + '</strong><span style="font-size:11.5px;color:#be123c;font-weight:700;">คลิกเพื่อเปิดดูตัวอย่าง PDF ก่อนดาวน์โหลด</span></span></button>') +
+                      '<div class="row-between" style="font-size:11.5px;color:#64748b;"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%;">ไฟล์: ' + esc(doc.fileName || '-') + '</span><strong>' + (isPdf ? 'PDF' : 'รูปภาพ') + ' • ' + esc(formatDocBytes(doc.fileSize)) + '</strong></div>' +
+                    '</div>'
+                  : '<div style="border:1px dashed #cbd5e1;border-radius:12px;padding:24px 12px;text-align:center;font-size:12.5px;color:#94a3b8;background:#f8fafc;">ผู้ดูแลระบบยังไม่ได้อัปโหลดเอกสารรายการนี้</div>') +
+              '</div>' +
+              '<div class="stack-sm">' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+                  '<button type="button" class="btn btn-sky btn-sm doc-preview" data-key="' + esc(meta.key) + '"' + (hasFile ? '' : ' disabled') + '>👁 ดูตัวอย่าง</button>' +
+                  (hasFile
+                    ? '<a href="' + esc(downloadUrl) + '" download="' + esc(doc.fileName || meta.title) + '" class="btn btn-primary btn-sm" style="text-align:center;">⬇ ดาวน์โหลด</a>'
+                    : '<button type="button" class="btn btn-outline btn-sm" disabled>⬇ ดาวน์โหลด</button>') +
+                '</div>' +
+                (isAdmin
+                  ? '<div class="stack-sm">' +
+                      '<div class="row-wrap">' +
+                        '<label class="btn btn-amber btn-xs" style="flex:1;text-align:center;cursor:pointer;">⬆ ' + (hasFile ? 'เปลี่ยนไฟล์เอกสาร' : 'อัปโหลด (PDF/ภาพ)') + '<input type="file" accept=".pdf,application/pdf,image/png,image/jpeg,image/gif,image/webp" class="hidden doc-upload" data-key="' + esc(meta.key) + '" /></label>' +
+                        (hasFile ? '<button type="button" class="btn btn-rose btn-xs doc-del" data-key="' + esc(meta.key) + '">ลบ</button>' : '') +
+                      '</div>' +
+                      '<button type="button" class="btn ' + (isVisible ? 'btn-rose' : 'btn-primary') + ' btn-xs doc-vis-toggle" data-key="' + esc(meta.key) + '" data-visible="' + (isVisible ? '1' : '0') + '" style="width:100%;">' + (isVisible ? '🙈 ซ่อนรายการนี้จากเมนูดาวน์โหลด' : '👁 เปิดแสดงผลรายการนี้ในเมนูดาวน์โหลด') + '</button>' +
+                    '</div>'
+                  : '') +
+              '</div>' +
+            '</div>';
+          }).join('') +
+        '</div>') +
+      '</div>';
+
+    main.querySelectorAll('.doc-preview').forEach(function (btn) {
+      btn.onclick = function () { openDocumentPreviewModal(btn.getAttribute('data-key')); };
+    });
+    main.querySelectorAll('.doc-upload').forEach(function (inp) {
+      inp.onchange = async function () {
+        const f = inp.files && inp.files[0];
+        inp.value = '';
+        if (!f) return;
+        try {
+          const res = await uploadDocumentFile(inp.getAttribute('data-key'), f);
+          showToast(res.message || 'อัปโหลดเอกสารเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.doc-del').forEach(function (btn) {
+      btn.onclick = async function () {
+        try {
+          const res = await deleteDocumentFile(btn.getAttribute('data-key'));
+          showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.doc-vis-toggle').forEach(function (btn) {
+      btn.onclick = async function () {
+        const key = btn.getAttribute('data-key');
+        const nextVisible = btn.getAttribute('data-visible') !== '1';
+        try {
+          const res = await toggleDocumentVisibility(key, nextVisible);
+          showToast(res.message || 'อัปเดตการมองเห็นเอกสารเรียบร้อยแล้ว');
           renderAll();
         } catch (err) { showToast(err.message, 'error'); }
       };
@@ -3068,6 +3512,17 @@
               return '<div class="card-compact row-between"><span style="font-size:13px;font-weight:700;">' + esc(permLabels[k]) + '</span><button type="button" class="btn btn-xs perm-toggle ' + (open ? 'btn-primary' : 'btn-rose') + '" data-key="' + esc(k) + '">' + (open ? 'เปิด' : 'ปิด') + '</button></div>';
             }).join('') +
           '</div>' +
+          '<div class="card-compact stack-sm" style="background:#fffbeb;border-color:#fde68a;">' +
+            '<div class="row-between">' +
+              '<strong>📢 แถบข่าวสารตัวอักษรวิ่ง (หน้าแรก)</strong>' +
+              '<button type="button" class="btn btn-xs ' + (state.newsTicker && state.newsTicker.enabled !== false ? 'btn-rose' : 'btn-primary') + '" id="btnToggleNewsTicker">' + (state.newsTicker && state.newsTicker.enabled !== false ? 'ซ่อนแถบข่าวสาร' : 'แสดงแถบข่าวสาร') + '</button>' +
+            '</div>' +
+            '<textarea id="admNewsTickerInput" rows="2" class="input" placeholder="พิมพ์ข้อความข่าวสารประชาสัมพันธ์ที่ต้องการให้วิ่งบนหน้าแรก...">' + esc((state.newsTicker && state.newsTicker.text) || '') + '</textarea>' +
+            '<div class="row-between">' +
+              '<span style="font-size:11.5px;color:#78350f;">ใช้สัญลักษณ์ • คั่นระหว่างแต่ละประกาศได้</span>' +
+              '<button type="button" class="btn btn-amber btn-xs" id="btnSaveNewsTicker">บันทึกข่าวสาร</button>' +
+            '</div>' +
+          '</div>' +
         '</div>' +
 
         '<div class="card stack">' +
@@ -3079,6 +3534,30 @@
                 (url ? '<img src="' + url + '" style="width:100%;height:90px;object-fit:cover;border-radius:10px;" />' : '<div style="height:90px;background:#f1f5f9;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#94a3b8;">ใช้ค่าเริ่มต้น</div>') +
                 '<div class="row-between"><label class="btn btn-outline btn-xs" style="cursor:pointer;">อัปโหลด<input type="file" accept="image/*" class="hidden bg-upload" data-key="' + esc(b.key) + '" /></label>' +
                 (url ? '<button type="button" class="btn btn-rose btn-xs bg-clear" data-key="' + esc(b.key) + '">ลบ</button>' : '') + '</div></div>';
+            }).join('') +
+          '</div>' +
+        '</div>' +
+
+        '<div class="card stack">' +
+          '<div class="row-between">' +
+            '<div><h3 style="margin:0;">📥 อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร"</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ (รองรับไฟล์ PDF และรูปภาพขนาดไม่เกิน 15 MB พร้อมเลือกเปิด/ซ่อนแต่ละรายการได้)</p></div>' +
+            '<button type="button" class="btn btn-outline btn-xs" id="btnGoDocumentsPage">👁 ไปที่หน้าดาวน์โหลดเอกสาร</button>' +
+          '</div>' +
+          '<div class="grid-3">' +
+            DOCUMENT_META.map(function (meta) {
+              const doc = (state.documents && state.documents[meta.key]) || {};
+              const hasFile = Boolean(doc.fileUrl);
+              const isVisible = doc.visible !== false;
+              return '<div class="card-compact stack-sm" style="' + (isVisible ? '' : 'border-color:#fecdd3;background:#fff1f2;') + '">' +
+                '<div class="row-between"><strong style="font-size:13px;">' + esc(meta.title) + '</strong><span class="badge ' + (hasFile ? 'badge-emerald' : 'badge-slate') + '">' + (hasFile ? 'อัปโหลดแล้ว' : 'ยังไม่มีไฟล์') + '</span></div>' +
+                '<div class="row-between" style="font-size:11.5px;"><span style="font-weight:700;color:' + (isVisible ? '#0369a1' : '#be123c') + ';">' + (isVisible ? '👁 แสดงในเมนู' : '🙈 ซ่อนจากผู้ใช้') + '</span><button type="button" class="btn btn-xs ' + (isVisible ? 'btn-rose' : 'btn-primary') + ' doc-vis-toggle" data-key="' + esc(meta.key) + '" data-visible="' + (isVisible ? '1' : '0') + '">' + (isVisible ? 'ซ่อน' : 'แสดง') + '</button></div>' +
+                '<div style="font-size:12px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (hasFile ? esc(doc.fileName + ' (' + formatDocBytes(doc.fileSize) + ')') : 'รองรับไฟล์ PDF หรือรูปภาพ') + '</div>' +
+                '<div class="row-wrap">' +
+                  '<label class="btn btn-primary btn-xs" style="flex:1;text-align:center;cursor:pointer;">⬆ ' + (hasFile ? 'เปลี่ยนไฟล์' : 'อัปโหลดไฟล์') + '<input type="file" accept=".pdf,application/pdf,image/png,image/jpeg,image/gif,image/webp" class="hidden doc-upload" data-key="' + esc(meta.key) + '" /></label>' +
+                  (hasFile ? '<button type="button" class="btn btn-sky btn-xs doc-preview" data-key="' + esc(meta.key) + '">พรีวิว</button>' : '') +
+                  (hasFile ? '<button type="button" class="btn btn-rose btn-xs doc-del" data-key="' + esc(meta.key) + '">ลบ</button>' : '') +
+                '</div>' +
+              '</div>';
             }).join('') +
           '</div>' +
         '</div>' +
@@ -3188,7 +3667,7 @@
             ? '<div class="grid-4">' +
                 '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ภาพนักเรียน (uploads/students)</div><div class="kpi-val">' + ((state.storageStats.categories && state.storageStats.categories.students && state.storageStats.categories.students.files) || 0) + ' ไฟล์</div></div>' +
                 '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ภาพครูผู้ฝึกสอน (uploads/coaches)</div><div class="kpi-val">' + ((state.storageStats.categories && state.storageStats.categories.coaches && state.storageStats.categories.coaches.files) || 0) + ' ไฟล์</div></div>' +
-                '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ภาพกรรมการ (uploads/judges)</div><div class="kpi-val">' + ((state.storageStats.categories && state.storageStats.categories.judges && state.storageStats.categories.judges.files) || 0) + ' ไฟล์</div></div>' +
+                '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ภาพกรรมการ & เอกสารดาวน์โหลด</div><div class="kpi-val">' + (((state.storageStats.categories && state.storageStats.categories.judges && state.storageStats.categories.judges.files) || 0) + ((state.storageStats.categories && state.storageStats.categories.documents && state.storageStats.categories.documents.files) || 0)) + ' ไฟล์</div></div>' +
                 '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">พื้นหลัง & แบนเนอร์</div><div class="kpi-val">' + ((state.storageStats.categories && state.storageStats.categories.backgrounds && state.storageStats.categories.backgrounds.files) || 0) + ' ไฟล์</div></div>' +
               '</div>'
             : '') +
@@ -3199,6 +3678,32 @@
       try { const res = await apiCall('save_admin_settings', { registrationOpen: !state.registrationOpen }); showToast(res.message); renderAll(); }
       catch (err) { showToast(err.message, 'error'); }
     };
+    if (document.getElementById('btnToggleNewsTicker')) {
+      document.getElementById('btnToggleNewsTicker').onclick = async function () {
+        const cur = state.newsTicker || { enabled: true, text: '' };
+        const draftEl = document.getElementById('admNewsTickerInput');
+        try {
+          const res = await apiCall('save_admin_settings', {
+            newsTicker: { enabled: cur.enabled === false, text: draftEl ? draftEl.value : cur.text }
+          });
+          showToast(res.message);
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+    if (document.getElementById('btnSaveNewsTicker')) {
+      document.getElementById('btnSaveNewsTicker').onclick = async function () {
+        const cur = state.newsTicker || { enabled: true, text: '' };
+        const draftEl = document.getElementById('admNewsTickerInput');
+        try {
+          const res = await apiCall('save_admin_settings', {
+            newsTicker: { enabled: cur.enabled !== false, text: draftEl ? draftEl.value : cur.text }
+          });
+          showToast(res.message);
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
     main.querySelectorAll('.perm-toggle').forEach(function (btn) {
       btn.onclick = async function () {
         const k = btn.getAttribute('data-key');
@@ -3224,6 +3729,44 @@
       btn.onclick = async function () {
         try { const res = await apiCall('save_background', { key: btn.getAttribute('data-key'), dataUrl: '' }); showToast(res.message); renderAll(); }
         catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    if (document.getElementById('btnGoDocumentsPage')) {
+      document.getElementById('btnGoDocumentsPage').onclick = function () { selectMenu('documents'); };
+    }
+    main.querySelectorAll('.doc-upload').forEach(function (inp) {
+      inp.onchange = async function () {
+        const f = inp.files && inp.files[0];
+        inp.value = '';
+        if (!f) return;
+        try {
+          const res = await uploadDocumentFile(inp.getAttribute('data-key'), f);
+          showToast(res.message || 'อัปโหลดเอกสารเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.doc-preview').forEach(function (btn) {
+      btn.onclick = function () { openDocumentPreviewModal(btn.getAttribute('data-key')); };
+    });
+    main.querySelectorAll('.doc-del').forEach(function (btn) {
+      btn.onclick = async function () {
+        try {
+          const res = await deleteDocumentFile(btn.getAttribute('data-key'));
+          showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.doc-vis-toggle').forEach(function (btn) {
+      btn.onclick = async function () {
+        const key = btn.getAttribute('data-key');
+        const nextVisible = btn.getAttribute('data-visible') !== '1';
+        try {
+          const res = await toggleDocumentVisibility(key, nextVisible);
+          showToast(res.message || 'อัปเดตการมองเห็นเอกสารเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
       };
     });
 
@@ -3460,7 +4003,52 @@
         })
       : baseRegs;
 
-    const cards = regs.map(function (reg, idx) {
+    const regOrderIndexMap = {};
+    const schoolStatsMap = {};
+    const schoolOptions = [];
+    regs.forEach(function (r, idx) {
+      regOrderIndexMap[r.id] = idx;
+      const sch = getSchool(r.schoolId);
+      const schName = (sch && sch.name) ? sch.name : 'ไม่ระบุโรงเรียน';
+      if (!schoolStatsMap[r.schoolId]) {
+        schoolStatsMap[r.schoolId] = {
+          schoolId: r.schoolId,
+          schoolName: schName,
+          teamCount: 0,
+          scoredCount: 0,
+          absentCount: 0,
+          recusedCount: 0,
+          isOwnSchool: Boolean(jdg.schoolId && r.schoolId === jdg.schoolId),
+        };
+        schoolOptions.push(schoolStatsMap[r.schoolId]);
+      }
+      const st = schoolStatsMap[r.schoolId];
+      st.teamCount += 1;
+      const isAb = Boolean(state.absentRegs[r.id]);
+      const isRec = Boolean(state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id]);
+      const hasRoundStore = Boolean(state.roundScores[r.id] || state.roundScoreCriteriaDetails[r.id]);
+      const savedScoreVal = isTwoRound
+        ? ((state.roundScores[r.id] && state.roundScores[r.id][activeRound] ? state.roundScores[r.id][activeRound][jdg.id] : undefined)
+          !== undefined
+            ? state.roundScores[r.id][activeRound][jdg.id]
+            : (activeRound === 'qualifying' && !hasRoundStore && state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined))
+        : (state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined);
+      if (isAb) st.absentCount += 1;
+      else if (isRec) st.recusedCount += 1;
+      else if (savedScoreVal !== undefined && savedScoreVal !== null) st.scoredCount += 1;
+    });
+
+    const activeSchoolFilter = schoolStatsMap[state.judgeScoringSchoolFilter] ? state.judgeScoringSchoolFilter : 'all';
+    const filteredRegs = activeSchoolFilter === 'all'
+      ? regs
+      : regs.filter(function (r) { return r.schoolId === activeSchoolFilter; });
+    const activeSchoolIdx = activeSchoolFilter === 'all'
+      ? -1
+      : schoolOptions.findIndex(function (o) { return o.schoolId === activeSchoolFilter; });
+    const activeSchoolOpt = activeSchoolIdx >= 0 ? schoolOptions[activeSchoolIdx] : null;
+
+    const cards = filteredRegs.map(function (reg) {
+      const idx = regOrderIndexMap[reg.id] !== undefined ? regOrderIndexMap[reg.id] : 0;
       const sch = getSchool(reg.schoolId);
       const isAbsent = Boolean(state.absentRegs[reg.id]);
       const isRecused = Boolean(state.recusedJudges[reg.id] && state.recusedJudges[reg.id][jdg.id]);
@@ -3558,19 +4146,101 @@
         '</button>'
       : '';
 
+    const schoolSelectorHtml = regs.length > 0
+      ? '<div class="card stack-sm" style="border-color:#bae6fd;">' +
+          '<div class="row-between">' +
+            '<div>' +
+              '<strong style="font-size:14px;color:#0f172a;">🏫 แถบเลือกโรงเรียนที่จะลงคะแนน (' + esc(comp ? comp.name : '-') + ')</strong>' +
+              '<div style="font-size:12px;color:#64748b;margin-top:2px;">เลือกโรงเรียนที่ต้องการลงคะแนนได้ทันที หรือแสดงทั้งหมด (' + schoolOptions.length + ' โรงเรียน • ' + regs.length + ' ทีม)</div>' +
+            '</div>' +
+            '<div class="row-wrap">' +
+              '<span class="badge badge-sky">กำลังแสดง ' + filteredRegs.length + ' / ' + regs.length + ' ทีม</span>' +
+              (activeSchoolIdx >= 0
+                ? '<button type="button" class="btn btn-outline btn-xs" id="btnJudgeSchoolPrev"' + (activeSchoolIdx <= 0 ? ' disabled' : '') + '>‹ ก่อนหน้า</button>' +
+                  '<button type="button" class="btn btn-outline btn-xs" id="btnJudgeSchoolNext"' + (activeSchoolIdx >= schoolOptions.length - 1 ? ' disabled' : '') + '>ถัดไป ›</button>' +
+                  '<button type="button" class="btn btn-sky btn-xs" id="btnJudgeSchoolAll">แสดงทั้งหมด</button>'
+                : '') +
+            '</div>' +
+          '</div>' +
+          '<div class="row-wrap">' +
+            '<select class="select" id="judgeSchoolSelect" style="flex:1;min-width:240px;">' +
+              '<option value="all">-- แสดงทุกโรงเรียน (' + schoolOptions.length + ' โรงเรียน / ' + regs.length + ' ทีม) --</option>' +
+              schoolOptions.map(function (opt, oIdx) {
+                const activeCnt = Math.max(0, opt.teamCount - opt.absentCount - opt.recusedCount);
+                let stLabel = 'รอลงคะแนน (' + opt.scoredCount + '/' + activeCnt + ' ทีม)';
+                if (opt.absentCount === opt.teamCount) stLabel = 'ไม่เข้าร่วมแข่งขัน';
+                else if (opt.recusedCount === opt.teamCount) stLabel = 'งดเว้นลงคะแนน';
+                else if (activeCnt > 0 && opt.scoredCount >= activeCnt) stLabel = 'ลงคะแนนแล้ว (' + opt.scoredCount + '/' + activeCnt + ')';
+                return '<option value="' + esc(opt.schoolId) + '"' + (activeSchoolFilter === opt.schoolId ? ' selected' : '') + '>' + (oIdx + 1) + '. ' + esc(opt.schoolName) + ' — ' + esc(stLabel) + (opt.isOwnSchool ? ' [โรงเรียนของตน]' : '') + '</option>';
+              }).join('') +
+            '</select>' +
+            (activeSchoolOpt ? '<span class="badge badge-sky">โรงเรียนที่เลือก: ' + esc(activeSchoolOpt.schoolName) + '</span>' : '') +
+          '</div>' +
+          '<div class="row-wrap" style="max-height:150px;overflow-y:auto;">' +
+            '<button type="button" class="btn btn-xs jdg-school-btn ' + (activeSchoolFilter === 'all' ? 'btn-sky' : 'btn-outline') + '" data-school="all">ทุกโรงเรียน (' + regs.length + ')</button>' +
+            schoolOptions.map(function (opt) {
+              const isSel = activeSchoolFilter === opt.schoolId;
+              const activeCnt = Math.max(0, opt.teamCount - opt.absentCount - opt.recusedCount);
+              const isDone = activeCnt > 0 && opt.scoredCount >= activeCnt;
+              const isAllAb = opt.absentCount === opt.teamCount;
+              const isAllRec = opt.recusedCount === opt.teamCount;
+              const cls = isSel ? 'btn-sky' : (isDone ? 'btn-emerald' : (isAllRec ? 'btn-amber' : (isAllAb ? 'btn-rose' : 'btn-outline')));
+              const suffix = isDone ? ' ✓' : (isAllRec ? ' (งดเว้น)' : (isAllAb ? ' (ไม่มา)' : ' (' + opt.scoredCount + '/' + activeCnt + ')'));
+              return '<button type="button" class="btn btn-xs jdg-school-btn ' + cls + '" data-school="' + esc(opt.schoolId) + '">' + esc(opt.schoolName) + esc(suffix) + '</button>';
+            }).join('') +
+          '</div>' +
+        '</div>'
+      : '';
+
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
           '<div><h2 style="margin:0;">⚖ ลงคะแนนตัดสิน: ' + esc(comp ? comp.name : '-') + '</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ระดับ: ' + esc(jdg.level) + ' • กรรมการ: ' + esc(jdg.name) + (jdg.position ? ' (' + esc(jdg.position) + ')' : '') + (ownSchool ? ' • สังกัด: ' + esc(ownSchool.name) : '') + (isTwoRound ? ' • ' + activeRoundLabel : '') + '</p></div>' +
           '<div class="row-wrap">' +
             chairmanBtnHtml +
-            '<button type="button" class="btn btn-primary" id="btnSaveAllScores"' + (isApproved ? ' disabled' : '') + '>💾 บันทึกคะแนนทั้งหมด</button>' +
+            '<button type="button" class="btn btn-primary" id="btnSaveAllScores"' + (isApproved ? ' disabled' : '') + '>' + (activeSchoolOpt ? '💾 บันทึกคะแนน (' + esc(activeSchoolOpt.schoolName) + ')' : '💾 บันทึกคะแนนทั้งหมด') + '</button>' +
           '</div>' +
         '</div>' +
         statusBannersHtml +
         roundSwitcherHtml +
+        schoolSelectorHtml +
         (cards || '<div class="card" style="text-align:center;color:#94a3b8;">ยังไม่มีทีมสมัครแข่งขันในระดับนี้</div>') +
       '</div>';
+
+    if (document.getElementById('judgeSchoolSelect')) {
+      document.getElementById('judgeSchoolSelect').onchange = function (e) {
+        state.judgeScoringSchoolFilter = e.target.value || 'all';
+        renderAll();
+      };
+    }
+    main.querySelectorAll('.jdg-school-btn').forEach(function (btn) {
+      btn.onclick = function () {
+        state.judgeScoringSchoolFilter = btn.getAttribute('data-school') || 'all';
+        renderAll();
+      };
+    });
+    if (document.getElementById('btnJudgeSchoolPrev')) {
+      document.getElementById('btnJudgeSchoolPrev').onclick = function () {
+        if (activeSchoolIdx > 0) {
+          state.judgeScoringSchoolFilter = schoolOptions[activeSchoolIdx - 1].schoolId;
+          renderAll();
+        }
+      };
+    }
+    if (document.getElementById('btnJudgeSchoolNext')) {
+      document.getElementById('btnJudgeSchoolNext').onclick = function () {
+        if (activeSchoolIdx >= 0 && activeSchoolIdx < schoolOptions.length - 1) {
+          state.judgeScoringSchoolFilter = schoolOptions[activeSchoolIdx + 1].schoolId;
+          renderAll();
+        }
+      };
+    }
+    if (document.getElementById('btnJudgeSchoolAll')) {
+      document.getElementById('btnJudgeSchoolAll').onclick = function () {
+        state.judgeScoringSchoolFilter = 'all';
+        renderAll();
+      };
+    }
 
     if (isTwoRound) {
       document.getElementById('btnRoundQual').onclick = function () {
@@ -3652,9 +4322,19 @@
     });
 
     document.getElementById('btnSaveAllScores').onclick = async function () {
-      const entries = regs
-        .filter(function (r) { return !state.absentRegs[r.id] && !(state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id]); })
+      const entries = filteredRegs
+        .filter(function (r) {
+          if (state.absentRegs[r.id] || (state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id])) return false;
+          const row = state.draftCriteriaScores[r.id] || {};
+          return crit.some(function (c) {
+            return row[c.key] !== '' && row[c.key] !== undefined && row[c.key] !== null && !Number.isNaN(Number(row[c.key]));
+          });
+        })
         .map(function (r) { return { registrationId: r.id, criteria: state.draftCriteriaScores[r.id] || {} }; });
+      if (entries.length === 0) {
+        showToast('กรุณากรอกคะแนนอย่างน้อย 1 รายการก่อนบันทึก', 'error');
+        return;
+      }
       try {
         const res = await apiCall('save_judge_scores', {
           entries: entries,
@@ -3824,6 +4504,7 @@
               '<div><label class="field-label">รหัสผ่าน (Password)</label><input type="password" class="input" id="loginPass" required /></div>' +
               '<button type="submit" class="btn btn-primary" style="width:100%;margin-top:8px;">เข้าสู่ระบบ</button>' +
             '</form>') +
+        '<div style="margin-top:12px;padding:8px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#475569;">🔒 เพื่อความปลอดภัย ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</div>' +
       '</div>';
 
     document.getElementById('btnBackLoginHub').onclick = function () { selectMenu('login'); };
@@ -3903,6 +4584,7 @@
       case 'register': return renderRegister(main);
       case 'competitions': return renderCompetitions(main);
       case 'schedule': return renderSchedule(main);
+      case 'documents': return renderDocuments(main);
       case 'by-school': return renderBySchool(main);
       case 'by-activity': return renderByActivity(main);
       case 'student-card': return renderCardsPage(main, 'student');
@@ -3963,6 +4645,118 @@
   document.getElementById('btnHideSidebarInner').onclick = function () { state.desktopSidebarOpen = false; renderLayoutChrome(); };
   document.getElementById('brandLogoBtn').onclick = function () { selectMenu('home'); };
 
+  function initBrowserSessionGuard() {
+    const TAB_ID_KEY = 'mb_php_tab_id';
+    const OPEN_TABS_KEY = 'mb_php_open_tabs';
+    const ALL_CLOSED_AT_KEY = 'mb_php_all_closed_at';
+
+    function getNavType() {
+      try {
+        const entries = performance.getEntriesByType ? performance.getEntriesByType('navigation') : [];
+        if (entries && entries.length > 0 && entries[0].type) {
+          return entries[0].type;
+        }
+      } catch (_e) {}
+      return 'navigate';
+    }
+
+    function getOrCreateTabId() {
+      try {
+        let id = sessionStorage.getItem(TAB_ID_KEY) || '';
+        if (!id) {
+          id = String(Date.now()) + '_' + Math.random().toString(36).slice(2, 8);
+          sessionStorage.setItem(TAB_ID_KEY, id);
+        }
+        return id;
+      } catch (_e) {
+        return String(Date.now()) + '_fallback';
+      }
+    }
+
+    function readOpenTabsMap() {
+      try {
+        const raw = localStorage.getItem(OPEN_TABS_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const now = Date.now();
+        const clean = {};
+        Object.keys(parsed).forEach(function (k) {
+          const v = parsed[k];
+          if (typeof v === 'number' && now - v < 12 * 60 * 60 * 1000) {
+            clean[k] = v;
+          }
+        });
+        return clean;
+      } catch (_e) {
+        return {};
+      }
+    }
+
+    function writeOpenTabsMap(map) {
+      try {
+        localStorage.setItem(OPEN_TABS_KEY, JSON.stringify(map));
+      } catch (_e) {}
+    }
+
+    const navType = getNavType();
+    const myTabId = getOrCreateTabId();
+    const existingTabs = readOpenTabsMap();
+    let allClosedAt = 0;
+    try {
+      allClosedAt = Number(localStorage.getItem(ALL_CLOSED_AT_KEY) || '0');
+    } catch (_e) {
+      allClosedAt = 0;
+    }
+
+    const hadBrowserClosedBeforeReopen =
+      navType !== 'reload' &&
+      allClosedAt > 0 &&
+      Object.keys(existingTabs).length === 0 &&
+      Date.now() - allClosedAt > 3000;
+
+    existingTabs[myTabId] = Date.now();
+    writeOpenTabsMap(existingTabs);
+    try {
+      localStorage.removeItem(ALL_CLOSED_AT_KEY);
+    } catch (_e) {}
+
+    function touchTab() {
+      const tabs = readOpenTabsMap();
+      tabs[myTabId] = Date.now();
+      writeOpenTabsMap(tabs);
+      try {
+        localStorage.removeItem(ALL_CLOSED_AT_KEY);
+      } catch (_e) {}
+    }
+
+    function handleTabUnload() {
+      const tabs = readOpenTabsMap();
+      delete tabs[myTabId];
+      writeOpenTabsMap(tabs);
+      if (Object.keys(tabs).length === 0) {
+        try {
+          localStorage.setItem(ALL_CLOSED_AT_KEY, String(Date.now()));
+        } catch (_e) {}
+      }
+    }
+
+    window.addEventListener('pagehide', handleTabUnload);
+    window.addEventListener('beforeunload', handleTabUnload);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') touchTab();
+    });
+    setInterval(touchTab, 15000);
+
+    if (hadBrowserClosedBeforeReopen && state.authSession && state.authSession.role !== 'guest') {
+      state.authSession = { role: 'guest', userId: null, displayName: 'ผู้เยี่ยมชมทั่วไป', schoolId: null, judgeId: null };
+      state.activeMenu = 'home';
+      showToast('ออกจากระบบอัตโนมัติเนื่องจากมีการปิดเว็บเบราว์เซอร์ก่อนหน้านี้');
+      apiCall('logout', {}).then(function () { renderAll(); }).catch(function () { renderAll(); });
+    }
+  }
+
+  initBrowserSessionGuard();
   updateCountdown();
   setInterval(updateCountdown, 60000);
   renderAll();

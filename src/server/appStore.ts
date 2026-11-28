@@ -3,8 +3,22 @@ import express, { type Request, type Response, type Router } from 'express';
 import fs from 'fs';
 import path from 'path';
 
-export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds'] as const;
+export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds', 'documents'] as const;
 export type UploadCategory = (typeof UPLOAD_CATEGORIES)[number];
+
+export const DOCUMENT_KEYS = ['suthibat', 'sitemap', 'schedule'] as const;
+export type DocumentKey = (typeof DOCUMENT_KEYS)[number];
+
+export interface AppDocumentRecord {
+  key: DocumentKey;
+  title: string;
+  fileUrl: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  updatedAt: string;
+  visible: boolean;
+}
 
 const EVENT_DATE_TH = 'วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570';
 const EVENT_VENUE_TH = 'วัดหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์';
@@ -146,6 +160,11 @@ export interface EvalMetaRecord {
   judgeCompletedBy?: string;
 }
 
+export interface AppNewsTicker {
+  enabled: boolean;
+  text: string;
+}
+
 interface AppStoreState {
   adminCredentials: {
     username: string;
@@ -153,8 +172,10 @@ interface AppStoreState {
     displayName: string;
   };
   registrationOpen: boolean;
+  newsTicker: AppNewsTicker;
   menuPermissions: Record<string, boolean>;
   backgrounds: AppBackgrounds;
+  documents: Record<DocumentKey, AppDocumentRecord>;
   schools: StoredAppSchool[];
   judges: StoredAppJudge[];
   managers: StoredAppManager[];
@@ -323,6 +344,105 @@ function detectImageExtension(buf: Buffer): 'png' | 'jpg' | 'gif' | 'webp' | nul
   return null;
 }
 
+function detectDocumentFileType(buf: Buffer): { ext: 'pdf' | 'png' | 'jpg' | 'gif' | 'webp'; mime: string } | null {
+  if (buf.length >= 5 && buf.subarray(0, Math.min(buf.length, 16)).includes('%PDF-')) {
+    return { ext: 'pdf', mime: 'application/pdf' };
+  }
+  const imgExt = detectImageExtension(buf);
+  if (!imgExt) return null;
+  const mimeMap: Record<'png' | 'jpg' | 'gif' | 'webp', string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    gif: 'image/gif',
+    webp: 'image/webp',
+  };
+  return { ext: imgExt, mime: mimeMap[imgExt] };
+}
+
+function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
+  return {
+    suthibat: {
+      key: 'suthibat',
+      title: '1. สูติบัตร',
+      fileUrl: '',
+      fileName: '',
+      mimeType: '',
+      fileSize: 0,
+      updatedAt: '',
+      visible: true,
+    },
+    sitemap: {
+      key: 'sitemap',
+      title: '2. แผนผังจัดงาน',
+      fileUrl: '',
+      fileName: '',
+      mimeType: '',
+      fileSize: 0,
+      updatedAt: '',
+      visible: true,
+    },
+    schedule: {
+      key: 'schedule',
+      title: '3. กำหนดการ',
+      fileUrl: '',
+      fileName: '',
+      mimeType: '',
+      fileSize: 0,
+      updatedAt: '',
+      visible: true,
+    },
+  };
+}
+
+function mergeDocumentsMap(rawDocs: unknown): Record<DocumentKey, AppDocumentRecord> {
+  const defaults = getDefaultDocuments();
+  if (!rawDocs || typeof rawDocs !== 'object' || Array.isArray(rawDocs)) {
+    return defaults;
+  }
+  const src = rawDocs as Record<string, any>;
+  for (const k of DOCUMENT_KEYS) {
+    const item = src[k];
+    if (item && typeof item === 'object') {
+      const fileUrl = typeof item.fileUrl === 'string' ? item.fileUrl.trim() : '';
+      defaults[k] = {
+        key: k,
+        title: defaults[k].title,
+        fileUrl,
+        fileName: typeof item.fileName === 'string' ? item.fileName.trim() : '',
+        mimeType: typeof item.mimeType === 'string' ? item.mimeType.trim() : '',
+        fileSize: Number.isFinite(Number(item.fileSize)) ? Math.max(0, Number(item.fileSize)) : 0,
+        updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt.trim() : '',
+        visible: typeof item.visible === 'boolean' ? item.visible : true,
+      };
+    }
+  }
+  return defaults;
+}
+
+const DEFAULT_NEWS_TICKER_TEXT =
+  'ขอเชิญชวนสถานศึกษาในเขตอำเภอศีขรภูมิ ส่งนักเรียนเข้าร่วมการแข่งขันทักษะทางพระพุทธศาสนา เนื่องในเทศกาลวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570 ณ วัดจอมพระ • ติดตามตารางการแข่งขัน ดาวน์โหลดเอกสาร และตรวจสอบประกาศผลคะแนนได้ผ่านระบบนี้';
+
+function getDefaultNewsTicker(): AppNewsTicker {
+  return {
+    enabled: true,
+    text: DEFAULT_NEWS_TICKER_TEXT,
+  };
+}
+
+function mergeNewsTicker(raw: unknown): AppNewsTicker {
+  const def = getDefaultNewsTicker();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  const obj = raw as Record<string, unknown>;
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : def.enabled;
+  const rawText = typeof obj.text === 'string' ? obj.text.replace(/\s+/g, ' ').trim() : def.text;
+  return {
+    enabled,
+    text: rawText.slice(0, 800),
+  };
+}
+
 function createInitialAppStore(): AppStoreState {
   const defaultHash = hashSecret('1234');
   const adminDefaultHash = hashSecret(process.env.ADMIN_PASSCODE || 'admin258456');
@@ -338,6 +458,7 @@ function createInitialAppStore(): AppStoreState {
       displayName: 'ผู้ดูแลระบบ',
     },
     registrationOpen: true,
+    newsTicker: getDefaultNewsTicker(),
     menuPermissions: {
       'student-card': true,
       'coach-card': true,
@@ -354,6 +475,7 @@ function createInitialAppStore(): AppStoreState {
       judgeCardBgUrl: '',
       certBgUrl: '',
     },
+    documents: getDefaultDocuments(),
     schools: [
       {
         id: 'sch-10112201',
@@ -588,8 +710,10 @@ export function createAppStoreRouter(options: {
     writeAtomicJson(storeFiles.system, {
       adminCredentials: state.adminCredentials,
       registrationOpen: state.registrationOpen,
+      newsTicker: state.newsTicker,
       menuPermissions: state.menuPermissions,
       backgrounds: state.backgrounds,
+      documents: state.documents,
     });
     writeAtomicJson(storeFiles.schools, state.schools);
     writeAtomicJson(storeFiles.judges, state.judges);
@@ -630,8 +754,10 @@ export function createAppStoreRouter(options: {
     return {
       adminCredentials: sys.adminCredentials || defaults.adminCredentials,
       registrationOpen: typeof sys.registrationOpen === 'boolean' ? sys.registrationOpen : true,
+      newsTicker: mergeNewsTicker(sys.newsTicker),
       menuPermissions: { ...defaults.menuPermissions, ...(sys.menuPermissions || {}) },
       backgrounds: { ...defaults.backgrounds, ...(sys.backgrounds || {}) },
+      documents: mergeDocumentsMap(sys.documents),
       schools: Array.isArray(schools) ? schools : defaults.schools,
       judges: Array.isArray(judges) ? judges : defaults.judges,
       managers: Array.isArray(managers) ? managers : defaults.managers,
@@ -652,7 +778,7 @@ export function createAppStoreRouter(options: {
 
   let appState: AppStoreState = loadStore();
 
-  const SESSION_TTL_SEC = 60 * 60 * 24 * 365;
+  const SESSION_TTL_SEC = 60 * 60 * 12;
 
   function signAppToken(sessionUser: AppSessionUser): string {
     const payload = { user: sessionUser, exp: Date.now() + SESSION_TTL_SEC * 1000 };
@@ -696,11 +822,11 @@ export function createAppStoreRouter(options: {
   }
 
   function setSessionCookie(req: Request, res: Response, token: string): void {
+    // Omit Max-Age/Expires so the cookie behaves as a Browser Session Cookie (auto-clears on browser close)
     const attrs = [
       `${COOKIE_NAME}=${encodeURIComponent(token)}`,
       'Path=/',
       'HttpOnly',
-      `Max-Age=${SESSION_TTL_SEC}`,
       buildCookieSameSite(req),
     ];
     res.setHeader('Set-Cookie', attrs.join('; '));
@@ -820,13 +946,50 @@ export function createAppStoreRouter(options: {
     return `/uploads/${category}/${filename}`;
   }
 
+  function saveDocumentToUploadFolder(
+    dataUrl: string,
+    key: DocumentKey
+  ): { fileUrl: string; mimeType: string; ext: string; fileSize: number } | null {
+    const trimmed = String(dataUrl || '').trim();
+    const match = trimmed.match(/^data:(?:application\/(?:pdf|x-pdf|octet-stream)|image\/(?:png|jpeg|jpg|gif|webp))?;base64,([A-Za-z0-9+/=]+)$/i);
+    if (!match) return null;
+
+    const buffer = Buffer.from(match[1], 'base64');
+    if (!buffer.length || buffer.length > 15 * 1024 * 1024) {
+      return null;
+    }
+    const detected = detectDocumentFileType(buffer);
+    if (!detected) return null;
+
+    const filename = `doc_${key}_${crypto.randomBytes(8).toString('hex')}.${detected.ext}`;
+    const docsDir = path.resolve(uploadsDir, 'documents');
+    fs.mkdirSync(docsDir, { recursive: true });
+    const targetPath = path.resolve(docsDir, filename);
+    if (!targetPath.startsWith(docsDir + path.sep)) return null;
+    fs.writeFileSync(targetPath, buffer);
+    return {
+      fileUrl: `/uploads/documents/${filename}`,
+      mimeType: detected.mime,
+      ext: detected.ext,
+      fileSize: buffer.length,
+    };
+  }
+
+  function sanitizeDownloadFilename(rawName: string, fallbackBase: string, ext: string): string {
+    const cleaned = path.basename(String(rawName || '')).replace(/[\r\n"\\/:*?<>|]+/g, '_').trim();
+    const base = cleaned || fallbackBase;
+    const expectedExt = `.${ext.toLowerCase()}`;
+    return base.toLowerCase().endsWith(expectedExt) ? base : `${base}${expectedExt}`;
+  }
+
   function deleteUploadIfUnused(url: string): void {
     const trimmed = String(url || '').trim();
-    const match = trimmed.match(/^\/uploads\/(?:(students|coaches|judges|backgrounds)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp))$/i);
+    const match = trimmed.match(/^\/uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
     if (!match) return;
 
     const serialized = JSON.stringify({
       backgrounds: appState.backgrounds,
+      documents: appState.documents,
       judges: appState.judges.map((j) => j.photoUrl),
       registrations: appState.registrations.map((r) => ({
         s: r.students.map((st) => st.photoUrl),
@@ -890,6 +1053,27 @@ export function createAppStoreRouter(options: {
 
   function buildClientState(sessionUser: AppSessionUser) {
     const isAdmin = sessionUser.role === 'admin';
+    const visibleDocuments = Object.fromEntries(
+      DOCUMENT_KEYS.map((k) => {
+        const item = appState.documents[k];
+        if (!isAdmin && item && item.visible === false) {
+          return [
+            k,
+            {
+              key: k,
+              title: item.title,
+              fileUrl: '',
+              fileName: '',
+              mimeType: '',
+              fileSize: 0,
+              updatedAt: '',
+              visible: false,
+            },
+          ];
+        }
+        return [k, item];
+      })
+    ) as Record<DocumentKey, AppDocumentRecord>;
     return {
       authSession: sessionUser,
       adminCredentials: {
@@ -898,8 +1082,10 @@ export function createAppStoreRouter(options: {
         displayName: appState.adminCredentials.displayName,
       },
       registrationOpen: appState.registrationOpen,
+      newsTicker: mergeNewsTicker(appState.newsTicker),
       menuPermissions: appState.menuPermissions,
       backgrounds: appState.backgrounds,
+      documents: visibleDocuments,
       schools: appState.schools.map((s) => ({
         id: s.id,
         schoolCode: s.schoolCode,
@@ -1201,6 +1387,7 @@ export function createAppStoreRouter(options: {
       coaches: 'coach',
       judges: 'jdg',
       backgrounds: 'bg',
+      documents: 'doc',
     };
     const savedUrl = saveImageToUploadFolder(String(req.body?.dataUrl || ''), category, prefixMap[category]);
     if (!savedUrl) {
@@ -1213,6 +1400,54 @@ export function createAppStoreRouter(options: {
       category,
       message: 'อัปโหลดและจัดเก็บไฟล์รูปภาพลงบนเซิร์ฟเวอร์เรียบร้อยแล้ว',
     });
+  });
+
+  router.get('/documents/:key/file', (req: Request, res: Response) => {
+    const key = String(req.params.key || '').trim() as DocumentKey;
+    if (!DOCUMENT_KEYS.includes(key)) {
+      res.status(404).json({ ok: false, error: 'ไม่พบประเภทเอกสารที่ร้องขอ' });
+      return;
+    }
+    const sessionUser = getSessionFromReq(req, false);
+    const doc = appState.documents[key];
+    if (doc && doc.visible === false && sessionUser.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เอกสารรายการนี้ถูกปิดการแสดงผลชั่วคราว' });
+      return;
+    }
+    const match = String(doc?.fileUrl || '').trim().match(/^\/uploads\/documents\/([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
+    if (!doc || !match) {
+      res.status(404).json({ ok: false, error: 'ยังไม่มีการอัปโหลดเอกสารรายการนี้' });
+      return;
+    }
+    const docsDir = path.resolve(uploadsDir, 'documents');
+    const resolved = path.resolve(docsDir, path.basename(match[1]));
+    if (!resolved.startsWith(docsDir + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).json({ ok: false, error: 'ไม่พบไฟล์เอกสารบนเซิร์ฟเวอร์' });
+      return;
+    }
+    const ext = match[2].toLowerCase();
+    const mimeByExt: Record<string, string> = {
+      pdf: 'application/pdf',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      gif: 'image/gif',
+      webp: 'image/webp',
+    };
+    const contentType = doc.mimeType || mimeByExt[ext] || 'application/octet-stream';
+    const isDownload = String(req.query.download || '') === '1';
+    const safeDownloadName = sanitizeDownloadFilename(doc.fileName, doc.key, ext);
+    const asciiFallback = `document_${doc.key}.${ext}`;
+    const dispositionType = isDownload ? 'attachment' : 'inline';
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader(
+      'Content-Disposition',
+      `${dispositionType}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(safeDownloadName)}`
+    );
+    res.sendFile(resolved);
   });
 
   router.post('/registrations/save', (req: Request, res: Response) => {
@@ -1874,6 +2109,15 @@ export function createAppStoreRouter(options: {
     if (typeof req.body?.registrationOpen === 'boolean') {
       appState.registrationOpen = req.body.registrationOpen;
     }
+    if (req.body?.newsTicker && typeof req.body.newsTicker === 'object') {
+      const nt = req.body.newsTicker as Record<string, unknown>;
+      appState.newsTicker = {
+        enabled: typeof nt.enabled === 'boolean' ? nt.enabled : appState.newsTicker.enabled,
+        text: typeof nt.text === 'string'
+          ? nt.text.replace(/\s+/g, ' ').trim().slice(0, 800)
+          : appState.newsTicker.text,
+      };
+    }
     if (req.body?.menuPermissions && typeof req.body.menuPermissions === 'object') {
       for (const [k, v] of Object.entries(req.body.menuPermissions)) {
         if (Object.prototype.hasOwnProperty.call(appState.menuPermissions, k)) {
@@ -1952,6 +2196,96 @@ export function createAppStoreRouter(options: {
     saveStore(appState);
     if (oldVal && oldVal !== savedUrl) deleteUploadIfUnused(oldVal);
     res.json({ ok: true, url: savedUrl, message: 'บันทึกภาพพื้นหลังลงบนเซิร์ฟเวอร์เรียบร้อยแล้ว', state: buildClientState(user) });
+  });
+
+  router.post('/admin/documents', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่อัปโหลดหรือลบเอกสารได้' });
+      return;
+    }
+    const key = String(req.body?.key || '').trim() as DocumentKey;
+    if (!DOCUMENT_KEYS.includes(key)) {
+      res.status(400).json({ ok: false, error: 'ประเภทเอกสารไม่ถูกต้อง' });
+      return;
+    }
+    const defaults = getDefaultDocuments();
+    const oldUrl = appState.documents[key]?.fileUrl || '';
+    const currentVisible = appState.documents[key]?.visible !== false;
+    const rawDataUrl = String(req.body?.dataUrl || '').trim();
+
+    if (!rawDataUrl) {
+      appState.documents[key] = { ...defaults[key], visible: currentVisible };
+      saveStore(appState);
+      if (oldUrl) deleteUploadIfUnused(oldUrl);
+      res.json({
+        ok: true,
+        message: `ลบไฟล์เอกสาร "${defaults[key].title}" เรียบร้อยแล้ว`,
+        state: buildClientState(user),
+      });
+      return;
+    }
+
+    const saved = saveDocumentToUploadFolder(rawDataUrl, key);
+    if (!saved) {
+      res.status(400).json({
+        ok: false,
+        error: 'รูปแบบไฟล์ไม่ถูกต้อง รองรับเฉพาะ PDF, PNG, JPG, GIF หรือ WebP (ขนาดไม่เกิน 15 MB)',
+      });
+      return;
+    }
+
+    const requestedName = String(req.body?.fileName || '').trim();
+    const cleanFileName = sanitizeDownloadFilename(requestedName, defaults[key].title, saved.ext);
+    appState.documents[key] = {
+      key,
+      title: defaults[key].title,
+      fileUrl: saved.fileUrl,
+      fileName: cleanFileName,
+      mimeType: saved.mimeType,
+      fileSize: saved.fileSize,
+      updatedAt: new Date().toISOString(),
+      visible: currentVisible,
+    };
+    saveStore(appState);
+    if (oldUrl && oldUrl !== saved.fileUrl) deleteUploadIfUnused(oldUrl);
+    res.json({
+      ok: true,
+      message: `อัปโหลดเอกสาร "${defaults[key].title}" ลงบนเซิร์ฟเวอร์เรียบร้อยแล้ว`,
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/documents/visibility', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่กำหนดการมองเห็นเอกสารได้' });
+      return;
+    }
+    const key = String(req.body?.key || '').trim() as DocumentKey;
+    if (!DOCUMENT_KEYS.includes(key)) {
+      res.status(400).json({ ok: false, error: 'ประเภทเอกสารไม่ถูกต้อง' });
+      return;
+    }
+    if (typeof req.body?.visible !== 'boolean') {
+      res.status(400).json({ ok: false, error: 'ค่าสถานะการแสดงผลไม่ถูกต้อง' });
+      return;
+    }
+    const defaults = getDefaultDocuments();
+    const existing = appState.documents[key] || defaults[key];
+    appState.documents[key] = {
+      ...defaults[key],
+      ...existing,
+      key,
+      title: defaults[key].title,
+      visible: req.body.visible,
+    };
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: `${req.body.visible ? 'เปิดแสดงผล' : 'ซ่อน'}รายการ "${defaults[key].title}" ในเมนูดาวน์โหลดเอกสารเรียบร้อยแล้ว`,
+      state: buildClientState(user),
+    });
   });
 
   router.post('/admin/approval', (req: Request, res: Response) => {
@@ -2323,6 +2657,9 @@ export function createAppStoreRouter(options: {
     Object.values(appState.backgrounds || {}).forEach((u) => {
       if (typeof u === 'string' && u.trim()) urls.add(u.trim());
     });
+    Object.values(appState.documents || {}).forEach((doc) => {
+      if (doc && typeof doc.fileUrl === 'string' && doc.fileUrl.trim()) urls.add(doc.fileUrl.trim());
+    });
     appState.judges.forEach((j) => {
       if (typeof j.photoUrl === 'string' && j.photoUrl.trim()) urls.add(j.photoUrl.trim());
     });
@@ -2341,12 +2678,13 @@ export function createAppStoreRouter(options: {
       jpeg: 'image/jpeg',
       gif: 'image/gif',
       webp: 'image/webp',
+      pdf: 'application/pdf',
     };
     let totalBytes = 0;
     const MAX_EMBED_BYTES = 18 * 1024 * 1024;
 
     for (const rawUrl of urls) {
-      const m = rawUrl.match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp))$/i);
+      const m = rawUrl.match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
       if (!m) continue;
       const sub = m[1] ? m[1].toLowerCase() : '';
       const safeFile = path.basename(m[2]);
@@ -2356,12 +2694,12 @@ export function createAppStoreRouter(options: {
       if (!target.startsWith(uploadsDir + path.sep) || !fs.existsSync(target)) continue;
       try {
         const stat = fs.statSync(target);
-        if (!stat.isFile() || stat.size > 6 * 1024 * 1024 || totalBytes + stat.size > MAX_EMBED_BYTES) {
+        if (!stat.isFile() || stat.size > 15 * 1024 * 1024 || totalBytes + stat.size > MAX_EMBED_BYTES) {
           continue;
         }
         const buf = fs.readFileSync(target);
         const ext = m[3].toLowerCase();
-        const mime = mimeByExt[ext] || 'image/jpeg';
+        const mime = mimeByExt[ext] || 'application/octet-stream';
         const normKey = sub ? `/uploads/${sub}/${safeFile}` : `/uploads/${safeFile}`;
         out[normKey] = `data:${mime};base64,${buf.toString('base64')}`;
         totalBytes += stat.size;
@@ -2373,15 +2711,19 @@ export function createAppStoreRouter(options: {
   }
 
   function restoreEmbeddedUploadEntry(rawKey: string, dataUrl: string): void {
-    const m = String(rawKey || '').trim().match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp))$/i);
+    const m = String(rawKey || '').trim().match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
     if (!m) return;
-    const matchData = String(dataUrl || '').trim().match(/^data:image\/(png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    const matchData = String(dataUrl || '').trim().match(/^data:(application\/pdf|image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=]+)$/i);
     if (!matchData) return;
     const buf = Buffer.from(matchData[2], 'base64');
-    if (!buf.length || buf.length > 6 * 1024 * 1024) return;
-    if (!detectImageExtension(buf)) return;
-
+    if (!buf.length || buf.length > 15 * 1024 * 1024) return;
     const sub = m[1] ? m[1].toLowerCase() : '';
+    if (sub === 'documents') {
+      if (!detectDocumentFileType(buf)) return;
+    } else {
+      if (!detectImageExtension(buf)) return;
+    }
+
     const safeFile = path.basename(m[2]);
     const targetDir = sub ? path.resolve(uploadsDir, sub) : path.resolve(uploadsDir);
     fs.mkdirSync(targetDir, { recursive: true });
@@ -2608,8 +2950,10 @@ export function createAppStoreRouter(options: {
       adminCredentials: appState.adminCredentials,
       registrationOpen:
         typeof rawBackup.registrationOpen === 'boolean' ? rawBackup.registrationOpen : appState.registrationOpen,
+      newsTicker: rawBackup.newsTicker ? mergeNewsTicker(rawBackup.newsTicker) : appState.newsTicker,
       menuPermissions: { ...defaults.menuPermissions, ...asPlainObj(rawBackup.menuPermissions) },
       backgrounds: nextBackgrounds,
+      documents: rawBackup.documents ? mergeDocumentsMap(rawBackup.documents) : appState.documents,
       schools: nextSchools,
       judges: nextJudges,
       managers: nextManagers,

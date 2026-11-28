@@ -118,10 +118,75 @@ function saveValidatedImageDataUrl(string $dataUrl, string $prefix = 'img', stri
     return saveValidatedBinaryImage($binary, $category, $prefix);
 }
 
+function detectPhpDocumentFileType(string $binary): ?array
+{
+    $len = strlen($binary);
+    if ($len === 0 || $len > 15 * 1024 * 1024) {
+        return null;
+    }
+    if ($len >= 5 && strpos(substr($binary, 0, 16), '%PDF-') !== false) {
+        return ['ext' => 'pdf', 'mime' => 'application/pdf'];
+    }
+    $info = @getimagesizefromstring($binary);
+    if ($info === false || empty($info['mime'])) {
+        return null;
+    }
+    $mimeToExt = [
+        'image/png' => 'png',
+        'image/jpeg' => 'jpg',
+        'image/gif' => 'gif',
+        'image/webp' => 'webp',
+    ];
+    $ext = $mimeToExt[$info['mime']] ?? '';
+    if ($ext === '') {
+        return null;
+    }
+    return ['ext' => $ext, 'mime' => $info['mime']];
+}
+
+function sanitizePhpDownloadFilename(string $rawName, string $fallbackBase, string $ext): string
+{
+    $stripped = str_replace(["\r", "\n", "\0", '/', '\\'], ' ', trim($rawName));
+    $stripped = preg_replace('/[<>:"|?*]+/', '', $stripped) ?? '';
+    $stripped = trim(preg_replace('/\s+/', ' ', $stripped) ?? '');
+    if ($stripped === '') {
+        $stripped = $fallbackBase . '.' . $ext;
+    }
+    if (!preg_match('/\.' . preg_quote($ext, '/') . '$/i', $stripped)) {
+        $stripped .= '.' . $ext;
+    }
+    return function_exists('mb_substr') ? mb_substr($stripped, 0, 140, 'UTF-8') : substr($stripped, 0, 140);
+}
+
+function saveValidatedBinaryDocument(string $binary, string $docKey): ?array
+{
+    $detected = detectPhpDocumentFileType($binary);
+    if ($detected === null) {
+        return null;
+    }
+    ensureStorageDirs();
+    $safeKey = preg_replace('/[^a-z0-9_\-]/i', '', $docKey) ?: 'doc';
+    $filename = 'doc_' . $safeKey . '_' . bin2hex(random_bytes(8)) . '.' . $detected['ext'];
+    $targetDir = UPLOADS_DIR . DIRECTORY_SEPARATOR . 'documents';
+    if (!is_dir($targetDir)) {
+        @mkdir($targetDir, 0755, true);
+    }
+    $targetPath = $targetDir . DIRECTORY_SEPARATOR . $filename;
+    if (@file_put_contents($targetPath, $binary, LOCK_EX) === false) {
+        return null;
+    }
+    return [
+        'fileUrl' => 'uploads/documents/' . $filename,
+        'ext' => $detected['ext'],
+        'mimeType' => $detected['mime'],
+        'fileSize' => strlen($binary),
+    ];
+}
+
 function deleteLocalUploadIfUnused(string $path, array $db): void
 {
-    $trimmed = trim($path);
-    if (!preg_match('/^uploads\/(?:(students|coaches|judges|backgrounds)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp))$/i', $trimmed, $m)) {
+    $trimmed = ltrim(trim($path), '/');
+    if (!preg_match('/^uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', $trimmed, $m)) {
         return;
     }
     $encoded = json_encode($db, JSON_UNESCAPED_UNICODE);
@@ -184,6 +249,11 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
             $urls[trim($u)] = true;
         }
     }
+    foreach (($db['documents'] ?? []) as $doc) {
+        if (is_array($doc) && !empty($doc['fileUrl']) && is_string($doc['fileUrl'])) {
+            $urls[trim($doc['fileUrl'])] = true;
+        }
+    }
     foreach (($db['judges'] ?? []) as $j) {
         if (!empty($j['photoUrl']) && is_string($j['photoUrl'])) {
             $urls[trim($j['photoUrl'])] = true;
@@ -208,6 +278,7 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
         'jpeg' => 'image/jpeg',
         'gif' => 'image/gif',
         'webp' => 'image/webp',
+        'pdf' => 'application/pdf',
     ];
     $baseReal = realpath(UPLOADS_DIR);
     if ($baseReal === false) {
@@ -215,9 +286,9 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
     }
 
     $totalBytes = 0;
-    $maxEmbedBytes = 18 * 1024 * 1024;
+    $maxEmbedBytes = 32 * 1024 * 1024;
     foreach (array_keys($urls) as $rawUrl) {
-        if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp))$/i', $rawUrl, $m)) {
+        if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', $rawUrl, $m)) {
             continue;
         }
         $sub = !empty($m[1]) ? strtolower($m[1]) : '';
@@ -230,7 +301,7 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
             continue;
         }
         $sz = (int)@filesize($full);
-        if ($sz <= 0 || $sz > 6 * 1024 * 1024 || ($totalBytes + $sz) > $maxEmbedBytes) {
+        if ($sz <= 0 || $sz > 15 * 1024 * 1024 || ($totalBytes + $sz) > $maxEmbedBytes) {
             continue;
         }
         $bin = @file_get_contents($full);
@@ -238,7 +309,7 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
             continue;
         }
         $ext = strtolower($m[3]);
-        $mime = $mimeByExt[$ext] ?? 'image/jpeg';
+        $mime = $mimeByExt[$ext] ?? 'application/octet-stream';
         $normKey = $sub !== '' ? ('uploads/' . $sub . '/' . $file) : ('uploads/' . $file);
         $out[$normKey] = 'data:' . $mime . ';base64,' . base64_encode($bin);
         $totalBytes += $sz;
@@ -248,26 +319,32 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
 
 function restorePhpEmbeddedUploadEntry(string $rawKey, string $dataUrl): void
 {
-    if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp))$/i', trim($rawKey), $m)) {
+    if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', trim($rawKey), $m)) {
         return;
     }
-    if (!preg_match('/^data:image\/(png|jpeg|jpg|gif|webp);base64,([A-Za-z0-9+\/=]+)$/i', trim($dataUrl), $dm)) {
+    if (!preg_match('/^data:(application\/pdf|image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+\/=]+)$/i', trim($dataUrl), $dm)) {
         return;
     }
     $binary = base64_decode($dm[2], true);
-    if ($binary === false || $binary === '' || strlen($binary) > 6 * 1024 * 1024) {
+    if ($binary === false || $binary === '' || strlen($binary) > 15 * 1024 * 1024) {
         return;
     }
-    $info = @getimagesizefromstring($binary);
-    if ($info === false || empty($info['mime'])) {
-        return;
+    $sub = !empty($m[1]) ? strtolower($m[1]) : '';
+    if ($sub === 'documents') {
+        if (detectPhpDocumentFileType($binary) === null) {
+            return;
+        }
+    } else {
+        $info = @getimagesizefromstring($binary);
+        if ($info === false || empty($info['mime'])) {
+            return;
+        }
     }
     ensureStorageDirs();
     $baseReal = realpath(UPLOADS_DIR);
     if ($baseReal === false) {
         return;
     }
-    $sub = !empty($m[1]) ? strtolower($m[1]) : '';
     $file = basename($m[2]);
     $targetDir = $sub !== '' ? (UPLOADS_DIR . DIRECTORY_SEPARATOR . $sub) : UPLOADS_DIR;
     if (!is_dir($targetDir)) {
@@ -339,11 +416,130 @@ if ($method === 'GET' && $action === 'export_backup') {
     exit;
 }
 
+if ($method === 'GET' && $action === 'download_document') {
+    $key = trim((string)($_GET['key'] ?? ''));
+    if (!in_array($key, DOCUMENT_KEYS, true)) {
+        jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบประเภทเอกสารที่ร้องขอ']);
+    }
+    $doc = $db['documents'][$key] ?? null;
+    if (is_array($doc) && array_key_exists('visible', $doc) && !$doc['visible'] && currentRole() !== 'admin') {
+        jsonResponse(403, ['ok' => false, 'error' => 'เอกสารรายการนี้ถูกปิดการแสดงผลชั่วคราว']);
+    }
+    $rawPath = is_array($doc) ? ltrim(trim((string)($doc['fileUrl'] ?? '')), '/') : '';
+    if (!preg_match('/^uploads\/documents\/([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', $rawPath, $m)) {
+        jsonResponse(404, ['ok' => false, 'error' => 'ยังไม่มีการอัปโหลดเอกสารรายการนี้']);
+    }
+    $docsReal = realpath(UPLOADS_DIR . DIRECTORY_SEPARATOR . 'documents');
+    $full = ($docsReal !== false) ? realpath($docsReal . DIRECTORY_SEPARATOR . basename($m[1])) : false;
+    if ($docsReal === false || $full === false || strpos($full, $docsReal . DIRECTORY_SEPARATOR) !== 0 || !is_file($full)) {
+        jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบไฟล์เอกสารบนเซิร์ฟเวอร์']);
+    }
+    $ext = strtolower($m[2]);
+    $mimeMap = [
+        'pdf' => 'application/pdf',
+        'png' => 'image/png',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'gif' => 'image/gif',
+        'webp' => 'image/webp',
+    ];
+    $contentType = trim((string)($doc['mimeType'] ?? '')) ?: ($mimeMap[$ext] ?? 'application/octet-stream');
+    $isDownload = (($_GET['download'] ?? '') === '1');
+    $defaults = getDefaultDocuments();
+    $safeName = sanitizePhpDownloadFilename((string)($doc['fileName'] ?? ''), $defaults[$key]['title'], $ext);
+    $asciiFallback = 'document_' . $key . '.' . $ext;
+    @session_write_close();
+    header('X-Content-Type-Options: nosniff');
+    header('Cache-Control: no-store, no-cache, must-revalidate');
+    header('Content-Type: ' . $contentType);
+    header('Content-Length: ' . (string)@filesize($full));
+    header('Content-Disposition: ' . ($isDownload ? 'attachment' : 'inline') . '; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . rawurlencode($safeName));
+    readfile($full);
+    exit;
+}
+
 if ($method !== 'POST') {
     jsonResponse(405, ['ok' => false, 'error' => 'Method not allowed']);
 }
 
 verifyCsrf();
+
+if ($action === 'upload_document') {
+    requireRoles(['admin']);
+    $rawKey = trim((string)($_POST['key'] ?? ''));
+    $bodyFallback = [];
+    if ($rawKey === '' && empty($_FILES['document'])) {
+        $bodyFallback = getJsonBody();
+        $rawKey = trim((string)($bodyFallback['key'] ?? ''));
+    }
+    if (!in_array($rawKey, DOCUMENT_KEYS, true)) {
+        jsonResponse(400, ['ok' => false, 'error' => 'ประเภทเอกสารไม่ถูกต้อง']);
+    }
+
+    $binary = '';
+    $origName = '';
+    if (!empty($_FILES['document']) && is_array($_FILES['document'])) {
+        $errCode = (int)($_FILES['document']['error'] ?? UPLOAD_ERR_NO_FILE);
+        if ($errCode !== UPLOAD_ERR_OK) {
+            jsonResponse(400, ['ok' => false, 'error' => 'การอัปโหลดเอกสารไม่สมบูรณ์']);
+        }
+        $tmpName = (string)($_FILES['document']['tmp_name'] ?? '');
+        $size = (int)($_FILES['document']['size'] ?? 0);
+        if ($tmpName === '' || !is_uploaded_file($tmpName) || $size <= 0 || $size > 15 * 1024 * 1024) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ไฟล์เอกสารไม่ถูกต้องหรือมีขนาดใหญ่เกิน 15 MB']);
+        }
+        $rawBytes = @file_get_contents($tmpName);
+        if ($rawBytes === false) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ไม่สามารถอ่านไฟล์เอกสารที่อัปโหลดได้']);
+        }
+        $binary = $rawBytes;
+        $origName = (string)($_FILES['document']['name'] ?? '');
+    } else {
+        if (count($bodyFallback) === 0) {
+            $bodyFallback = getJsonBody();
+        }
+        $dataUrl = trim((string)($bodyFallback['dataUrl'] ?? ''));
+        $origName = trim((string)($bodyFallback['fileName'] ?? ''));
+        if (!preg_match('/^data:(?:application\/(?:pdf|x-pdf|octet-stream)|image\/(?:png|jpeg|jpg|gif|webp))?;base64,([A-Za-z0-9+\/=]+)$/i', $dataUrl, $dm)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'รูปแบบไฟล์ไม่ถูกต้อง รองรับเฉพาะ PDF, PNG, JPG, GIF หรือ WebP']);
+        }
+        $decoded = base64_decode($dm[1], true);
+        if ($decoded === false) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ข้อมูลไฟล์เอกสารไม่ถูกต้อง']);
+        }
+        $binary = $decoded;
+    }
+
+    $saved = saveValidatedBinaryDocument($binary, $rawKey);
+    if ($saved === null) {
+        jsonResponse(400, ['ok' => false, 'error' => 'รองรับเฉพาะไฟล์ PDF, PNG, JPG, GIF หรือ WebP (ขนาดไม่เกิน 15 MB)']);
+    }
+
+    $defaults = getDefaultDocuments();
+    $oldUrl = (string)($db['documents'][$rawKey]['fileUrl'] ?? '');
+    $currentVisible = array_key_exists('visible', $db['documents'][$rawKey] ?? []) ? (bool)$db['documents'][$rawKey]['visible'] : true;
+    $cleanName = sanitizePhpDownloadFilename($origName, $defaults[$rawKey]['title'], $saved['ext']);
+    $db['documents'][$rawKey] = [
+        'key' => $rawKey,
+        'title' => $defaults[$rawKey]['title'],
+        'fileUrl' => $saved['fileUrl'],
+        'fileName' => $cleanName,
+        'mimeType' => $saved['mimeType'],
+        'fileSize' => $saved['fileSize'],
+        'updatedAt' => date('c'),
+        'visible' => $currentVisible,
+    ];
+    persistDbOrFail($db);
+    if ($oldUrl !== '' && $oldUrl !== $saved['fileUrl']) {
+        deleteLocalUploadIfUnused($oldUrl, $db);
+    }
+
+    jsonResponse(200, [
+        'ok' => true,
+        'message' => 'อัปโหลดเอกสาร "' . $defaults[$rawKey]['title'] . '" เรียบร้อยแล้ว',
+        'state' => buildClientPayload($db, $_SESSION['auth']),
+    ]);
+}
 
 if ($action === 'upload_image') {
     $role = currentRole();
@@ -1348,6 +1544,23 @@ switch ($action) {
         if (isset($body['registrationOpen'])) {
             $db['registrationOpen'] = (bool)$body['registrationOpen'];
         }
+        if (isset($body['newsTicker']) && is_array($body['newsTicker'])) {
+            $currentTicker = mergeNewsTicker($db['newsTicker'] ?? null);
+            $nt = $body['newsTicker'];
+            $nextEnabled = array_key_exists('enabled', $nt) ? (bool)$nt['enabled'] : $currentTicker['enabled'];
+            $nextText = array_key_exists('text', $nt)
+                ? trim((string)preg_replace('/\s+/u', ' ', (string)$nt['text']))
+                : $currentTicker['text'];
+            if (function_exists('mb_substr')) {
+                $nextText = mb_substr($nextText, 0, 800, 'UTF-8');
+            } else {
+                $nextText = substr($nextText, 0, 800);
+            }
+            $db['newsTicker'] = [
+                'enabled' => $nextEnabled,
+                'text' => $nextText,
+            ];
+        }
         if (isset($body['menuPermissions']) && is_array($body['menuPermissions'])) {
             foreach ($body['menuPermissions'] as $k => $v) {
                 if (isset($db['menuPermissions'][$k])) {
@@ -1418,6 +1631,53 @@ switch ($action) {
             deleteLocalUploadIfUnused($oldUrl, $db);
         }
         jsonResponse(200, ['ok' => true, 'message' => 'อัปโหลดรูปภาพพื้นหลังเรียบร้อยแล้ว', 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'delete_document': {
+        requireRoles(['admin']);
+        $key = trim((string)($body['key'] ?? ''));
+        if (!in_array($key, DOCUMENT_KEYS, true)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ประเภทเอกสารไม่ถูกต้อง']);
+        }
+        $defaults = getDefaultDocuments();
+        $oldUrl = (string)($db['documents'][$key]['fileUrl'] ?? '');
+        $currentVisible = array_key_exists('visible', $db['documents'][$key] ?? []) ? (bool)$db['documents'][$key]['visible'] : true;
+        $db['documents'][$key] = $defaults[$key];
+        $db['documents'][$key]['visible'] = $currentVisible;
+        persistDbOrFail($db);
+        if ($oldUrl !== '') {
+            deleteLocalUploadIfUnused($oldUrl, $db);
+        }
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'ลบไฟล์เอกสาร "' . $defaults[$key]['title'] . '" เรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'set_document_visibility': {
+        requireRoles(['admin']);
+        $key = trim((string)($body['key'] ?? ''));
+        if (!in_array($key, DOCUMENT_KEYS, true)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ประเภทเอกสารไม่ถูกต้อง']);
+        }
+        if (!array_key_exists('visible', $body) || !is_bool($body['visible'])) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ค่าสถานะการแสดงผลไม่ถูกต้อง']);
+        }
+        $visible = (bool)$body['visible'];
+        $defaults = getDefaultDocuments();
+        $existing = is_array($db['documents'][$key] ?? null) ? $db['documents'][$key] : $defaults[$key];
+        $db['documents'][$key] = array_merge($defaults[$key], $existing, [
+            'key' => $key,
+            'title' => $defaults[$key]['title'],
+            'visible' => $visible,
+        ]);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => ($visible ? 'เปิดแสดงผล' : 'ซ่อน') . 'รายการ "' . $defaults[$key]['title'] . '" ในเมนูดาวน์โหลดเอกสารเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
     }
 
     case 'save_judge_scores': {
@@ -2004,6 +2264,27 @@ switch ($action) {
             'certBgUrl' => normalizeRestoredPhpImageUrl($rawBg['certBgUrl'] ?? '', 'backgrounds', 'bg'),
         ];
 
+        $rawDocs = is_array($rawBackup['documents'] ?? null) ? $rawBackup['documents'] : [];
+        $nextDocuments = getDefaultDocuments();
+        foreach (DOCUMENT_KEYS as $docKey) {
+            $item = is_array($rawDocs[$docKey] ?? null) ? $rawDocs[$docKey] : [];
+            $restoredVisible = array_key_exists('visible', $item) ? (bool)$item['visible'] : true;
+            $nextDocuments[$docKey]['visible'] = $restoredVisible;
+            $rawFileUrl = ltrim(trim((string)($item['fileUrl'] ?? '')), '/');
+            if (preg_match('/^uploads\/documents\/[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf)$/i', $rawFileUrl)) {
+                $nextDocuments[$docKey] = [
+                    'key' => $docKey,
+                    'title' => $nextDocuments[$docKey]['title'],
+                    'fileUrl' => $rawFileUrl,
+                    'fileName' => sanitizePhpDownloadFilename((string)($item['fileName'] ?? ''), $nextDocuments[$docKey]['title'], strtolower(pathinfo($rawFileUrl, PATHINFO_EXTENSION))),
+                    'mimeType' => trim((string)($item['mimeType'] ?? '')),
+                    'fileSize' => max(0, (int)($item['fileSize'] ?? 0)),
+                    'updatedAt' => trim((string)($item['updatedAt'] ?? '')),
+                    'visible' => $restoredVisible,
+                ];
+            }
+        }
+
         $asAssoc = static function ($v, array $fallback = []): array {
             return is_array($v) ? $v : $fallback;
         };
@@ -2011,8 +2292,10 @@ switch ($action) {
         $db = hydrateDbShape([
             'adminCredentials' => $db['adminCredentials'],
             'registrationOpen' => isset($rawBackup['registrationOpen']) ? (bool)$rawBackup['registrationOpen'] : (bool)($db['registrationOpen'] ?? true),
+            'newsTicker' => isset($rawBackup['newsTicker']) ? mergeNewsTicker($rawBackup['newsTicker']) : ($db['newsTicker'] ?? getDefaultNewsTicker()),
             'menuPermissions' => array_merge($defaults['menuPermissions'], $asAssoc($rawBackup['menuPermissions'] ?? [])),
             'backgrounds' => $nextBackgrounds,
+            'documents' => $nextDocuments,
             'schools' => $nextSchools,
             'judges' => $nextJudges,
             'managers' => $nextManagers,
