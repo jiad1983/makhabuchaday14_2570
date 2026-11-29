@@ -1288,3 +1288,108 @@ button, input, select, textarea {
   border-color: #f59e0b;
 }
 
+/* Role Login Modal */
+.modal-box.login-hub {
+  max-width: 760px;
+}
+.modal-box.login-role {
+  max-width: 490px;
+}
+.login-modal-header {
+  padding: 20px 22px;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  position: relative;
+  flex-shrink: 0;
+}
+.login-modal-header.hub { background: linear-gradient(135deg, #059669, #0d9488, #047857); }
+.login-modal-header.admin { background: linear-gradient(135deg, #f59e0b, #f97316, #f43f5e); }
+.login-modal-header.manager { background: linear-gradient(135deg, #7c3aed, #9333ea, #c026d3); }
+.login-modal-header.registrar { background: linear-gradient(135deg, #4f46e5, #2563eb, #0891b2); }
+.login-modal-header.school { background: linear-gradient(135deg, #10b981, #0d9488, #0891b2); }
+.login-modal-header.judge { background: linear-gradient(135deg, #0ea5e9, #2563eb, #4f46e5); }
+.login-modal-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.login-modal-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+  flex-shrink: 0;
+}
+.login-modal-close {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+.login-modal-close:hover {
+  background: rgba(255, 255, 255, 0.34);
+}
+.login-hub-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+@media (max-width: 680px) {
+  .login-hub-modal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 460px) {
+  .login-hub-modal-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.login-error-alert {
+  border-radius: 12px;
+  background: #fff1f2;
+  border: 1px solid #fecdd3;
+  color: #be123c;
+  padding: 10px 13px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.login-pass-wrap {
+  position: relative;
+}
+.login-pass-wrap .input {
+  padding-right: 42px;
+}
+.login-pass-toggle {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 15px;
+  cursor: pointer;
+  padding: 4px;
+}
+.login-pass-toggle:hover {
+  color: #0f172a;
+}

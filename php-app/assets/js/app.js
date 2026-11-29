@@ -56,6 +56,10 @@
     postLoginRedirect: null,
     loginTab: 'school',
     schoolAuthMode: 'login',
+    loginModalOpen: false,
+    loginModalView: 'role',
+    loginModalError: '',
+    loginShowPass: false,
     schoolResultsViewTab: 'scores',
     medalSummaryTab: 'school',
     medalSummaryFilter: 'all',
@@ -935,14 +939,32 @@
         state.postLoginRedirect = state.activeMenu;
       }
       state.topLoginMenuOpen = false;
-      if (menuId === 'login-admin') state.loginTab = 'admin';
-      else if (menuId === 'login-manager') state.loginTab = 'manager';
-      else if (menuId === 'login-registrar') state.loginTab = 'registrar';
-      else if (menuId === 'login-school') state.loginTab = 'school';
-      else if (menuId === 'login-judge') state.loginTab = 'judge';
-    } else {
-      state.topLoginMenuOpen = false;
+      state.mobileMenuOpen = false;
+      state.loginModalError = '';
+      state.loginShowPass = false;
+      if (menuId === 'login-admin') {
+        state.loginTab = 'admin';
+        state.loginModalView = 'role';
+      } else if (menuId === 'login-manager') {
+        state.loginTab = 'manager';
+        state.loginModalView = 'role';
+      } else if (menuId === 'login-registrar') {
+        state.loginTab = 'registrar';
+        state.loginModalView = 'role';
+      } else if (menuId === 'login-school') {
+        state.loginTab = 'school';
+        state.loginModalView = 'role';
+      } else if (menuId === 'login-judge') {
+        state.loginTab = 'judge';
+        state.loginModalView = 'role';
+      } else {
+        state.loginModalView = 'hub';
+      }
+      openLoginModal();
+      renderLayoutChrome();
+      return;
     }
+    state.topLoginMenuOpen = false;
     state.activeMenu = menuId;
     state.mobileMenuOpen = false;
 
@@ -1634,7 +1656,8 @@
     const subLoginHtml = state.loginMenuExpanded
       ? '<div class="acc-login-submenu">' +
           roleItems.map(function (sub) {
-            const activeCls = state.activeMenu === sub.id ? ' active-' + sub.roleKey : '';
+            const isActiveRoleModal = state.loginModalOpen && state.loginModalView === 'role' && state.loginTab === sub.roleKey;
+            const activeCls = (isActiveRoleModal || state.activeMenu === sub.id) ? ' active-' + sub.roleKey : '';
             const usingHtml = role === sub.roleKey
               ? '<span class="acc-role-using"><span class="acc-role-using-dot" style="background:' + sub.dot + ';"></span><span>ใช้งาน</span></span>'
               : '';
@@ -4411,111 +4434,229 @@
     bindAbsentButtons();
   }
 
-  function renderLogin(main) {
-    if (state.activeMenu === 'login') {
-      main.innerHTML =
-        '<div class="card" style="max-width:960px;margin:20px auto;">' +
-          '<div style="text-align:center;">' +
-            '<h2 style="margin:0;">🔑 เข้าสู่ระบบบริหารจัดการการแข่งขัน</h2>' +
-            '<p style="margin:6px 0 0;font-size:13.5px;color:#64748b;">กรุณาเลือกประเภทระบบที่ต้องการเข้าสู่ระบบ</p>' +
+  function getLoginRoleMeta(roleKey) {
+    if (roleKey === 'admin') {
+      return { icon: '🛡', title: 'เข้าสู่ระบบ: ผู้ดูแลระบบ', desc: 'สำหรับผู้ดูแลระบบในการบริหารจัดการข้อมูลและอนุมัติผล', btnClass: 'btn-amber' };
+    }
+    if (roleKey === 'manager') {
+      return { icon: '📄', title: 'เข้าสู่ระบบ: ผู้จัดการแข่งขัน', desc: 'สำหรับผู้จัดการแข่งขันในการจัดการเอกสาร เกณฑ์ และบันทึกคะแนน', btnClass: 'btn-primary' };
+    }
+    if (roleKey === 'registrar') {
+      return { icon: '📋', title: 'เข้าสู่ระบบ: เจ้าหน้าที่ลงทะเบียน', desc: 'สำหรับเจ้าหน้าที่ลงทะเบียนรายงานตัวผู้เข้าแข่งขันหน้างาน', btnClass: 'btn-primary' };
+    }
+    if (roleKey === 'judge') {
+      return { icon: '⚖', title: 'เข้าสู่ระบบ: ระบบกรรมการ', desc: 'สำหรับคณะกรรมการตัดสินเพื่อบันทึกคะแนนและพิมพ์เอกสาร', btnClass: 'btn-primary' };
+    }
+    return { icon: '🏫', title: 'เข้าสู่ระบบ: ระบบโรงเรียน', desc: 'สำหรับสถานศึกษาในการสมัครแข่งขันและดาวน์โหลดเอกสาร', btnClass: 'btn-primary' };
+  }
+
+  function closeLoginModal() {
+    state.loginModalOpen = false;
+    state.loginModalError = '';
+    const container = document.getElementById('modalContainer');
+    if (container) container.innerHTML = '';
+    renderLayoutChrome();
+  }
+
+  function buildLoginInnerHtml(activeRoleTab, showHub) {
+    const currentRole = state.authSession ? state.authSession.role : 'guest';
+    const roleDefaultMenu =
+      currentRole === 'admin'
+        ? 'admin-manage'
+        : currentRole === 'manager'
+        ? 'admin-competition-manage'
+        : currentRole === 'registrar'
+        ? 'competition-checkin'
+        : currentRole === 'school'
+        ? 'by-school'
+        : currentRole === 'judge'
+        ? 'judge-scoring'
+        : 'home';
+    const currentRoleLabel =
+      currentRole === 'admin'
+        ? 'ผู้ดูแลระบบ'
+        : currentRole === 'manager'
+        ? 'ผู้จัดการแข่งขัน'
+        : currentRole === 'registrar'
+        ? 'เจ้าหน้าที่ลงทะเบียน'
+        : currentRole === 'school'
+        ? 'โรงเรียน'
+        : 'กรรมการตัดสิน';
+
+    const sessionBannerHtml = currentRole !== 'guest'
+      ? '<div style="border-radius:16px;background:linear-gradient(to right,#ecfdf5,#f0fdfa);border:1px solid #a7f3d0;padding:12px 14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:16px;">' +
+          '<div style="min-width:0;">' +
+            '<div style="font-size:11.5px;font-weight:700;color:#047857;">เข้าสู่ระบบอยู่แล้ว (' + esc(currentRoleLabel) + ')</div>' +
+            '<div style="font-size:13.5px;font-weight:800;color:#1e293b;">' + esc(state.authSession.displayName || '') + '</div>' +
           '</div>' +
-          '<div class="role-choice-grid">' +
-            '<button type="button" class="role-choice-card" id="btnChooseAdminLogin">' +
-              '<div style="width:52px;height:52px;border-radius:16px;background:#fff7ed;color:#ea580c;display:flex;align-items:center;justify-content:center;font-size:24px;">🛡</div>' +
-              '<strong style="font-size:16px;color:#1e293b;">ผู้ดูแลระบบ</strong>' +
-              '<span style="font-size:12.5px;color:#64748b;">จัดการระบบ กรรมการ และอนุมัติผลการแข่งขัน</span>' +
-            '</button>' +
-            '<button type="button" class="role-choice-card" id="btnChooseManagerLogin">' +
-              '<div style="width:52px;height:52px;border-radius:16px;background:#f5f3ff;color:#7c3aed;display:flex;align-items:center;justify-content:center;font-size:24px;">📄</div>' +
-              '<strong style="font-size:16px;color:#1e293b;">ผู้จัดการแข่งขัน</strong>' +
-              '<span style="font-size:12.5px;color:#64748b;">จัดการเอกสาร เกณฑ์ และบันทึกผลคะแนน</span>' +
-            '</button>' +
-            '<button type="button" class="role-choice-card" id="btnChooseRegistrarLogin">' +
-              '<div style="width:52px;height:52px;border-radius:16px;background:#eef2ff;color:#4f46e5;display:flex;align-items:center;justify-content:center;font-size:24px;">📋</div>' +
-              '<strong style="font-size:16px;color:#1e293b;">เจ้าหน้าที่ลงทะเบียน</strong>' +
-              '<span style="font-size:12.5px;color:#64748b;">ลงทะเบียนรายงานตัวผู้เข้าแข่งขันหน้างาน</span>' +
-            '</button>' +
-            '<button type="button" class="role-choice-card" id="btnChooseSchoolLogin">' +
-              '<div style="width:52px;height:52px;border-radius:16px;background:#ecfdf5;color:#059669;display:flex;align-items:center;justify-content:center;font-size:24px;">🏫</div>' +
-              '<strong style="font-size:16px;color:#1e293b;">ระบบโรงเรียน</strong>' +
-              '<span style="font-size:12.5px;color:#64748b;">ลงทะเบียนแข่งขัน พิมพ์บัตร และเกียรติบัตร</span>' +
-            '</button>' +
-            '<button type="button" class="role-choice-card" id="btnChooseJudgeLogin">' +
-              '<div style="width:52px;height:52px;border-radius:16px;background:#f0f9ff;color:#0284c7;display:flex;align-items:center;justify-content:center;font-size:24px;">⚖</div>' +
-              '<strong style="font-size:16px;color:#1e293b;">ระบบกรรมการ</strong>' +
-              '<span style="font-size:12.5px;color:#64748b;">บันทึกคะแนนตัดสินและพิมพ์บัตรกรรมการ</span>' +
-            '</button>' +
+          '<div class="row-wrap">' +
+            '<button type="button" class="btn btn-primary btn-xs" id="btnLoginGoManage">ไปยังหน้าจัดการ</button>' +
+            '<button type="button" class="btn btn-outline btn-xs" style="color:#be123c;border-color:#fecdd3;" id="btnLoginModalLogout">ออกจากระบบ</button>' +
           '</div>' +
-        '</div>';
-      document.getElementById('btnChooseAdminLogin').onclick = function () { selectMenu('login-admin'); };
-      document.getElementById('btnChooseManagerLogin').onclick = function () { selectMenu('login-manager'); };
-      document.getElementById('btnChooseRegistrarLogin').onclick = function () { selectMenu('login-registrar'); };
-      document.getElementById('btnChooseSchoolLogin').onclick = function () { selectMenu('login-school'); };
-      document.getElementById('btnChooseJudgeLogin').onclick = function () { selectMenu('login-judge'); };
+        '</div>'
+      : '';
+
+    if (showHub) {
+      return sessionBannerHtml +
+        '<div class="login-hub-modal-grid">' +
+          '<button type="button" class="role-choice-card" id="btnChooseAdminLogin">' +
+            '<div style="width:48px;height:48px;border-radius:14px;background:#fff7ed;color:#ea580c;display:flex;align-items:center;justify-content:center;font-size:22px;">🛡</div>' +
+            '<strong style="font-size:15px;color:#1e293b;">ผู้ดูแลระบบ</strong>' +
+            '<span style="font-size:12px;color:#64748b;">จัดการระบบ กรรมการ และอนุมัติผลการแข่งขัน</span>' +
+          '</button>' +
+          '<button type="button" class="role-choice-card" id="btnChooseManagerLogin">' +
+            '<div style="width:48px;height:48px;border-radius:14px;background:#f5f3ff;color:#7c3aed;display:flex;align-items:center;justify-content:center;font-size:22px;">📄</div>' +
+            '<strong style="font-size:15px;color:#1e293b;">ผู้จัดการแข่งขัน</strong>' +
+            '<span style="font-size:12px;color:#64748b;">จัดการเอกสาร เกณฑ์ และบันทึกผลคะแนน</span>' +
+          '</button>' +
+          '<button type="button" class="role-choice-card" id="btnChooseRegistrarLogin">' +
+            '<div style="width:48px;height:48px;border-radius:14px;background:#eef2ff;color:#4f46e5;display:flex;align-items:center;justify-content:center;font-size:22px;">📋</div>' +
+            '<strong style="font-size:15px;color:#1e293b;">เจ้าหน้าที่ลงทะเบียน</strong>' +
+            '<span style="font-size:12px;color:#64748b;">ลงทะเบียนรายงานตัวผู้เข้าแข่งขันหน้างาน</span>' +
+          '</button>' +
+          '<button type="button" class="role-choice-card" id="btnChooseSchoolLogin">' +
+            '<div style="width:48px;height:48px;border-radius:14px;background:#ecfdf5;color:#059669;display:flex;align-items:center;justify-content:center;font-size:22px;">🏫</div>' +
+            '<strong style="font-size:15px;color:#1e293b;">ระบบโรงเรียน</strong>' +
+            '<span style="font-size:12px;color:#64748b;">ลงทะเบียนแข่งขัน พิมพ์บัตร และเกียรติบัตร</span>' +
+          '</button>' +
+          '<button type="button" class="role-choice-card" id="btnChooseJudgeLogin">' +
+            '<div style="width:48px;height:48px;border-radius:14px;background:#f0f9ff;color:#0284c7;display:flex;align-items:center;justify-content:center;font-size:22px;">⚖</div>' +
+            '<strong style="font-size:15px;color:#1e293b;">ระบบกรรมการ</strong>' +
+            '<span style="font-size:12px;color:#64748b;">บันทึกคะแนนตัดสินและพิมพ์บัตรกรรมการ</span>' +
+          '</button>' +
+        '</div>' +
+        '<div style="display:none" data-default-menu="' + esc(roleDefaultMenu) + '"></div>';
+    }
+
+    const errHtml = state.loginModalError
+      ? '<div class="login-error-alert" style="margin-bottom:14px;">⚠ ' + esc(state.loginModalError) + '</div>'
+      : '';
+
+    const formBody = activeRoleTab === 'school' && state.schoolAuthMode === 'register'
+      ? '<form id="signupForm" class="stack-sm">' +
+          '<div><label class="field-label">รหัสสถานศึกษา (8 หลัก) *</label><input type="text" class="input" id="suCode" required /></div>' +
+          '<div><label class="field-label">ชื่อโรงเรียน *</label><input type="text" class="input" id="suName" required /></div>' +
+          '<div><label class="field-label">ชื่อผู้อำนวยการโรงเรียน *</label><input type="text" class="input" id="suDir" required /></div>' +
+          '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="suPhone" /></div>' +
+          '<div><label class="field-label">กำหนดรหัสผ่าน (อย่างน้อย 4 ตัว) *</label><input type="password" class="input" id="suPass" required /></div>' +
+          '<button type="submit" class="btn btn-amber" style="width:100%;margin-top:8px;">สมัครสมาชิกและเข้าสู่ระบบ</button>' +
+        '</form>'
+      : '<form id="loginForm" class="stack-sm">' +
+          '<div><label class="field-label">' + (activeRoleTab === 'school' ? 'รหัสสถานศึกษา' : 'ชื่อผู้ใช้ (Username)') + '</label><input type="text" class="input" id="loginUser" required autocomplete="username" placeholder="' + (activeRoleTab === 'school' ? 'เช่น 10112201' : activeRoleTab === 'judge' ? 'เช่น judge1' : activeRoleTab === 'manager' ? 'เช่น manager1' : activeRoleTab === 'registrar' ? 'เช่น reg1' : 'admin') + '" /></div>' +
+          '<div><label class="field-label">รหัสผ่าน (Password)</label>' +
+            '<div class="login-pass-wrap">' +
+              '<input type="' + (state.loginShowPass ? 'text' : 'password') + '" class="input" id="loginPass" required autocomplete="current-password" placeholder="••••••••" />' +
+              '<button type="button" class="login-pass-toggle" id="btnToggleLoginPass" aria-label="แสดงหรือซ่อนรหัสผ่าน">' + (state.loginShowPass ? '🙈' : '👁') + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<button type="submit" class="btn ' + getLoginRoleMeta(activeRoleTab).btnClass + '" style="width:100%;margin-top:8px;">เข้าสู่ระบบ</button>' +
+        '</form>';
+
+    return sessionBannerHtml +
+      '<div style="margin-bottom:14px;">' +
+        '<button type="button" class="btn btn-outline btn-xs" id="btnBackLoginHub">← เลือกประเภทเข้าสู่ระบบอื่น</button>' +
+      '</div>' +
+      (activeRoleTab === 'school'
+        ? '<div class="row-wrap" style="margin-bottom:14px;">' +
+            '<button type="button" class="btn btn-sm ' + (state.schoolAuthMode === 'login' ? 'btn-primary' : 'btn-outline') + '" id="btnSchModeLogin">เข้าสู่ระบบโรงเรียน</button>' +
+            '<button type="button" class="btn btn-sm ' + (state.schoolAuthMode === 'register' ? 'btn-amber' : 'btn-outline') + '" id="btnSchModeReg">ลงทะเบียนบัญชีโรงเรียนใหม่</button>' +
+          '</div>'
+        : '') +
+      errHtml +
+      formBody +
+      '<div style="margin-top:14px;padding:9px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#475569;">🔒 เพื่อความปลอดภัย ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</div>';
+  }
+
+  function bindLoginInteractiveEvents(isModal, activeRoleTab, showHub) {
+    const currentRole = state.authSession ? state.authSession.role : 'guest';
+    const roleDefaultMenu =
+      currentRole === 'admin'
+        ? 'admin-manage'
+        : currentRole === 'manager'
+        ? 'admin-competition-manage'
+        : currentRole === 'registrar'
+        ? 'competition-checkin'
+        : currentRole === 'school'
+        ? 'by-school'
+        : currentRole === 'judge'
+        ? 'judge-scoring'
+        : 'home';
+
+    if (document.getElementById('btnLoginGoManage')) {
+      document.getElementById('btnLoginGoManage').onclick = function () {
+        if (isModal) closeLoginModal();
+        selectMenu(roleDefaultMenu);
+      };
+    }
+    if (document.getElementById('btnLoginModalLogout')) {
+      document.getElementById('btnLoginModalLogout').onclick = function () {
+        if (isModal) closeLoginModal();
+        doLogout();
+      };
+    }
+
+    if (showHub) {
+      const pick = function (roleKey) {
+        state.loginTab = roleKey;
+        state.loginModalView = 'role';
+        state.loginModalError = '';
+        state.loginShowPass = false;
+        if (isModal) {
+          openLoginModal();
+          renderLayoutChrome();
+        } else {
+          selectMenu('login-' + roleKey);
+        }
+      };
+      if (document.getElementById('btnChooseAdminLogin')) document.getElementById('btnChooseAdminLogin').onclick = function () { pick('admin'); };
+      if (document.getElementById('btnChooseManagerLogin')) document.getElementById('btnChooseManagerLogin').onclick = function () { pick('manager'); };
+      if (document.getElementById('btnChooseRegistrarLogin')) document.getElementById('btnChooseRegistrarLogin').onclick = function () { pick('registrar'); };
+      if (document.getElementById('btnChooseSchoolLogin')) document.getElementById('btnChooseSchoolLogin').onclick = function () { pick('school'); };
+      if (document.getElementById('btnChooseJudgeLogin')) document.getElementById('btnChooseJudgeLogin').onclick = function () { pick('judge'); };
       return;
     }
 
-    const activeRoleTab = state.activeMenu === 'login-admin'
-      ? 'admin'
-      : state.activeMenu === 'login-manager'
-      ? 'manager'
-      : state.activeMenu === 'login-registrar'
-      ? 'registrar'
-      : state.activeMenu === 'login-judge'
-      ? 'judge'
-      : 'school';
-    state.loginTab = activeRoleTab;
-    const roleMeta = activeRoleTab === 'admin'
-      ? { icon: '🛡', title: 'เข้าสู่ระบบ: ผู้ดูแลระบบ', desc: 'สำหรับผู้ดูแลระบบในการบริหารจัดการข้อมูลและอนุมัติผล' }
-      : activeRoleTab === 'manager'
-      ? { icon: '📄', title: 'เข้าสู่ระบบ: ผู้จัดการแข่งขัน', desc: 'สำหรับผู้จัดการแข่งขันในการจัดการเอกสาร เกณฑ์ และบันทึกคะแนน' }
-      : activeRoleTab === 'registrar'
-      ? { icon: '📋', title: 'เข้าสู่ระบบ: เจ้าหน้าที่ลงทะเบียน', desc: 'สำหรับเจ้าหน้าที่ลงทะเบียนรายงานตัวผู้เข้าแข่งขันหน้างาน' }
-      : activeRoleTab === 'judge'
-      ? { icon: '⚖', title: 'เข้าสู่ระบบ: ระบบกรรมการ', desc: 'สำหรับคณะกรรมการตัดสินเพื่อบันทึกคะแนนและพิมพ์เอกสาร' }
-      : { icon: '🏫', title: 'เข้าสู่ระบบ: ระบบโรงเรียน', desc: 'สำหรับสถานศึกษาในการสมัครแข่งขันและดาวน์โหลดเอกสาร' };
-
-    main.innerHTML =
-      '<div class="card" style="max-width:520px;margin:20px auto;">' +
-        '<div style="margin-bottom:14px;">' +
-          '<button type="button" class="btn btn-outline btn-xs" id="btnBackLoginHub">← กลับไปเลือกประเภทเข้าสู่ระบบ</button>' +
-        '</div>' +
-        '<div style="text-align:center;margin-bottom:18px;">' +
-          '<h2 style="margin:0;">' + roleMeta.icon + ' ' + roleMeta.title + '</h2>' +
-          '<p style="margin:4px 0 0;font-size:13px;color:#64748b;">' + roleMeta.desc + '</p>' +
-        '</div>' +
-        (activeRoleTab === 'school'
-          ? '<div class="row-wrap" style="justify-content:center;margin-bottom:14px;">' +
-              '<button type="button" class="btn btn-sm ' + (state.schoolAuthMode === 'login' ? 'btn-primary' : 'btn-outline') + '" id="btnSchModeLogin">เข้าสู่ระบบโรงเรียน</button>' +
-              '<button type="button" class="btn btn-sm ' + (state.schoolAuthMode === 'register' ? 'btn-amber' : 'btn-outline') + '" id="btnSchModeReg">ลงทะเบียนบัญชีโรงเรียนใหม่</button>' +
-            '</div>'
-          : '') +
-        (activeRoleTab === 'school' && state.schoolAuthMode === 'register'
-          ? '<form id="signupForm" class="stack-sm">' +
-              '<div><label class="field-label">รหัสสถานศึกษา (8 หลัก) *</label><input type="text" class="input" id="suCode" required /></div>' +
-              '<div><label class="field-label">ชื่อโรงเรียน *</label><input type="text" class="input" id="suName" required /></div>' +
-              '<div><label class="field-label">ชื่อผู้อำนวยการโรงเรียน *</label><input type="text" class="input" id="suDir" required /></div>' +
-              '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="suPhone" /></div>' +
-              '<div><label class="field-label">กำหนดรหัสผ่าน (อย่างน้อย 4 ตัว) *</label><input type="password" class="input" id="suPass" required /></div>' +
-              '<button type="submit" class="btn btn-amber" style="width:100%;margin-top:8px;">สมัครสมาชิกและเข้าสู่ระบบ</button>' +
-            '</form>'
-          : '<form id="loginForm" class="stack-sm">' +
-              '<div><label class="field-label">' + (activeRoleTab === 'school' ? 'รหัสสถานศึกษา' : 'ชื่อผู้ใช้ (Username)') + '</label><input type="text" class="input" id="loginUser" required placeholder="' + (activeRoleTab === 'school' ? 'เช่น 10112201' : activeRoleTab === 'judge' ? 'เช่น judge1' : activeRoleTab === 'manager' ? 'เช่น manager1' : activeRoleTab === 'registrar' ? 'เช่น reg1' : 'admin') + '" /></div>' +
-              '<div><label class="field-label">รหัสผ่าน (Password)</label><input type="password" class="input" id="loginPass" required /></div>' +
-              '<button type="submit" class="btn btn-primary" style="width:100%;margin-top:8px;">เข้าสู่ระบบ</button>' +
-            '</form>') +
-        '<div style="margin-top:12px;padding:8px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#475569;">🔒 เพื่อความปลอดภัย ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</div>' +
-      '</div>';
-
-    document.getElementById('btnBackLoginHub').onclick = function () { selectMenu('login'); };
+    if (document.getElementById('btnBackLoginHub')) {
+      document.getElementById('btnBackLoginHub').onclick = function () {
+        state.loginModalError = '';
+        state.loginModalView = 'hub';
+        if (isModal) {
+          openLoginModal();
+          renderLayoutChrome();
+        } else {
+          selectMenu('login');
+        }
+      };
+    }
     if (document.getElementById('btnSchModeLogin')) {
-      document.getElementById('btnSchModeLogin').onclick = function () { state.schoolAuthMode = 'login'; renderAll(); };
-      document.getElementById('btnSchModeReg').onclick = function () { state.schoolAuthMode = 'register'; renderAll(); };
+      document.getElementById('btnSchModeLogin').onclick = function () {
+        state.schoolAuthMode = 'login';
+        state.loginModalError = '';
+        if (isModal) openLoginModal();
+        else renderAll();
+      };
+      document.getElementById('btnSchModeReg').onclick = function () {
+        state.schoolAuthMode = 'register';
+        state.loginModalError = '';
+        if (isModal) openLoginModal();
+        else renderAll();
+      };
+    }
+    if (document.getElementById('btnToggleLoginPass')) {
+      document.getElementById('btnToggleLoginPass').onclick = function () {
+        const passInput = document.getElementById('loginPass');
+        state.loginShowPass = !state.loginShowPass;
+        if (passInput) {
+          passInput.type = state.loginShowPass ? 'text' : 'password';
+          document.getElementById('btnToggleLoginPass').textContent = state.loginShowPass ? '🙈' : '👁';
+        }
+      };
     }
 
     if (document.getElementById('loginForm')) {
       document.getElementById('loginForm').onsubmit = async function (e) {
         e.preventDefault();
+        state.loginModalError = '';
         try {
           const res = await apiCall('login', {
             loginTab: activeRoleTab,
@@ -4546,14 +4687,20 @@
           state.activeMenu = resolvedPost;
           state.postLoginRedirect = null;
           if (state.activeMenu === 'judge-scoring') initJudgeDrafts();
+          if (isModal) closeLoginModal();
           renderAll();
-        } catch (err) { showToast(err.message, 'error'); }
+        } catch (err) {
+          state.loginModalError = err.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
+          showToast(state.loginModalError, 'error');
+          if (isModal) openLoginModal();
+        }
       };
     }
 
     if (document.getElementById('signupForm')) {
       document.getElementById('signupForm').onsubmit = async function (e) {
         e.preventDefault();
+        state.loginModalError = '';
         try {
           const res = await apiCall('school_signup', {
             schoolCode: document.getElementById('suCode').value,
@@ -4563,11 +4710,88 @@
             password: document.getElementById('suPass').value,
           });
           showToast(res.message);
+          state.postLoginRedirect = null;
           state.activeMenu = 'register';
+          if (isModal) closeLoginModal();
           renderAll();
-        } catch (err) { showToast(err.message, 'error'); }
+        } catch (err) {
+          state.loginModalError = err.message || 'ไม่สามารถสมัครสมาชิกโรงเรียนได้';
+          showToast(state.loginModalError, 'error');
+          if (isModal) openLoginModal();
+        }
       };
     }
+  }
+
+  function openLoginModal() {
+    const container = document.getElementById('modalContainer');
+    if (!container) return;
+    state.loginModalOpen = true;
+    const showHub = state.loginModalView === 'hub';
+    const activeRoleTab = state.loginTab || 'school';
+    const roleMeta = getLoginRoleMeta(activeRoleTab);
+    const headerCls = showHub ? 'hub' : activeRoleTab;
+    const headerIcon = showHub ? '🔑' : roleMeta.icon;
+    const headerTitle = showHub ? 'เข้าสู่ระบบ' : roleMeta.title;
+    const headerDesc = showHub ? 'กรุณาเลือกบทบาทหรือประเภทระบบที่ต้องการเข้าสู่ระบบ' : roleMeta.desc;
+
+    container.innerHTML =
+      '<div class="modal-backdrop" id="loginModalBackdrop">' +
+        '<div class="modal-box ' + (showHub ? 'login-hub' : 'login-role') + '" id="loginModalBox">' +
+          '<div class="login-modal-header ' + esc(headerCls) + '">' +
+            '<div class="login-modal-title-wrap">' +
+              '<div class="login-modal-icon">' + headerIcon + '</div>' +
+              '<div style="min-width:0;">' +
+                '<h2 style="margin:0;font-size:18px;font-weight:800;line-height:1.25;">' + esc(headerTitle) + '</h2>' +
+                '<p style="margin:3px 0 0;font-size:12.5px;color:rgba(255,255,255,0.92);line-height:1.35;">' + esc(headerDesc) + '</p>' +
+              '</div>' +
+            '</div>' +
+            '<button type="button" class="login-modal-close" id="btnCloseLoginModal" aria-label="ปิดหน้าต่างเข้าสู่ระบบ">✕</button>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            buildLoginInnerHtml(activeRoleTab, showHub) +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    document.getElementById('loginModalBackdrop').onclick = function (e) {
+      if (e.target.id === 'loginModalBackdrop') closeLoginModal();
+    };
+    document.getElementById('btnCloseLoginModal').onclick = closeLoginModal;
+    bindLoginInteractiveEvents(true, activeRoleTab, showHub);
+
+    if (!showHub) {
+      const focusTarget = document.getElementById('loginUser') || document.getElementById('suCode');
+      if (focusTarget) {
+        setTimeout(function () { focusTarget.focus(); }, 20);
+      }
+    }
+  }
+
+  function renderLogin(main) {
+    const showHub = state.activeMenu === 'login';
+    const activeRoleTab = state.activeMenu === 'login-admin'
+      ? 'admin'
+      : state.activeMenu === 'login-manager'
+      ? 'manager'
+      : state.activeMenu === 'login-registrar'
+      ? 'registrar'
+      : state.activeMenu === 'login-judge'
+      ? 'judge'
+      : 'school';
+    state.loginTab = activeRoleTab;
+    const roleMeta = getLoginRoleMeta(activeRoleTab);
+
+    main.innerHTML =
+      '<div class="card" style="max-width:' + (showHub ? '960px' : '520px') + ';margin:20px auto;">' +
+        '<div style="text-align:center;margin-bottom:18px;">' +
+          '<h2 style="margin:0;">' + (showHub ? '🔑 เข้าสู่ระบบบริหารจัดการการแข่งขัน' : roleMeta.icon + ' ' + roleMeta.title) + '</h2>' +
+          '<p style="margin:6px 0 0;font-size:13.5px;color:#64748b;">' + (showHub ? 'กรุณาเลือกประเภทระบบที่ต้องการเข้าสู่ระบบ' : roleMeta.desc) + '</p>' +
+        '</div>' +
+        buildLoginInnerHtml(activeRoleTab, showHub) +
+      '</div>';
+
+    bindLoginInteractiveEvents(false, activeRoleTab, showHub);
   }
 
   function renderMainContent() {
@@ -4637,6 +4861,11 @@
     if (state.topLoginMenuOpen) {
       state.topLoginMenuOpen = false;
       renderLayoutChrome();
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && state.loginModalOpen) {
+      closeLoginModal();
     }
   });
   document.getElementById('btnMobileMenu').onclick = function () { state.mobileMenuOpen = !state.mobileMenuOpen; renderLayoutChrome(); };

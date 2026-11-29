@@ -1,6 +1,46 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileText, Loader2, AlertCircle } from 'lucide-react';
-import * as pdfjsLib from 'pdfjs-dist';
+
+interface PdfJsViewport {
+  width: number;
+  height: number;
+}
+
+interface PdfJsRenderTask {
+  promise: Promise<void>;
+  cancel: () => void;
+}
+
+interface PdfJsPageProxy {
+  getViewport: (params: { scale: number }) => PdfJsViewport;
+  render: (params: {
+    canvas?: HTMLCanvasElement;
+    canvasContext: CanvasRenderingContext2D;
+    viewport: PdfJsViewport;
+    transform?: number[];
+  }) => PdfJsRenderTask;
+}
+
+interface PdfJsDocumentProxy {
+  numPages: number;
+  getPage: (pageNumber: number) => Promise<PdfJsPageProxy>;
+  cleanup: () => Promise<void> | void;
+}
+
+interface PdfJsDocumentLoadingTask {
+  promise: Promise<PdfJsDocumentProxy>;
+  destroy: () => Promise<void> | void;
+}
+
+interface PdfJsModule {
+  GlobalWorkerOptions: {
+    workerSrc: string;
+  };
+  VerbosityLevel?: {
+    ERRORS?: number;
+  };
+  getDocument: (src: { data: Uint8Array; verbosity?: number }) => PdfJsDocumentLoadingTask;
+}
 
 interface PdfCanvasViewerProps {
   url: string;
@@ -8,8 +48,44 @@ interface PdfCanvasViewerProps {
   fileName?: string;
   zoom: number;
   workerSrc: string;
+  libSrc?: string;
   authToken?: string;
   onPagesLoaded?: (numPages: number) => void;
+}
+
+const pdfJsPromiseCache = new Map<string, Promise<PdfJsModule>>();
+
+function resolvePdfLibUrl(libSrc: string | undefined, workerSrc: string): string {
+  if (libSrc) return libSrc;
+  if (workerSrc && workerSrc.includes('pdf.worker.min.mjs')) {
+    return workerSrc.replace('pdf.worker.min.mjs', 'pdf.min.mjs');
+  }
+  return './vendor/pdfjs/pdf.min.mjs';
+}
+
+function loadPdfJsModule(libUrl: string): Promise<PdfJsModule> {
+  const existing = pdfJsPromiseCache.get(libUrl);
+  if (existing) return existing;
+
+  const absoluteUrl = /^https?:\/\//i.test(libUrl)
+    ? libUrl
+    : new URL(libUrl, window.location.href).toString();
+
+  const loadPromise = import(/* @vite-ignore */ absoluteUrl)
+    .then((mod) => {
+      const resolved = ((mod && (mod.default || mod)) as unknown) as PdfJsModule;
+      if (!resolved || typeof resolved.getDocument !== 'function') {
+        throw new Error('ไม่สามารถโหลดตัวแสดงผล PDF.js ได้');
+      }
+      return resolved;
+    })
+    .catch((err) => {
+      pdfJsPromiseCache.delete(libUrl);
+      throw err;
+    });
+
+  pdfJsPromiseCache.set(libUrl, loadPromise);
+  return loadPromise;
 }
 
 export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
@@ -18,6 +94,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   fileName,
   zoom,
   workerSrc,
+  libSrc,
   authToken,
   onPagesLoaded,
 }) => {
@@ -30,23 +107,30 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   const pdfBytesRef = useRef<{ url: string; bytes: Uint8Array } | null>(null);
 
   useEffect(() => {
-    if (workerSrc && pdfjsLib.GlobalWorkerOptions.workerSrc !== workerSrc) {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
-    }
-  }, [workerSrc]);
-
-  useEffect(() => {
     let cancelled = false;
     const abortController = new AbortController();
-    let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
-    let pdfDoc: pdfjsLib.PDFDocumentProxy | null = null;
-    let activeRenderTask: pdfjsLib.RenderTask | null = null;
+    let loadingTask: PdfJsDocumentLoadingTask | null = null;
+    let pdfDoc: PdfJsDocumentProxy | null = null;
+    let activeRenderTask: PdfJsRenderTask | null = null;
 
     const loadAndRender = async () => {
       setErrorMessage('');
       setRenderedPages(0);
 
       try {
+        const resolvedLibSrc = resolvePdfLibUrl(libSrc, workerSrc);
+        const pdfjsLib = await loadPdfJsModule(resolvedLibSrc);
+        if (cancelled) return;
+
+        if (workerSrc) {
+          const absoluteWorkerSrc = /^https?:\/\//i.test(workerSrc)
+            ? workerSrc
+            : new URL(workerSrc, window.location.href).toString();
+          if (pdfjsLib.GlobalWorkerOptions.workerSrc !== absoluteWorkerSrc) {
+            pdfjsLib.GlobalWorkerOptions.workerSrc = absoluteWorkerSrc;
+          }
+        }
+
         let bytes: Uint8Array;
         if (pdfBytesRef.current && pdfBytesRef.current.url === url) {
           bytes = pdfBytesRef.current.bytes;
@@ -78,7 +162,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
         const dataCopy = bytes.slice();
         loadingTask = pdfjsLib.getDocument({
           data: dataCopy,
-          verbosity: pdfjsLib.VerbosityLevel.ERRORS,
+          verbosity: pdfjsLib.VerbosityLevel?.ERRORS ?? 0,
         });
         pdfDoc = await loadingTask.promise;
         if (cancelled) {
@@ -182,7 +266,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
         }
       }
     };
-  }, [url, zoom, workerSrc]);
+  }, [url, zoom, workerSrc, libSrc]);
 
   return (
     <div ref={containerRef} className="flex-1 min-h-0 overflow-auto bg-slate-200/90 p-4 sm:p-6 flex flex-col items-center gap-4">

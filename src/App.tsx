@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   Home,
   UserPlus,
@@ -60,7 +60,6 @@ import {
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PdfCanvasViewer } from './components/PdfCanvasViewer';
 
 // ============================================================================
@@ -2386,6 +2385,8 @@ export default function App() {
   const [editingCriterionIdx, setEditingCriterionIdx] = useState<number | null>(null);
   const [loginTab, setLoginTab] = useState<'admin' | 'manager' | 'registrar' | 'school' | 'judge'>('school');
   const [schoolAuthMode, setSchoolAuthMode] = useState<'login' | 'register'>('login');
+  const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
+  const [loginModalView, setLoginModalView] = useState<'hub' | 'role'>('role');
 
   // Filter states for various menus
   const [selectedLevelFilter, setSelectedLevelFilter] = useState<string>('ทั้งหมด');
@@ -2827,15 +2828,27 @@ export default function App() {
   };
 
   const resolvedPdfWorkerSrc = useMemo(() => {
-    if (!pdfWorkerUrl || /^https?:\/\//i.test(pdfWorkerUrl) || pdfWorkerUrl.startsWith('data:') || pdfWorkerUrl.startsWith('blob:')) {
-      return pdfWorkerUrl;
-    }
-    const basePath = getAppBasePath().replace(/\/$/, '');
-    if (basePath && pdfWorkerUrl.startsWith('/') && !pdfWorkerUrl.startsWith(`${basePath}/`)) {
-      return `${basePath}${pdfWorkerUrl}`;
-    }
-    return pdfWorkerUrl;
+    const basePath = getAppBasePath();
+    const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+    return `${normalizedBase}vendor/pdfjs/pdf.worker.min.mjs`;
   }, []);
+
+  const resolvedPdfLibSrc = useMemo(() => {
+    const basePath = getAppBasePath();
+    const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+    return `${normalizedBase}vendor/pdfjs/pdf.min.mjs`;
+  }, []);
+
+  useEffect(() => {
+    if (!loginModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLoginModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [loginModalOpen]);
 
   const getDocumentEndpoint = (key: DocumentKey, download = false, version = ''): string => {
     const base = getAppApiUrl(`/documents/${key}/file`);
@@ -3309,17 +3322,32 @@ export default function App() {
       setLoginPass('');
       setShowLoginPass(false);
       setTopLoginMenuOpen(false);
-      if (menuId === 'login-admin') setLoginTab('admin');
-      else if (menuId === 'login-manager') setLoginTab('manager');
-      else if (menuId === 'login-registrar') setLoginTab('registrar');
-      else if (menuId === 'login-school') setLoginTab('school');
-      else if (menuId === 'login-judge') setLoginTab('judge');
+      setMobileMenuOpen(false);
+      if (menuId === 'login-admin') {
+        setLoginTab('admin');
+        setLoginModalView('role');
+      } else if (menuId === 'login-manager') {
+        setLoginTab('manager');
+        setLoginModalView('role');
+      } else if (menuId === 'login-registrar') {
+        setLoginTab('registrar');
+        setLoginModalView('role');
+      } else if (menuId === 'login-school') {
+        setLoginTab('school');
+        setLoginModalView('role');
+      } else if (menuId === 'login-judge') {
+        setLoginTab('judge');
+        setLoginModalView('role');
+      } else {
+        setLoginModalView('hub');
+      }
       if (activeMenu && !activeMenu.startsWith('login') && activeMenu !== 'home') {
         setPostLoginRedirect(activeMenu);
       }
-    } else {
-      setTopLoginMenuOpen(false);
+      setLoginModalOpen(true);
+      return;
     }
+    setTopLoginMenuOpen(false);
     setActiveMenu(menuId);
     setMobileMenuOpen(false);
     if (menuId === 'judge-scoring' && currentJudge) {
@@ -3436,6 +3464,7 @@ export default function App() {
           : 'by-school';
       const dest = resolvePostLoginMenu(nextRole, fallbackMenu);
       setPostLoginRedirect(null);
+      setLoginModalOpen(false);
       setActiveMenu(dest);
       showToast(res.message || 'เข้าสู่ระบบสำเร็จ');
     } catch (err) {
@@ -3485,6 +3514,7 @@ export default function App() {
       setShowSignupPass(false);
       setShowSignupConfirmPass(false);
       setPostLoginRedirect(null);
+      setLoginModalOpen(false);
       setActiveMenu('register');
       showToast(res.message || `สมัครสมาชิกโรงเรียน "${name}" สำเร็จ และเข้าสู่ระบบแล้ว`);
     } catch (err) {
@@ -15278,7 +15308,7 @@ export default function App() {
     );
   };
 
-  const renderLoginPage = () => {
+  const renderLoginPage = (isModalView = false) => {
     const roleDefaultMenu =
       authSession.role === 'admin'
         ? 'admin-manage'
@@ -15292,18 +15322,21 @@ export default function App() {
         ? 'judge-scoring'
         : 'home';
 
-    const activeRoleTab: 'admin' | 'manager' | 'registrar' | 'school' | 'judge' =
-      activeMenu === 'login-admin'
-        ? 'admin'
-        : activeMenu === 'login-manager'
-        ? 'manager'
-        : activeMenu === 'login-registrar'
-        ? 'registrar'
-        : activeMenu === 'login-judge'
-        ? 'judge'
-        : activeMenu === 'login-school'
-        ? 'school'
-        : loginTab;
+    const activeRoleTab: 'admin' | 'manager' | 'registrar' | 'school' | 'judge' = isModalView
+      ? loginTab
+      : activeMenu === 'login-admin'
+      ? 'admin'
+      : activeMenu === 'login-manager'
+      ? 'manager'
+      : activeMenu === 'login-registrar'
+      ? 'registrar'
+      : activeMenu === 'login-judge'
+      ? 'judge'
+      : activeMenu === 'login-school'
+      ? 'school'
+      : loginTab;
+
+    const showHub = isModalView ? loginModalView === 'hub' : activeMenu === 'login';
 
     const currentRoleMeta =
       activeRoleTab === 'admin'
@@ -15311,42 +15344,96 @@ export default function App() {
             title: 'เข้าสู่ระบบ: ผู้ดูแลระบบ',
             desc: 'สำหรับผู้ดูแลระบบในการจัดการข้อมูล กรรมการ และอนุมัติผลการแข่งขัน',
             icon: ShieldCheck,
-            badgeCls: 'bg-orange-100 text-orange-700'
+            badgeCls: 'bg-orange-100 text-orange-700',
+            headerGrad: 'from-amber-500 via-orange-500 to-rose-500'
           }
         : activeRoleTab === 'manager'
         ? {
             title: 'เข้าสู่ระบบ: ผู้จัดการแข่งขัน',
             desc: 'สำหรับผู้จัดการแข่งขันในการจัดการเอกสาร บันทึกผลคะแนน เกณฑ์การตัดสิน และลงทะเบียนเข้าร่วมแข่งขัน',
             icon: FileText,
-            badgeCls: 'bg-violet-100 text-violet-700'
+            badgeCls: 'bg-violet-100 text-violet-700',
+            headerGrad: 'from-violet-600 via-purple-600 to-fuchsia-600'
           }
         : activeRoleTab === 'registrar'
         ? {
             title: 'เข้าสู่ระบบ: เจ้าหน้าที่ลงทะเบียน',
             desc: 'สำหรับเจ้าหน้าที่ลงทะเบียนเพื่อบันทึกการรายงานตัว แจ้งไม่เข้าร่วม และจัดการรายชื่อผู้เข้าแข่งขัน',
             icon: ClipboardCheck,
-            badgeCls: 'bg-indigo-100 text-indigo-700'
+            badgeCls: 'bg-indigo-100 text-indigo-700',
+            headerGrad: 'from-indigo-600 via-blue-600 to-cyan-600'
           }
         : activeRoleTab === 'judge'
         ? {
             title: 'เข้าสู่ระบบ: ระบบกรรมการ',
             desc: 'สำหรับคณะกรรมการตัดสินเพื่อบันทึกคะแนนและพิมพ์เอกสารกรรมการ',
             icon: Gavel,
-            badgeCls: 'bg-sky-100 text-sky-700'
+            badgeCls: 'bg-sky-100 text-sky-700',
+            headerGrad: 'from-sky-500 via-blue-600 to-indigo-600'
           }
         : {
             title: 'เข้าสู่ระบบ: ระบบโรงเรียน',
             desc: 'สำหรับสถานศึกษาในการลงทะเบียนแข่งขัน พิมพ์บัตร และดาวน์โหลดเกียรติบัตร',
             icon: School,
-            badgeCls: 'bg-emerald-100 text-emerald-700'
+            badgeCls: 'bg-emerald-100 text-emerald-700',
+            headerGrad: 'from-emerald-500 via-teal-600 to-cyan-600'
           };
 
     const RoleHeaderIcon = currentRoleMeta.icon;
 
+    const switchModalRole = (roleKey: 'admin' | 'manager' | 'registrar' | 'school' | 'judge') => {
+      setLoginError('');
+      setLoginUser('');
+      setLoginPass('');
+      setShowLoginPass(false);
+      setLoginTab(roleKey);
+      if (isModalView) {
+        setLoginModalView('role');
+      } else {
+        handleSelectMenu(`login-${roleKey}`);
+      }
+    };
+
+    const switchToHub = () => {
+      setLoginError('');
+      if (isModalView) {
+        setLoginModalView('hub');
+      } else {
+        handleSelectMenu('login');
+      }
+    };
+
     return (
-      <div className={`${activeMenu === 'login' ? 'max-w-5xl' : 'max-w-2xl'} mx-auto space-y-6`}>
+      <div className={isModalView ? 'w-full' : `${showHub ? 'max-w-5xl' : 'max-w-2xl'} mx-auto space-y-6`}>
+        {isModalView && (
+          <div className={`bg-gradient-to-r ${showHub ? 'from-emerald-600 via-teal-600 to-emerald-700' : currentRoleMeta.headerGrad} px-6 py-5 text-white relative shrink-0`}>
+            <button
+              type="button"
+              onClick={() => setLoginModalOpen(false)}
+              aria-label="ปิดหน้าต่างเข้าสู่ระบบ"
+              className="absolute top-4 right-4 rounded-full bg-white/20 hover:bg-white/30 p-2 text-white transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-3.5 pr-10">
+              <div className="w-12 h-12 rounded-2xl bg-white/20 backdrop-blur-sm border border-white/30 flex items-center justify-center shrink-0 shadow-sm">
+                {showHub ? <LogIn className="w-6 h-6 text-white" /> : <RoleHeaderIcon className="w-6 h-6 text-white" />}
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-lg sm:text-xl font-extrabold leading-tight">
+                  {showHub ? 'เข้าสู่ระบบ' : currentRoleMeta.title}
+                </h2>
+                <p className="text-xs sm:text-sm text-white/90 mt-0.5 line-clamp-2">
+                  {showHub ? 'กรุณาเลือกบทบาทหรือประเภทระบบที่ต้องการเข้าสู่ระบบ' : currentRoleMeta.desc}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className={isModalView ? 'p-5 sm:p-6 space-y-4 overflow-y-auto max-h-[calc(90vh-96px)]' : 'space-y-6'}>
         {authSession.role !== 'guest' && (
-          <div className="rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                 <UserCheck className="w-5 h-5" />
@@ -15361,14 +15448,20 @@ export default function App() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => handleSelectMenu(roleDefaultMenu)}
+                onClick={() => {
+                  setLoginModalOpen(false);
+                  handleSelectMenu(roleDefaultMenu);
+                }}
                 className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
               >
                 ไปยังหน้าจัดการ
               </button>
               <button
                 type="button"
-                onClick={handleLogout}
+                onClick={() => {
+                  setLoginModalOpen(false);
+                  void handleLogout();
+                }}
                 className="rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 px-3.5 py-2 text-xs font-bold cursor-pointer"
               >
                 ออกจากระบบ
@@ -15377,29 +15470,31 @@ export default function App() {
           </div>
         )}
 
-        {activeMenu === 'login' ? (
-          <div className="rounded-2xl bg-white p-6 sm:p-8 shadow-sm border border-slate-100 space-y-6">
-            <div className="text-center space-y-1.5">
-              <div className="w-12 h-12 rounded-2xl bg-amber-100 text-orange-600 flex items-center justify-center mx-auto">
-                <LogIn className="w-6 h-6" />
+        {showHub ? (
+          <div className={isModalView ? 'space-y-4' : 'rounded-2xl bg-white p-6 sm:p-8 shadow-sm border border-slate-100 space-y-6'}>
+            {!isModalView && (
+              <div className="text-center space-y-1.5">
+                <div className="w-12 h-12 rounded-2xl bg-amber-100 text-orange-600 flex items-center justify-center mx-auto">
+                  <LogIn className="w-6 h-6" />
+                </div>
+                <h2 className="text-xl font-bold text-slate-800">เข้าสู่ระบบ</h2>
+                <p className="text-sm text-slate-500">
+                  กรุณาเลือกประเภทระบบที่ต้องการเข้าสู่ระบบ
+                </p>
               </div>
-              <h2 className="text-xl font-bold text-slate-800">เข้าสู่ระบบ</h2>
-              <p className="text-sm text-slate-500">
-                กรุณาเลือกประเภทระบบที่ต้องการเข้าสู่ระบบ
-              </p>
-            </div>
+            )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${isModalView ? 'lg:grid-cols-3' : 'lg:grid-cols-5'} gap-3.5`}>
               <button
                 type="button"
-                onClick={() => handleSelectMenu('login-admin')}
-                className="group rounded-2xl border border-slate-200 hover:border-orange-400 hover:bg-orange-50/40 p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-3"
+                onClick={() => switchModalRole('admin')}
+                className="group rounded-2xl border border-slate-200 hover:border-orange-400 hover:bg-orange-50/40 p-4 sm:p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-2.5"
               >
-                <div className="w-14 h-14 rounded-2xl bg-orange-100 text-orange-600 group-hover:bg-orange-500 group-hover:text-white flex items-center justify-center transition">
-                  <ShieldCheck className="w-7 h-7" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-orange-100 text-orange-600 group-hover:bg-orange-500 group-hover:text-white flex items-center justify-center transition">
+                  <ShieldCheck className="w-6 h-6 sm:w-7 sm:h-7" />
                 </div>
                 <div>
-                  <div className="text-base font-bold text-slate-800">ผู้ดูแลระบบ</div>
+                  <div className="text-sm sm:text-base font-bold text-slate-800">ผู้ดูแลระบบ</div>
                   <div className="text-xs text-slate-500 mt-1">จัดการระบบ กรรมการ และอนุมัติผลการแข่งขัน</div>
                 </div>
                 <span className="mt-auto inline-flex items-center gap-1 text-xs font-bold text-orange-600">
@@ -15410,14 +15505,14 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => handleSelectMenu('login-manager')}
-                className="group rounded-2xl border border-slate-200 hover:border-violet-400 hover:bg-violet-50/40 p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-3"
+                onClick={() => switchModalRole('manager')}
+                className="group rounded-2xl border border-slate-200 hover:border-violet-400 hover:bg-violet-50/40 p-4 sm:p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-2.5"
               >
-                <div className="w-14 h-14 rounded-2xl bg-violet-100 text-violet-600 group-hover:bg-violet-600 group-hover:text-white flex items-center justify-center transition">
-                  <FileText className="w-7 h-7" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-violet-100 text-violet-600 group-hover:bg-violet-600 group-hover:text-white flex items-center justify-center transition">
+                  <FileText className="w-6 h-6 sm:w-7 sm:h-7" />
                 </div>
                 <div>
-                  <div className="text-base font-bold text-slate-800">ผู้จัดการแข่งขัน</div>
+                  <div className="text-sm sm:text-base font-bold text-slate-800">ผู้จัดการแข่งขัน</div>
                   <div className="text-xs text-slate-500 mt-1">จัดการแข่งขัน บันทึกคะแนน และเกณฑ์ตัดสิน</div>
                 </div>
                 <span className="mt-auto inline-flex items-center gap-1 text-xs font-bold text-violet-700">
@@ -15428,14 +15523,14 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => handleSelectMenu('login-registrar')}
-                className="group rounded-2xl border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/40 p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-3"
+                onClick={() => switchModalRole('registrar')}
+                className="group rounded-2xl border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/40 p-4 sm:p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-2.5"
               >
-                <div className="w-14 h-14 rounded-2xl bg-indigo-100 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white flex items-center justify-center transition">
-                  <ClipboardCheck className="w-7 h-7" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-indigo-100 text-indigo-600 group-hover:bg-indigo-600 group-hover:text-white flex items-center justify-center transition">
+                  <ClipboardCheck className="w-6 h-6 sm:w-7 sm:h-7" />
                 </div>
                 <div>
-                  <div className="text-base font-bold text-slate-800">เจ้าหน้าที่ลงทะเบียน</div>
+                  <div className="text-sm sm:text-base font-bold text-slate-800">เจ้าหน้าที่ลงทะเบียน</div>
                   <div className="text-xs text-slate-500 mt-1">เช็กชื่อลงทะเบียนเข้าร่วมแข่งขันหน้างาน</div>
                 </div>
                 <span className="mt-auto inline-flex items-center gap-1 text-xs font-bold text-indigo-700">
@@ -15446,14 +15541,14 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => handleSelectMenu('login-school')}
-                className="group rounded-2xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/40 p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-3"
+                onClick={() => switchModalRole('school')}
+                className="group rounded-2xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/40 p-4 sm:p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-2.5"
               >
-                <div className="w-14 h-14 rounded-2xl bg-emerald-100 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center transition">
-                  <School className="w-7 h-7" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-emerald-100 text-emerald-600 group-hover:bg-emerald-600 group-hover:text-white flex items-center justify-center transition">
+                  <School className="w-6 h-6 sm:w-7 sm:h-7" />
                 </div>
                 <div>
-                  <div className="text-base font-bold text-slate-800">ระบบโรงเรียน</div>
+                  <div className="text-sm sm:text-base font-bold text-slate-800">ระบบโรงเรียน</div>
                   <div className="text-xs text-slate-500 mt-1">สมัครแข่งขัน พิมพ์บัตร และเกียรติบัตร</div>
                 </div>
                 <span className="mt-auto inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
@@ -15464,14 +15559,14 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => handleSelectMenu('login-judge')}
-                className="group rounded-2xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/40 p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-3"
+                onClick={() => switchModalRole('judge')}
+                className="group rounded-2xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/40 p-4 sm:p-5 text-center transition shadow-xs hover:shadow-md cursor-pointer flex flex-col items-center gap-2.5"
               >
-                <div className="w-14 h-14 rounded-2xl bg-sky-100 text-sky-600 group-hover:bg-sky-600 group-hover:text-white flex items-center justify-center transition">
-                  <Gavel className="w-7 h-7" />
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-sky-100 text-sky-600 group-hover:bg-sky-600 group-hover:text-white flex items-center justify-center transition">
+                  <Gavel className="w-6 h-6 sm:w-7 sm:h-7" />
                 </div>
                 <div>
-                  <div className="text-base font-bold text-slate-800">ระบบกรรมการ</div>
+                  <div className="text-sm sm:text-base font-bold text-slate-800">ระบบกรรมการ</div>
                   <div className="text-xs text-slate-500 mt-1">บันทึกคะแนนตัดสินและพิมพ์บัตรกรรมการ</div>
                 </div>
                 <span className="mt-auto inline-flex items-center gap-1 text-xs font-bold text-sky-700">
@@ -15482,11 +15577,11 @@ export default function App() {
             </div>
           </div>
         ) : (
-        <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100">
-          <div className="mb-4">
+        <div className={isModalView ? '' : 'rounded-2xl bg-white p-6 shadow-sm border border-slate-100'}>
+          <div className="flex items-center justify-between gap-2 mb-4">
             <button
               type="button"
-              onClick={() => handleSelectMenu('login')}
+              onClick={switchToHub}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-600 transition cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
@@ -15494,15 +15589,17 @@ export default function App() {
             </button>
           </div>
 
-          <div className="flex items-center gap-3">
-            <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${currentRoleMeta.badgeCls}`}>
-              <RoleHeaderIcon className="w-6 h-6" />
+          {!isModalView && (
+            <div className="flex items-center gap-3">
+              <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${currentRoleMeta.badgeCls}`}>
+                <RoleHeaderIcon className="w-6 h-6" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-slate-800">{currentRoleMeta.title}</h2>
+                <p className="text-sm text-slate-500 mt-0.5">{currentRoleMeta.desc}</p>
+              </div>
             </div>
-            <div>
-              <h2 className="text-xl font-bold text-slate-800">{currentRoleMeta.title}</h2>
-              <p className="text-sm text-slate-500 mt-0.5">{currentRoleMeta.desc}</p>
-            </div>
-          </div>
+          )}
 
           {loginError && (
             <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-rose-700 flex items-center gap-2">
@@ -15933,6 +16030,7 @@ export default function App() {
           )}
         </div>
         )}
+        </div>
       </div>
     );
   };
@@ -16600,6 +16698,7 @@ export default function App() {
                     fileName={previewDoc.fileName || previewDoc.title}
                     zoom={docPreviewZoom}
                     workerSrc={resolvedPdfWorkerSrc}
+                    libSrc={resolvedPdfLibSrc}
                     authToken={apiTokenRef.current || readStoredSessionToken()}
                     onPagesLoaded={setDocPreviewPageCount}
                   />
@@ -16679,6 +16778,23 @@ export default function App() {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modern Pop-up Modal for Role Login */}
+      {loginModalOpen && (
+        <div
+          onClick={() => setLoginModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`relative w-full ${
+              loginModalView === 'hub' ? 'max-w-3xl' : 'max-w-lg'
+            } overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-100 flex flex-col max-h-[90vh]`}
+          >
+            {renderLoginPage(true)}
           </div>
         </div>
       )}
@@ -17077,7 +17193,9 @@ export default function App() {
                   }
                 ].map((sub) => {
                   const SubIcon = sub.icon;
-                  const subActive = activeMenu === sub.id;
+                  const subActive =
+                    (loginModalOpen && loginModalView === 'role' && loginTab === sub.roleKey) ||
+                    activeMenu === sub.id;
                   const isCurrentRole = authSession.role === sub.roleKey;
                   return (
                     <button
