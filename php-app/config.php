@@ -385,6 +385,7 @@ function getDbDefaults(): array
         ],
         'backgrounds' => [
             'bannerBgUrl' => '',
+            'cardLogoUrl' => '',
             'studentCardBgUrl' => '',
             'coachCardBgUrl' => '',
             'judgeCardBgUrl' => '',
@@ -446,6 +447,7 @@ function createInitialDb(): array
         ],
         'backgrounds' => [
             'bannerBgUrl' => '',
+            'cardLogoUrl' => '',
             'studentCardBgUrl' => '',
             'coachCardBgUrl' => '',
             'judgeCardBgUrl' => '',

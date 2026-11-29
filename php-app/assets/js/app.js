@@ -214,6 +214,14 @@
             const ctx = canvas.getContext('2d');
             if (!ctx) { resolve(rawUrl); return; }
             ctx.drawImage(img, 0, 0, tw, th);
+            const fType = file && file.type ? String(file.type).toLowerCase() : '';
+            if (fType === 'image/png') {
+              const pngUrl = canvas.toDataURL('image/png');
+              if (pngUrl.length <= 800000) { resolve(pngUrl); return; }
+            } else if (fType === 'image/webp') {
+              const webpUrl = canvas.toDataURL('image/webp', quality);
+              if (webpUrl.indexOf('data:image/webp') === 0) { resolve(webpUrl); return; }
+            }
             resolve(canvas.toDataURL('image/jpeg', quality));
           } catch (_err) {
             resolve(rawUrl);
@@ -247,9 +255,10 @@
     }
     const blob = dataUrlToBlob(dataUrl);
     if (blob) {
+      const ext = blob.type === 'image/png' ? '.png' : (blob.type === 'image/webp' ? '.webp' : '.jpg');
       const fd = new FormData();
       fd.append('category', category || 'students');
-      fd.append('image', blob, (category || 'img') + '.jpg');
+      fd.append('image', blob, (category || 'img') + ext);
       const res = await fetch('api.php?action=upload_image', {
         method: 'POST',
         headers: { 'X-CSRF-Token': state.csrfToken },
@@ -876,6 +885,35 @@
     document.getElementById('btnCloseMenuModal').onclick = function () { container.innerHTML = ''; };
   }
 
+  function showJudgeUncheckedCheckinModal(schoolName, studentNames) {
+    const container = document.getElementById('modalContainer');
+    if (!container) return;
+    container.innerHTML =
+      '<div class="modal-backdrop" id="judgeUncheckedBackdrop">' +
+        '<div class="modal-box narrow">' +
+          '<div style="background:linear-gradient(135deg,#f59e0b,#f97316,#f43f5e);padding:26px;text-align:center;color:#fff;position:relative;">' +
+            '<div style="font-size:34px;margin-bottom:8px;">⚠️</div>' +
+            '<span class="badge" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);">ไม่สามารถลงคะแนนได้</span>' +
+            '<h3 style="margin:10px 0 0;font-size:20px;">ยังไม่ได้ลงทะเบียนเข้าร่วมแข่งขัน</h3>' +
+          '</div>' +
+          '<div style="padding:22px;text-align:center;" class="stack-sm">' +
+            '<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:14px;padding:14px;font-size:15px;font-weight:800;color:#be123c;line-height:1.5;">' +
+              'นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่' +
+            '</div>' +
+            '<div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:12px;text-align:left;font-size:13px;" class="stack-sm">' +
+              '<div><span style="color:#64748b;font-weight:600;">โรงเรียน: </span><strong style="color:#1e293b;">' + esc(schoolName || '-') + '</strong></div>' +
+              '<div><span style="color:#64748b;font-weight:600;">ผู้เข้าแข่งขัน: </span><span style="color:#334155;">' + esc(studentNames || '-') + '</span></div>' +
+            '</div>' +
+            '<button type="button" class="btn btn-amber" id="btnCloseJudgeUncheckedModal" style="width:100%;">รับทราบ / ปิดหน้าต่าง</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.getElementById('judgeUncheckedBackdrop').onclick = function (e) {
+      if (e.target.id === 'judgeUncheckedBackdrop') container.innerHTML = '';
+    };
+    document.getElementById('btnCloseJudgeUncheckedModal').onclick = function () { container.innerHTML = ''; };
+  }
+
   function openConfirmModal(title, message, onConfirm, confirmLabel) {
     const container = document.getElementById('modalContainer');
     if (!container) return;
@@ -1042,6 +1080,10 @@
       return;
     }
     const bgUrl = safeImg(state.backgrounds.studentCardBgUrl);
+    const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
+    const logoImgHtml = logoUrl
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11.5mm;max-width:24mm;width:auto;object-fit:contain;margin:0 auto 3px;" />'
+      : '';
     const cards = [];
     filtered.forEach(function (reg) {
       const sch = getSchool(reg.schoolId);
@@ -1056,10 +1098,11 @@
         cards.push(
           '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;">' +
             bgImgHtml +
-            '<div style="position:relative;z-index:1;text-align:center;padding:6px 8px 8px;background:rgba(255,255,255,0.65);border-radius:8px;">' +
+            '<div style="position:relative;z-index:1;text-align:center;padding:6px 8px 7px;background:rgba(255,255,255,0.65);border-radius:8px;">' +
+              logoImgHtml +
               '<div style="font-size:13.5px;font-weight:700;color:#78350f;">บัตรประจำตัวผู้เข้าแข่งขัน</div>' +
-              '<div style="font-size:10.5px;font-weight:700;color:#b45309;">งานส่งเสริมวันมาฆบูชา ครั้งที่ ๑๔ พ.ศ. ๒๕๗๐</div>' +
-              '<div style="font-size:9.5px;color:#92400e;">' + esc(state.eventMeta.dateTh || '') + '</div>' +
+              '<div style="font-size:10px;font-weight:700;color:#b45309;line-height:1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+              '<div style="font-size:10px;font-weight:700;color:#92400e;line-height:1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;justify-content:center;margin:4px 0;">' +
               '<div style="width:44mm;height:56mm;border-radius:10px;border:2px solid rgba(255,255,255,0.92);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.75);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
@@ -1072,7 +1115,7 @@
               '<div><strong>กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
               '<div><strong>ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
               '<div><strong>สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-              '<div><strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
+              '<div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;text-align:center;font-size:9.5px;font-weight:600;color:#78350f;background:rgba(255,255,255,0.65);padding:4px;border-radius:6px;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>' +
           '</div>'
@@ -1094,6 +1137,10 @@
       return;
     }
     const bgUrl = safeImg(state.backgrounds.coachCardBgUrl);
+    const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
+    const logoImgHtml = logoUrl
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11.5mm;max-width:24mm;width:auto;object-fit:contain;margin:0 auto 3px;" />'
+      : '';
     const cards = [];
     filtered.forEach(function (reg) {
       const sch = getSchool(reg.schoolId);
@@ -1110,10 +1157,11 @@
         cards.push(
           '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;">' +
             bgImgHtml +
-            '<div style="position:relative;z-index:1;text-align:center;padding:6px 8px 8px;background:rgba(255,255,255,0.65);border-radius:8px;">' +
+            '<div style="position:relative;z-index:1;text-align:center;padding:6px 8px 7px;background:rgba(255,255,255,0.65);border-radius:8px;">' +
+              logoImgHtml +
               '<div style="font-size:13.5px;font-weight:700;color:#064e3b;">บัตรประจำตัวครูผู้ฝึกสอน</div>' +
-              '<div style="font-size:10.5px;font-weight:700;color:#047857;">งานส่งเสริมวันมาฆบูชา ครั้งที่ ๑๔ พ.ศ. ๒๕๗๐</div>' +
-              '<div style="font-size:9.5px;color:#059669;">' + esc(state.eventMeta.dateTh || '') + '</div>' +
+              '<div style="font-size:10px;font-weight:700;color:#047857;line-height:1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+              '<div style="font-size:10px;font-weight:700;color:#059669;line-height:1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;justify-content:center;margin:4px 0;">' +
               '<div style="width:42mm;height:52mm;border-radius:10px;border:2px solid rgba(255,255,255,0.92);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.75);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
@@ -1127,7 +1175,7 @@
               '<div><strong>กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
               '<div><strong>ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
               '<div><strong>สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-              '<div><strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
+              '<div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;text-align:center;font-size:9.5px;font-weight:700;color:#065f46;background:rgba(255,255,255,0.65);padding:4px;border-radius:6px;">ครูผู้ฝึกสอน</div>' +
           '</div>'
@@ -1144,6 +1192,10 @@
       return;
     }
     const bgUrl = safeImg(state.backgrounds.judgeCardBgUrl);
+    const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
+    const logoImgHtml = logoUrl
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11.5mm;max-width:24mm;width:auto;object-fit:contain;margin:0 auto 3px;" />'
+      : '';
     const cards = targetJudges.map(function (jdg) {
       const comp = getComp(jdg.competitionId);
       const sched = state.schedules[jdg.competitionId + '__' + jdg.level] || { venue: 'กำหนดในวันงาน', timeRange: '08.30 น. เป็นต้นไป' };
@@ -1155,10 +1207,11 @@
       return (
         '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:14px;display:flex;flex-direction:column;justify-content:space-between;position:relative;overflow:hidden;">' +
           bgImgHtml +
-          '<div style="position:relative;z-index:1;text-align:center;padding:6px 8px 8px;background:rgba(255,255,255,0.65);border-radius:8px;">' +
+          '<div style="position:relative;z-index:1;text-align:center;padding:6px 8px 7px;background:rgba(255,255,255,0.65);border-radius:8px;">' +
+            logoImgHtml +
             '<div style="font-size:13.5px;font-weight:700;color:#0c4a6e;">บัตรประจำตัวกรรมการตัดสิน</div>' +
-            '<div style="font-size:10.5px;font-weight:700;color:#0369a1;">งานส่งเสริมวันมาฆบูชา ครั้งที่ ๑๔ พ.ศ. ๒๕๗๐</div>' +
-            '<div style="font-size:9.5px;color:#0284c7;">' + esc(state.eventMeta.dateTh || '') + '</div>' +
+            '<div style="font-size:10px;font-weight:700;color:#0369a1;line-height:1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+            '<div style="font-size:10px;font-weight:700;color:#0284c7;line-height:1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
           '</div>' +
           '<div style="position:relative;z-index:1;display:flex;justify-content:center;margin:4px 0;">' +
             '<div style="width:40mm;height:50mm;border-radius:10px;border:2px solid rgba(255,255,255,0.92);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.75);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
@@ -1171,7 +1224,7 @@
             '<div><strong>กิจกรรมที่ตัดสิน:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
             '<div><strong>ระดับชั้น:</strong> ' + esc(jdg.level) + '</div>' +
             '<div><strong>สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-            '<div><strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
+            '<div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
           '</div>' +
           '<div style="position:relative;z-index:1;text-align:center;font-size:9.5px;font-weight:700;color:#0369a1;background:rgba(255,255,255,0.65);padding:4px;border-radius:6px;">คณะกรรมการตัดสินการแข่งขัน</div>' +
         '</div>'
@@ -3578,6 +3631,7 @@
     };
 
     const bgLabels = [
+      { key: 'cardLogoUrl', label: 'ตราสัญลักษณ์หัวบัตรทุกชนิด (PNG โปร่งใส)', isLogo: true },
       { key: 'bannerBgUrl', label: 'รูปแบนเนอร์หน้าแรก' },
       { key: 'studentCardBgUrl', label: 'พื้นหลังบัตรผู้เข้าแข่งขัน' },
       { key: 'coachCardBgUrl', label: 'พื้นหลังบัตรครูผู้ฝึกสอน' },
@@ -3619,12 +3673,15 @@
         '</div>' +
 
         '<div class="card stack">' +
-          '<h3 style="margin:0;">🖼 อัปโหลดรูปพื้นหลังเอกสารและแบนเนอร์</h3>' +
+          '<h3 style="margin:0;">🖼 อัปโหลดตราสัญลักษณ์หัวบัตร รูปพื้นหลังเอกสาร และแบนเนอร์</h3>' +
           '<div class="grid-3">' +
             bgLabels.map(function (b) {
               const url = safeImg(state.backgrounds[b.key]);
+              const imgStyle = b.isLogo
+                ? 'width:100%;height:90px;object-fit:contain;background:#fff;padding:6px;border-radius:10px;border:1px solid #e2e8f0;'
+                : 'width:100%;height:90px;object-fit:cover;border-radius:10px;';
               return '<div class="card-compact stack-sm"><strong style="font-size:13px;">' + esc(b.label) + '</strong>' +
-                (url ? '<img src="' + url + '" style="width:100%;height:90px;object-fit:cover;border-radius:10px;" />' : '<div style="height:90px;background:#f1f5f9;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#94a3b8;">ใช้ค่าเริ่มต้น</div>') +
+                (url ? '<img src="' + url + '" style="' + imgStyle + '" />' : '<div style="height:90px;background:#f1f5f9;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#94a3b8;">' + (b.isLogo ? 'ยังไม่ได้อัปโหลดตราสัญลักษณ์' : 'ใช้ค่าเริ่มต้น') + '</div>') +
                 '<div class="row-between"><label class="btn btn-outline btn-xs" style="cursor:pointer;">อัปโหลด<input type="file" accept="image/*" class="hidden bg-upload" data-key="' + esc(b.key) + '" /></label>' +
                 (url ? '<button type="button" class="btn btn-rose btn-xs bg-clear" data-key="' + esc(b.key) + '">ลบ</button>' : '') + '</div></div>';
             }).join('') +
@@ -3810,7 +3867,7 @@
         const file = inp.files && inp.files[0];
         if (!file) return;
         const bgKey = inp.getAttribute('data-key');
-        const maxDim = bgKey === 'bannerBgUrl' ? 1920 : 1600;
+        const maxDim = bgKey === 'bannerBgUrl' ? 1920 : (bgKey === 'cardLogoUrl' ? 600 : 1600);
         try {
           const uploadedUrl = await uploadImageFile(file, 'backgrounds', maxDim, 0.85);
           const res = await apiCall('save_background', { key: bgKey, dataUrl: uploadedUrl });
@@ -4144,6 +4201,7 @@
       const idx = regOrderIndexMap[reg.id] !== undefined ? regOrderIndexMap[reg.id] : 0;
       const sch = getSchool(reg.schoolId);
       const isAbsent = Boolean(state.absentRegs[reg.id]);
+      const isCheckedIn = isRegCheckedIn(reg.id);
       const isRecused = Boolean(state.recusedJudges[reg.id] && state.recusedJudges[reg.id][jdg.id]);
       const isOwnSchool = Boolean(jdg.schoolId && reg.schoolId === jdg.schoolId);
       const qRank = qualRankMap[reg.id] !== undefined ? qualRankMap[reg.id] : null;
@@ -4156,16 +4214,23 @@
             : (activeRound === 'qualifying' && !hasRoundStore && state.scores[reg.id] ? state.scores[reg.id][jdg.id] : undefined))
         : (state.scores[reg.id] ? state.scores[reg.id][jdg.id] : undefined);
       const isLocked = savedScore !== undefined && !state.unlockedScoreCards[reg.id];
+      const isUncheckedLock = !isAbsent && !isRecused && !isCheckedIn && !isLocked && !isApproved;
       const draft = state.draftCriteriaScores[reg.id] || {};
+      const uncheckedNoticeHtml = (!isAbsent && !isRecused && !isCheckedIn)
+        ? '<div style="padding:10px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12.5px;font-weight:700;">⚠️ นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่ก่อนลงคะแนน</div>'
+        : '';
       const inputsHtml = isRecused
         ? '<div style="padding:12px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:13px;">⚠ ท่านเลือกไม่ตัดสินลงคะแนนให้ทีมนี้ ระบบจะไม่นำคะแนนของท่านมาคิดคำนวณ (คิดค่าเฉลี่ยจากกรรมการท่านอื่นที่ตัดสิน)</div>'
-        : crit.map(function (c) {
-            const val = draft[c.key] !== undefined ? draft[c.key] : '';
-            return '<div class="row-between" style="gap:10px;padding:6px 0;border-bottom:1px solid #f1f5f9;">' +
+        : (uncheckedNoticeHtml + crit.map(function (c) {
+            const val = (!isUncheckedLock && draft[c.key] !== undefined) ? draft[c.key] : '';
+            const inputDisabledAttr = (isAbsent || isLocked || isApproved || isRecused) ? ' disabled' : '';
+            const inputReadonlyAttr = isUncheckedLock ? ' readonly data-unchecked="1" placeholder="รอลงทะเบียน"' : '';
+            const extraStyle = isUncheckedLock ? 'background:#fffbeb;border-color:#fde68a;color:#b45309;cursor:not-allowed;' : '';
+            return '<div class="row-between crit-row-wrap" data-reg="' + esc(reg.id) + '" data-unchecked="' + (isUncheckedLock ? '1' : '0') + '" style="gap:10px;padding:6px 0;border-bottom:1px solid #f1f5f9;">' +
               '<span style="font-size:13px;">' + esc(c.label) + ' <strong style="color:#b45309;">(เต็ม ' + esc(c.max) + ')</strong></span>' +
-              '<input type="number" min="0" max="' + esc(c.max) + '" step="0.5" class="input crit-inp" style="width:110px;text-align:right;" data-reg="' + esc(reg.id) + '" data-key="' + esc(c.key) + '" data-max="' + esc(c.max) + '" value="' + esc(val) + '"' + ((isAbsent || isLocked || isApproved || isRecused) ? ' disabled' : '') + ' />' +
+              '<input type="number" min="0" max="' + esc(c.max) + '" step="0.5" class="input crit-inp" style="width:110px;text-align:right;' + extraStyle + '" data-reg="' + esc(reg.id) + '" data-key="' + esc(c.key) + '" data-max="' + esc(c.max) + '" value="' + esc(val) + '"' + inputDisabledAttr + inputReadonlyAttr + ' />' +
             '</div>';
-          }).join('');
+          }).join(''));
 
       const sumVal = crit.reduce(function (acc, c) {
         const v = Number(draft[c.key]);
@@ -4191,6 +4256,11 @@
       return '<div class="card stack-sm" style="' + cardBgStyle + '">' +
         '<div class="row-between">' +
           '<div><span class="badge badge-sky">ทีมที่ ' + (idx + 1) + '</span> ' +
+          (!isAbsent
+            ? (isCheckedIn
+                ? '<span class="badge badge-emerald">ลงทะเบียนรายงานตัวแล้ว</span> '
+                : '<span class="badge badge-slate">ยังไม่รายงานตัว</span> ')
+            : '') +
           (isTwoRound ? '<span class="badge badge-amber">' + esc(activeRoundLabel) + '</span> ' : '') +
           qualRankBadge +
           (isOwnSchool ? '<span class="badge badge-amber">🏫 ทีมโรงเรียนของตน</span> ' : '') +
@@ -4359,9 +4429,37 @@
       };
     }
 
+    function openUncheckedModalForReg(regId) {
+      const target = regs.find(function (x) { return x.id === regId; });
+      const schObj = target ? getSchool(target.schoolId) : null;
+      const stNames = target ? (target.students || []).map(function (s) { return s.name; }).join(', ') : '-';
+      showJudgeUncheckedCheckinModal(schObj ? schObj.name : '-', stNames || '-');
+    }
+
+    main.querySelectorAll('.crit-row-wrap[data-unchecked="1"]').forEach(function (rowEl) {
+      rowEl.onclick = function () {
+        openUncheckedModalForReg(rowEl.getAttribute('data-reg'));
+      };
+    });
+
     main.querySelectorAll('.crit-inp').forEach(function (inp) {
+      if (inp.getAttribute('data-unchecked') === '1') {
+        const triggerAlert = function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          inp.blur();
+          openUncheckedModalForReg(inp.getAttribute('data-reg'));
+        };
+        inp.onfocus = triggerAlert;
+        inp.onclick = triggerAlert;
+      }
       inp.oninput = function () {
         const rId = inp.getAttribute('data-reg');
+        if (!isRegCheckedIn(rId)) {
+          inp.value = '';
+          inp.blur();
+          openUncheckedModalForReg(rId);
+          return;
+        }
         const cKey = inp.getAttribute('data-key');
         const max = Number(inp.getAttribute('data-max'));
         let val = inp.value === '' ? '' : Number(inp.value);
@@ -4403,6 +4501,10 @@
     main.querySelectorAll('.jdg-save-one').forEach(function (btn) {
       btn.onclick = async function () {
         const rId = btn.getAttribute('data-reg');
+        if (!isRegCheckedIn(rId)) {
+          openUncheckedModalForReg(rId);
+          return;
+        }
         try {
           const res = await apiCall('save_judge_scores', {
             entries: [{ registrationId: rId, criteria: state.draftCriteriaScores[rId] || {} }],
@@ -4415,16 +4517,32 @@
     });
 
     document.getElementById('btnSaveAllScores').onclick = async function () {
-      const entries = filteredRegs
-        .filter(function (r) {
-          if (state.absentRegs[r.id] || (state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id])) return false;
-          const row = state.draftCriteriaScores[r.id] || {};
-          return crit.some(function (c) {
-            return row[c.key] !== '' && row[c.key] !== undefined && row[c.key] !== null && !Number.isNaN(Number(row[c.key]));
-          });
-        })
-        .map(function (r) { return { registrationId: r.id, criteria: state.draftCriteriaScores[r.id] || {} }; });
+      let firstUncheckedActiveReg = null;
+      const entries = [];
+      for (let i = 0; i < filteredRegs.length; i++) {
+        const r = filteredRegs[i];
+        if (state.absentRegs[r.id] || (state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id])) continue;
+        const row = state.draftCriteriaScores[r.id] || {};
+        const hasVal = crit.some(function (c) {
+          return row[c.key] !== '' && row[c.key] !== undefined && row[c.key] !== null && !Number.isNaN(Number(row[c.key]));
+        });
+        if (!isRegCheckedIn(r.id)) {
+          if (!firstUncheckedActiveReg) firstUncheckedActiveReg = r;
+          if (hasVal) {
+            openUncheckedModalForReg(r.id);
+            return;
+          }
+          continue;
+        }
+        if (hasVal) {
+          entries.push({ registrationId: r.id, criteria: row });
+        }
+      }
       if (entries.length === 0) {
+        if (firstUncheckedActiveReg) {
+          openUncheckedModalForReg(firstUncheckedActiveReg.id);
+          return;
+        }
         showToast('กรุณากรอกคะแนนอย่างน้อย 1 รายการก่อนบันทึก', 'error');
         return;
       }

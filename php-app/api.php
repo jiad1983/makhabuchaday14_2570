@@ -1609,7 +1609,7 @@ switch ($action) {
     case 'save_background': {
         requireRoles(['admin']);
         $key = trim((string)($body['key'] ?? ''));
-        $allowedKeys = ['bannerBgUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'certBgUrl'];
+        $allowedKeys = ['bannerBgUrl', 'cardLogoUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'certBgUrl'];
         if (!in_array($key, $allowedKeys, true)) {
             jsonResponse(400, ['ok' => false, 'error' => 'ประเภทพื้นหลังไม่ถูกต้อง']);
         }
@@ -1727,6 +1727,11 @@ switch ($action) {
             }
             if (!empty($db['absentRegs'][$regId]) || !empty($db['recusedJudges'][$regId][$judgeId])) {
                 continue;
+            }
+            $chkRec = $db['checkIns'][$regId] ?? null;
+            $isCheckedIn = is_array($chkRec) && (!empty($chkRec['checkedIn']) || ($chkRec['status'] ?? '') === 'checked_in');
+            if (!$isCheckedIn) {
+                jsonResponse(400, ['ok' => false, 'error' => 'นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่']);
             }
             $rawCritScores = is_array($entry['criteria'] ?? null) ? $entry['criteria'] : [];
             $detailOut = [];
@@ -2258,6 +2263,7 @@ switch ($action) {
         $rawBg = is_array($rawBackup['backgrounds'] ?? null) ? $rawBackup['backgrounds'] : [];
         $nextBackgrounds = [
             'bannerBgUrl' => normalizeRestoredPhpImageUrl($rawBg['bannerBgUrl'] ?? '', 'backgrounds', 'bg'),
+            'cardLogoUrl' => normalizeRestoredPhpImageUrl($rawBg['cardLogoUrl'] ?? '', 'backgrounds', 'bg'),
             'studentCardBgUrl' => normalizeRestoredPhpImageUrl($rawBg['studentCardBgUrl'] ?? '', 'backgrounds', 'bg'),
             'coachCardBgUrl' => normalizeRestoredPhpImageUrl($rawBg['coachCardBgUrl'] ?? '', 'backgrounds', 'bg'),
             'judgeCardBgUrl' => normalizeRestoredPhpImageUrl($rawBg['judgeCardBgUrl'] ?? '', 'backgrounds', 'bg'),

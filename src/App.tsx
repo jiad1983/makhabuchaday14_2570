@@ -38,6 +38,7 @@ import {
   Printer,
   FileText,
   AlertCircle,
+  AlertTriangle,
   Check,
   Image as ImageIcon,
   SlidersHorizontal,
@@ -262,6 +263,7 @@ interface PrintPreviewDocument {
 
 type BackgroundKey =
   | 'bannerBgUrl'
+  | 'cardLogoUrl'
   | 'studentCardBgUrl'
   | 'coachCardBgUrl'
   | 'judgeCardBgUrl'
@@ -391,6 +393,14 @@ async function compressImageFile(file: File, maxDimension = 640, quality = 0.82)
             jCtx.drawImage(canvas, 0, 0);
             const jpegUrl = jpegCanvas.toDataURL('image/jpeg', quality);
             resolve(jpegUrl);
+            return;
+          }
+        }
+
+        if (file.type === 'image/webp') {
+          const webpUrl = canvas.toDataURL('image/webp', quality);
+          if (webpUrl.startsWith('data:image/webp') && webpUrl.length <= 550_000) {
+            resolve(webpUrl);
             return;
           }
         }
@@ -2342,6 +2352,7 @@ export default function App() {
     'results': true
   });
   const [bannerBgUrl, setBannerBgUrl] = useState<string>('');
+  const [cardLogoUrl, setCardLogoUrl] = useState<string>('');
   const [studentCardBgUrl, setStudentCardBgUrl] = useState<string>('');
   const [coachCardBgUrl, setCoachCardBgUrl] = useState<string>('');
   const [judgeCardBgUrl, setJudgeCardBgUrl] = useState<string>('');
@@ -2366,6 +2377,10 @@ export default function App() {
   // ---------------- UI Filters & Modals ----------------
   const [toast, setToast] = useState<ToastState | null>(null);
   const [closedMenuModal, setClosedMenuModal] = useState<ClosedMenuModalState | null>(null);
+  const [judgeUncheckedModal, setJudgeUncheckedModal] = useState<{
+    schoolName: string;
+    studentNames: string;
+  } | null>(null);
   const [customCriteriaByComp, setCustomCriteriaByComp] = useState<Record<string, CriterionItem[]>>(() => {
     const initialMap: Record<string, CriterionItem[]> = {};
     COMPETITIONS.forEach((comp) => {
@@ -2676,6 +2691,7 @@ export default function App() {
     }
     if (srv.backgrounds && typeof srv.backgrounds === 'object') {
       setBannerBgUrl(String(srv.backgrounds.bannerBgUrl || ''));
+      setCardLogoUrl(String(srv.backgrounds.cardLogoUrl || ''));
       setStudentCardBgUrl(String(srv.backgrounds.studentCardBgUrl || ''));
       setCoachCardBgUrl(String(srv.backgrounds.coachCardBgUrl || ''));
       setJudgeCardBgUrl(String(srv.backgrounds.judgeCardBgUrl || ''));
@@ -3883,6 +3899,10 @@ export default function App() {
 
     const cardsHtml: string[] = [];
     const safeBgUrl = safeImageUrl(studentCardBgUrl);
+    const safeLogoUrl = safeImageUrl(cardLogoUrl);
+    const logoImgHtml = safeLogoUrl
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11.5mm; max-width: 24mm; width: auto; object-fit: contain; margin: 0 auto 3px;" />`
+      : '';
     filteredRegs.forEach((reg) => {
       const school = schools.find((s) => s.id === reg.schoolId);
       const comp = COMPETITIONS.find((c) => c.id === reg.competitionId);
@@ -3901,10 +3921,11 @@ export default function App() {
         cardsHtml.push(`
           <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 8px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px;">
+            <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 7px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px; padding-left: 8px; padding-right: 8px;">
+              ${logoImgHtml}
               <div style="font-size: 13.5px; font-weight: 700; color: #78350f;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
-              <div style="font-size: 10.5px; font-weight: 700; color: #b45309;">งานส่งเสริมวันมาฆบูชา ครั้งที่ ๑๔ พ.ศ. ๒๕๗๐</div>
-              <div style="font-size: 9.5px; color: #92400e;">${escapeHtml(EVENT_DATE_TH)}</div>
+              <div style="font-size: 10px; font-weight: 700; color: #b45309; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 10px; font-weight: 700; color: #92400e; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
             <div style="position: relative; z-index: 1; display: flex; justify-content: center; margin: 4px 0;">
@@ -3923,7 +3944,7 @@ export default function App() {
               <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
               <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
               <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-              <div><strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+              <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
             </div>
 
             <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 600; color: #78350f; background: rgba(255,255,255,0.6); padding: 4px; border-radius: 6px;">
@@ -3966,6 +3987,10 @@ export default function App() {
 
     const cardsHtml: string[] = [];
     const safeBgUrl = safeImageUrl(coachCardBgUrl);
+    const safeLogoUrl = safeImageUrl(cardLogoUrl);
+    const logoImgHtml = safeLogoUrl
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11.5mm; max-width: 24mm; width: auto; object-fit: contain; margin: 0 auto 3px;" />`
+      : '';
     filteredRegs.forEach((reg) => {
       const school = schools.find((s) => s.id === reg.schoolId);
       const comp = COMPETITIONS.find((c) => c.id === reg.competitionId);
@@ -3986,10 +4011,11 @@ export default function App() {
         cardsHtml.push(`
           <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 8px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px;">
+            <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 7px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px; padding-left: 8px; padding-right: 8px;">
+              ${logoImgHtml}
               <div style="font-size: 13.5px; font-weight: 700; color: #064e3b;">บัตรประจำตัวครูผู้ฝึกสอน</div>
-              <div style="font-size: 10.5px; font-weight: 700; color: #047857;">งานส่งเสริมวันมาฆบูชา ครั้งที่ ๑๔ พ.ศ. ๒๕๗๐</div>
-              <div style="font-size: 9.5px; color: #059669;">${escapeHtml(EVENT_DATE_TH)}</div>
+              <div style="font-size: 10px; font-weight: 700; color: #047857; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 10px; font-weight: 700; color: #059669; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
             <div style="position: relative; z-index: 1; display: flex; justify-content: center; margin: 4px 0;">
@@ -4009,7 +4035,7 @@ export default function App() {
               <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
               <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
               <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-              <div><strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+              <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
             </div>
 
             <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #065f46; background: rgba(255,255,255,0.6); padding: 4px; border-radius: 6px;">
@@ -4040,6 +4066,10 @@ export default function App() {
     }
 
     const safeBgUrl = safeImageUrl(judgeCardBgUrl);
+    const safeLogoUrl = safeImageUrl(cardLogoUrl);
+    const logoImgHtml = safeLogoUrl
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11.5mm; max-width: 24mm; width: auto; object-fit: contain; margin: 0 auto 3px;" />`
+      : '';
     const cardsHtml = targetJudges.map((jdg) => {
       const comp = COMPETITIONS.find((c) => c.id === jdg.competitionId);
       const sched = schedules[`${jdg.competitionId}__${jdg.level}`] || {
@@ -4055,10 +4085,11 @@ export default function App() {
       return `
         <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden;">
           ${bgImgHtml}
-          <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 8px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px;">
+          <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 7px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px; padding-left: 8px; padding-right: 8px;">
+            ${logoImgHtml}
             <div style="font-size: 13.5px; font-weight: 700; color: #0c4a6e;">บัตรประจำตัวกรรมการตัดสิน</div>
-            <div style="font-size: 10.5px; font-weight: 700; color: #0369a1;">งานส่งเสริมวันมาฆบูชา ครั้งที่ ๑๔ พ.ศ. ๒๕๗๐</div>
-            <div style="font-size: 9.5px; color: #0284c7;">${escapeHtml(EVENT_DATE_TH)}</div>
+            <div style="font-size: 10px; font-weight: 700; color: #0369a1; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+            <div style="font-size: 10px; font-weight: 700; color: #0284c7; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
           </div>
 
           <div style="position: relative; z-index: 1; display: flex; justify-content: center; margin: 4px 0;">
@@ -4077,7 +4108,7 @@ export default function App() {
             <div><strong>กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
             <div><strong>ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
             <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-            <div><strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+            <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
           </div>
 
           <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; background: rgba(255,255,255,0.6); padding: 4px; border-radius: 6px;">
@@ -8164,6 +8195,7 @@ export default function App() {
             return reg.students.map((st, sIdx) => {
               const safeStuBg = safeImageUrl(studentCardBgUrl);
               const safeStuPhoto = safeImageUrl(st.photoUrl);
+              const safeCardLogo = safeImageUrl(cardLogoUrl);
               return (
               <div
                 key={`${reg.id}-${sIdx}`}
@@ -8177,9 +8209,16 @@ export default function App() {
                   />
                 )}
                 <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2">
+                  {safeCardLogo && (
+                    <img
+                      src={safeCardLogo}
+                      alt="ตราสัญลักษณ์"
+                      className="h-9 max-w-[68px] w-auto object-contain mx-auto mb-1"
+                    />
+                  )}
                   <div className="text-xs font-bold text-slate-800">บัตรประจำตัวผู้เข้าแข่งขัน</div>
-                  <div className="text-[10px] font-bold text-amber-700">งานส่งเสริมวันมาฆบูชา ครั้งที่ 14 พ.ศ. 2570</div>
-                  <div className="text-[9.5px] text-slate-500">17 กุมภาพันธ์ 2570</div>
+                  <div className="text-[9.5px] font-bold text-amber-700 leading-tight">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+                  <div className="text-[9.5px] font-bold text-amber-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
                 </div>
 
                 <div className="relative z-10 flex justify-center">
@@ -8198,7 +8237,7 @@ export default function App() {
                   <div><strong>กิจกรรม:</strong> {comp?.name}</div>
                   <div><strong>ระดับ:</strong> {reg.level}</div>
                   <div><strong>สถานที่:</strong> {sched.venue}</div>
-                  <div><strong>เวลา:</strong> {sched.timeRange}</div>
+                  <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
                 </div>
 
                 <div className="relative z-10 text-center text-[12px] font-bold text-amber-800 bg-white/60 rounded-lg py-1">
@@ -8328,6 +8367,7 @@ export default function App() {
               const coachName = typeof coachItem === 'string' ? coachItem : coachItem.name;
               const coachPhoto = safeImageUrl(typeof coachItem === 'string' ? '' : coachItem.photoUrl || '');
               const safeCoachBg = safeImageUrl(coachCardBgUrl);
+              const safeCardLogo = safeImageUrl(cardLogoUrl);
 
               return (
                 <div
@@ -8342,9 +8382,16 @@ export default function App() {
                     />
                   )}
                   <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2">
+                    {safeCardLogo && (
+                      <img
+                        src={safeCardLogo}
+                        alt="ตราสัญลักษณ์"
+                        className="h-9 max-w-[68px] w-auto object-contain mx-auto mb-1"
+                      />
+                    )}
                     <div className="text-xs font-bold text-slate-800">บัตรประจำตัวครูผู้ฝึกสอน</div>
-                    <div className="text-[10px] font-bold text-emerald-700">งานส่งเสริมวันมาฆบูชา ครั้งที่ 14 พ.ศ. 2570</div>
-                    <div className="text-[9.5px] text-slate-500">17 กุมภาพันธ์ 2570</div>
+                    <div className="text-[9.5px] font-bold text-emerald-700 leading-tight">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+                    <div className="text-[9.5px] font-bold text-emerald-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
                   </div>
 
                   <div className="relative z-10 flex flex-col items-center gap-1.5">
@@ -8364,7 +8411,7 @@ export default function App() {
                     <div><strong className="text-slate-800">กิจกรรม:</strong> {comp?.name}</div>
                     <div><strong className="text-slate-800">ระดับ:</strong> {reg.level}</div>
                     <div><strong className="text-slate-800">สถานที่:</strong> {sched.venue}</div>
-                    <div><strong className="text-slate-800">เวลา:</strong> {sched.timeRange}</div>
+                    <div><strong className="text-slate-800">วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong className="text-slate-800">เวลา:</strong> {sched.timeRange}</div>
                   </div>
 
                   <div className="relative z-10 text-center text-[12px] font-bold text-emerald-800 bg-white/60 rounded-lg py-1">
@@ -8460,6 +8507,7 @@ export default function App() {
             };
             const safeJudgeBg = safeImageUrl(judgeCardBgUrl);
             const safeJudgePhoto = safeImageUrl(jdg.photoUrl);
+            const safeCardLogo = safeImageUrl(cardLogoUrl);
 
             return (
               <div
@@ -8474,9 +8522,16 @@ export default function App() {
                   />
                 )}
                 <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2">
+                  {safeCardLogo && (
+                    <img
+                      src={safeCardLogo}
+                      alt="ตราสัญลักษณ์"
+                      className="h-9 max-w-[68px] w-auto object-contain mx-auto mb-1"
+                    />
+                  )}
                   <div className="text-xs font-bold text-slate-800">บัตรประจำตัวกรรมการตัดสิน</div>
-                  <div className="text-[10px] font-bold text-sky-700">งานส่งเสริมวันมาฆบูชา ครั้งที่ 14 พ.ศ. 2570</div>
-                  <div className="text-[9.5px] text-slate-500">17 กุมภาพันธ์ 2570</div>
+                  <div className="text-[9.5px] font-bold text-sky-700 leading-tight">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+                  <div className="text-[9.5px] font-bold text-sky-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
                 </div>
 
                 <div className="relative z-10 flex justify-center">
@@ -8495,7 +8550,7 @@ export default function App() {
                   <div><strong>กิจกรรม:</strong> {comp?.name}</div>
                   <div><strong>ระดับ:</strong> {jdg.level}</div>
                   <div><strong>สถานที่:</strong> {sched.venue}</div>
-                  <div><strong>เวลา:</strong> {sched.timeRange}</div>
+                  <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
                 </div>
 
                 <div className="relative z-10 text-center text-[12px] font-bold text-sky-800 bg-white/60 rounded-lg py-1">
@@ -12855,7 +12910,7 @@ export default function App() {
       if (!file) return;
       setIsUploadingImage(true);
       try {
-        const maxDim = bgKey === 'bannerBgUrl' ? 1920 : 1600;
+        const maxDim = bgKey === 'bannerBgUrl' ? 1920 : bgKey === 'cardLogoUrl' ? 600 : 1600;
         const compressed = await compressImageFile(file, maxDim, 0.85);
         if (!compressed || !compressed.startsWith('data:image/')) {
           showToast('ไม่สามารถใช้งานไฟล์รูปภาพนี้ได้ กรุณาเลือกไฟล์ PNG, JPG หรือ WebP', 'error');
@@ -13101,9 +13156,46 @@ export default function App() {
           <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
             <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
               <ImageIcon className="w-5 h-5 text-amber-500" />
-              <span>ตั้งค่าแบนเนอร์ พื้นหลังบัตรทั้ง 3 ประเภท และพื้นหลังเกียรติบัตร</span>
+              <span>ตั้งค่าแบนเนอร์ ตราสัญลักษณ์หัวบัตร พื้นหลังบัตรทั้ง 3 ประเภท และพื้นหลังเกียรติบัตร</span>
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
+                <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-violet-300 bg-violet-50/50 hover:bg-violet-50 text-xs font-bold text-violet-800 cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>{cardLogoUrl ? 'เปลี่ยนตราสัญลักษณ์หัวบัตรทุกชนิด' : 'อัปโหลดตราสัญลักษณ์หัวบัตรทุกชนิด (เฉพาะผู้ดูแลระบบ)'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isUploadingImage}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.currentTarget.value = '';
+                      void handleBgFileUpload(f, 'cardLogoUrl', setCardLogoUrl);
+                    }}
+                  />
+                </label>
+                {cardLogoUrl ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/40 px-3 py-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <img src={safeImageUrl(cardLogoUrl)} alt="ตัวอย่างตราสัญลักษณ์หัวบัตร" className="h-11 max-w-[84px] w-auto rounded object-contain bg-white border border-violet-200 p-0.5 shrink-0" />
+                      <span className="text-xs font-semibold text-emerald-700 truncate">แสดงบนหัวบัตรผู้เข้าแข่งขัน ครูผู้ฝึกสอน และกรรมการตัดสินแล้ว</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleBgFileRemove('cardLogoUrl', setCardLogoUrl, 'ลบตราสัญลักษณ์หัวบัตรเรียบร้อยแล้ว')}
+                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer shrink-0"
+                    >
+                      ลบตราสัญลักษณ์
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-500">
+                    ใช้แสดงที่ส่วนหัวของบัตรผู้เข้าแข่งขัน บัตรครูผู้ฝึกสอน และบัตรกรรมการตัดสิน (แนะนำไฟล์ PNG พื้นหลังโปร่งใส)
+                  </p>
+                )}
+              </div>
+
               <div className="flex flex-col gap-1.5">
                 <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-sky-300 bg-sky-50/50 hover:bg-sky-50 text-xs font-bold text-sky-800 cursor-pointer">
                   <Upload className="w-4 h-4" />
@@ -14185,7 +14277,20 @@ export default function App() {
       return { total: Number(sum.toFixed(2)), hasAny };
     };
 
+    const openUncheckedCheckinModal = (regItem: RegistrationItem) => {
+      const teamSchool = schools.find((s) => s.id === regItem.schoolId);
+      setJudgeUncheckedModal({
+        schoolName: teamSchool?.name || '-',
+        studentNames: regItem.students.map((s) => s.name).join(', ') || '-'
+      });
+    };
+
     const handleCriterionInputChange = (regId: string, critKey: string, maxScore: number, rawVal: string) => {
+      const targetReg = assignedRegs.find((x) => x.id === regId);
+      if (targetReg && !checkIns[regId]?.checkedIn) {
+        openUncheckedCheckinModal(targetReg);
+        return;
+      }
       if (rawVal === '') {
         setDraftCriteriaScores((prev) => ({
           ...prev,
@@ -14224,11 +14329,21 @@ export default function App() {
       }
       const entries: Array<{ registrationId: string; criteria: Record<string, number | ''> }> = [];
       const newlySavedIds: string[] = [];
+      let firstUncheckedActive: RegistrationItem | null = null;
 
       for (const r of assignedRegs) {
         if (absentRegs[r.id] || recusedJudges[r.id]?.[currentJudge.id]) continue;
         if (activeJudgeSchoolFilter !== 'all' && r.schoolId !== activeJudgeSchoolFilter) continue;
+        const isRowCheckedIn = Boolean(checkIns[r.id]?.checkedIn);
         const { total, hasAny } = computeRowTotal(r.id);
+        if (!isRowCheckedIn) {
+          if (!firstUncheckedActive) firstUncheckedActive = r;
+          if (hasAny) {
+            openUncheckedCheckinModal(r);
+            return;
+          }
+          continue;
+        }
         if (!hasAny) continue;
         if (total < 0 || total > 100) {
           showToast(
@@ -14247,6 +14362,10 @@ export default function App() {
       }
 
       if (entries.length === 0) {
+        if (firstUncheckedActive) {
+          openUncheckedCheckinModal(firstUncheckedActive);
+          return;
+        }
         showToast('กรุณากรอกคะแนนอย่างน้อย 1 รายการก่อนบันทึก', 'error');
         return;
       }
@@ -14284,6 +14403,10 @@ export default function App() {
       }
       if (absentRegs[regItem.id]) {
         showToast('ทีมนี้ถูกแจ้งไม่เข้าร่วมแข่งขันแล้ว หากมาแข่งขันกรุณากดยกเลิกแจ้งไม่เข้าร่วมก่อน', 'error');
+        return;
+      }
+      if (!checkIns[regItem.id]?.checkedIn) {
+        openUncheckedCheckinModal(regItem);
         return;
       }
       const { total, hasAny } = computeRowTotal(regItem.id);
@@ -15010,13 +15133,24 @@ export default function App() {
                       </div>
                     )}
 
+                    {!isAbsent && !isRecused && !isCheckedIn && (
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs sm:text-sm font-semibold text-amber-800 flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่ก่อนลงคะแนน</span>
+                      </div>
+                    )}
+
                     {!isAbsent && !isRecused && (
                       <div className={isDharmaQuiz ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 md:grid-cols-2 gap-3'}>
                         {criteriaList.map((crit) => {
                           const currentVal = draftCriteriaScores[r.id]?.[crit.key] ?? '';
+                          const isUncheckedLock = !isCheckedIn && !isInputDisabled;
                           return (
                             <div
                               key={crit.key}
+                              onClick={() => {
+                                if (isUncheckedLock) openUncheckedCheckinModal(r);
+                              }}
                               className="rounded-xl bg-white border border-slate-200/90 p-3 flex items-center justify-between gap-3"
                             >
                               <div className="text-xs text-slate-700 leading-snug">
@@ -15031,14 +15165,30 @@ export default function App() {
                                 max={crit.max}
                                 step={isDharmaQuiz ? '1' : '0.5'}
                                 disabled={isInputDisabled}
-                                value={currentVal}
+                                readOnly={isUncheckedLock}
+                                value={isUncheckedLock ? '' : currentVal}
+                                onFocus={(e) => {
+                                  if (isUncheckedLock) {
+                                    e.currentTarget.blur();
+                                    openUncheckedCheckinModal(r);
+                                  }
+                                }}
+                                onClick={(e) => {
+                                  if (isUncheckedLock) {
+                                    e.stopPropagation();
+                                    e.currentTarget.blur();
+                                    openUncheckedCheckinModal(r);
+                                  }
+                                }}
                                 onChange={(e) =>
                                   handleCriterionInputChange(r.id, crit.key, crit.max, e.target.value)
                                 }
-                                placeholder={isDharmaQuiz ? 'จำนวนข้อที่ถูก' : `0-${crit.max}`}
+                                placeholder={isUncheckedLock ? 'รอลงทะเบียน' : isDharmaQuiz ? 'จำนวนข้อที่ถูก' : `0-${crit.max}`}
                                 className={`w-24 shrink-0 rounded-lg border px-2.5 py-1.5 text-sm font-bold text-right outline-none ${
                                   isInputDisabled
                                     ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                                    : isUncheckedLock
+                                    ? 'border-amber-200 bg-amber-50/50 text-amber-700 placeholder:text-[11px] placeholder:text-amber-600/80 cursor-not-allowed'
                                     : 'border-slate-300 bg-slate-50 focus:border-sky-500 focus:bg-white'
                                 }`}
                               />
@@ -16809,6 +16959,66 @@ export default function App() {
           </div>
         );
       })()}
+
+      {/* Modal Alert: Judge Scoring Blocked Because Team Has Not Checked In */}
+      {judgeUncheckedModal && (
+        <div
+          onClick={() => setJudgeUncheckedModal(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-100"
+          >
+            <div className="bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 px-6 pt-7 pb-8 text-center text-white relative">
+              <button
+                type="button"
+                onClick={() => setJudgeUncheckedModal(null)}
+                aria-label="ปิดหน้าต่างแจ้งเตือน"
+                className="absolute top-3.5 right-3.5 rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+
+              <div className="mx-auto mb-3 flex h-16 w-16 items-center justify-center rounded-2xl bg-white/20 backdrop-blur-md ring-4 ring-white/25 shadow-lg">
+                <AlertTriangle className="h-8 w-8 text-white" />
+              </div>
+
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-3 py-0.5 text-xs font-bold tracking-wide">
+                ไม่สามารถลงคะแนนได้
+              </span>
+              <h3 className="mt-2.5 text-xl sm:text-2xl font-extrabold tracking-tight">
+                ยังไม่ได้ลงทะเบียนเข้าร่วมแข่งขัน
+              </h3>
+            </div>
+
+            <div className="px-6 py-6 text-center space-y-4">
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3.5 text-sm sm:text-base font-extrabold text-rose-700 leading-relaxed">
+                นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่
+              </div>
+
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 px-4 py-3 text-left text-xs sm:text-sm space-y-1.5">
+                <div>
+                  <span className="font-semibold text-slate-500">โรงเรียน: </span>
+                  <span className="font-bold text-slate-800">{judgeUncheckedModal.schoolName}</span>
+                </div>
+                <div>
+                  <span className="font-semibold text-slate-500">ผู้เข้าแข่งขัน: </span>
+                  <span className="font-semibold text-slate-700">{judgeUncheckedModal.studentNames}</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setJudgeUncheckedModal(null)}
+                className="w-full rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-95 text-white font-bold py-2.5 text-sm shadow-md transition cursor-pointer"
+              >
+                รับทราบ / ปิดหน้าต่าง
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modern Pop-up Modal for Disabled/Closed Menus */}
       {closedMenuModal && (

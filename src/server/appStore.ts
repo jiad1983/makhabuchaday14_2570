@@ -126,6 +126,7 @@ export interface AppRegistration {
 
 export interface AppBackgrounds {
   bannerBgUrl: string;
+  cardLogoUrl: string;
   studentCardBgUrl: string;
   coachCardBgUrl: string;
   judgeCardBgUrl: string;
@@ -470,6 +471,7 @@ function createInitialAppStore(): AppStoreState {
     },
     backgrounds: {
       bannerBgUrl: '',
+      cardLogoUrl: '',
       studentCardBgUrl: '',
       coachCardBgUrl: '',
       judgeCardBgUrl: '',
@@ -2173,7 +2175,14 @@ export function createAppStoreRouter(options: {
       return;
     }
     const key = String(req.body?.key || '').trim() as keyof AppBackgrounds;
-    const allowed: Array<keyof AppBackgrounds> = ['bannerBgUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'certBgUrl'];
+    const allowed: Array<keyof AppBackgrounds> = [
+      'bannerBgUrl',
+      'cardLogoUrl',
+      'studentCardBgUrl',
+      'coachCardBgUrl',
+      'judgeCardBgUrl',
+      'certBgUrl',
+    ];
     if (!allowed.includes(key)) {
       res.status(400).json({ ok: false, error: 'ประเภทภาพพื้นหลังไม่ถูกต้อง' });
       return;
@@ -2444,6 +2453,13 @@ export function createAppStoreRouter(options: {
       if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) continue;
       if (appState.absentRegs[regId]) continue;
       if (appState.recusedJudges[regId]?.[judge.id]) continue;
+      if (!appState.checkIns[regId]?.checkedIn) {
+        res.status(400).json({
+          ok: false,
+          error: 'นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่',
+        });
+        return;
+      }
 
       const rawCriteria = entry?.criteria && typeof entry.criteria === 'object' ? entry.criteria : {};
       const detailOut: Record<string, number> = {};
@@ -2937,6 +2953,7 @@ export function createAppStoreRouter(options: {
     const rawBg = rawBackup.backgrounds && typeof rawBackup.backgrounds === 'object' ? rawBackup.backgrounds : {};
     const nextBackgrounds: AppBackgrounds = {
       bannerBgUrl: normalizeRestoredImageUrl(rawBg.bannerBgUrl, 'backgrounds', 'bg'),
+      cardLogoUrl: normalizeRestoredImageUrl(rawBg.cardLogoUrl, 'backgrounds', 'bg'),
       studentCardBgUrl: normalizeRestoredImageUrl(rawBg.studentCardBgUrl, 'backgrounds', 'bg'),
       coachCardBgUrl: normalizeRestoredImageUrl(rawBg.coachCardBgUrl, 'backgrounds', 'bg'),
       judgeCardBgUrl: normalizeRestoredImageUrl(rawBg.judgeCardBgUrl, 'backgrounds', 'bg'),
