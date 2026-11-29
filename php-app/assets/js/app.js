@@ -1172,7 +1172,6 @@
             '<div><strong>ระดับชั้น:</strong> ' + esc(jdg.level) + '</div>' +
             '<div><strong>สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
             '<div><strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
-            '<div style="margin-top:4px;padding-top:4px;color:#0c4a6e;"><strong>ชื่อผู้ใช้:</strong> ' + esc(jdg.username || '-') + '</div>' +
           '</div>' +
           '<div style="position:relative;z-index:1;text-align:center;font-size:9.5px;font-weight:700;color:#0369a1;background:rgba(255,255,255,0.65);padding:4px;border-radius:6px;">คณะกรรมการตัดสินการแข่งขัน</div>' +
         '</div>'
@@ -1188,22 +1187,72 @@
       return;
     }
     const bgUrl = safeImg(state.backgrounds.certBgUrl);
+    function getVisibleGlyphLen(text) {
+      return String(text || '').trim().replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length;
+    }
+    function scaleLinePt(text, basePt, startScaleVisibleLen, minPt) {
+      const vLen = getVisibleGlyphLen(text);
+      if (vLen <= startScaleVisibleLen) return basePt;
+      const scaled = basePt - (vLen - startScaleVisibleLen) * 0.1;
+      return Math.max(minPt, Number(scaled.toFixed(1)));
+    }
+    function splitLongLine3(text) {
+      const trimmed = String(text || '').trim();
+      const levelIdx = trimmed.lastIndexOf(' ระดับ');
+      if (levelIdx > 0) {
+        return [trimmed.slice(0, levelIdx).trim(), trimmed.slice(levelIdx + 1).trim()];
+      }
+      const compIdx = trimmed.indexOf(' การแข่งขัน');
+      if (compIdx > 0 && trimmed.length > 60) {
+        return [trimmed.slice(0, compIdx).trim(), trimmed.slice(compIdx + 1).trim()];
+      }
+      const mid = Math.floor(trimmed.length / 2);
+      let splitIdx = trimmed.lastIndexOf(' ', mid);
+      if (splitIdx <= 0) splitIdx = trimmed.indexOf(' ', mid);
+      if (splitIdx > 0) {
+        return [trimmed.slice(0, splitIdx).trim(), trimmed.slice(splitIdx + 1).trim()];
+      }
+      return [trimmed.slice(0, mid), trimmed.slice(mid)];
+    }
+
     const pagesHtml = certsList.map(function (cert) {
       const bgFallback = 'background:linear-gradient(135deg,#fffdf7 0%,#fef9c3 35%,#fffbeb 70%,#fef3c7 100%);';
       const bgImgHtml = bgUrl
         ? '<img src="' + esc(bgUrl) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:0;pointer-events:none;" />'
         : '';
       const line3 = cert.line3Activity || '';
-      const len = line3.trim().length;
-      const line3Pt = cert.fitSingleLine && len > 48 ? Math.max(9.5, Number((13.5 - (len - 48) * 0.08).toFixed(1))) : 13.5;
+      const isFourLineMode = Boolean(cert.fitSingleLine) && getVisibleGlyphLen(line3) > 82;
+      let containerGapPx = 10;
+      let line1Pt = 19;
+      let line2Pt = 14;
+      let line12Lh = 1.4;
+      let line3BlockHtml = '';
+      if (isFourLineMode) {
+        containerGapPx = 5;
+        line1Pt = 17;
+        line2Pt = 13;
+        line12Lh = 1.3;
+        const parts = splitLongLine3(line3);
+        const partAPt = scaleLinePt(parts[0], 12.2, 68, 10.2);
+        const partBPt = scaleLinePt(parts[1], 12.2, 68, 10.2);
+        line3BlockHtml =
+          '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;max-width:100%;font-weight:600;color:#0f172a;line-height:1.32;">' +
+            '<div style="font-size:' + partAPt + 'pt;white-space:nowrap;max-width:100%;">' + esc(parts[0]) + '</div>' +
+            '<div style="font-size:' + partBPt + 'pt;white-space:nowrap;max-width:100%;">' + esc(parts[1]) + '</div>' +
+          '</div>';
+      } else {
+        const line3Pt = cert.fitSingleLine ? scaleLinePt(line3, 13.5, 56, 11.8) : 13.5;
+        line3BlockHtml =
+          '<div style="' + (cert.fitSingleLine ? 'font-size:' + line3Pt + 'pt;white-space:nowrap;max-width:100%;' : 'font-size:13.5pt;max-width:820px;') + 'font-weight:600;color:#0f172a;line-height:1.5;">' + esc(line3) + '</div>';
+      }
       return (
         '<div class="page-break" style="width:297mm;height:210mm;' + bgFallback + 'padding:16mm;position:relative;overflow:hidden;display:flex;justify-content:center;">' +
           bgImgHtml +
           (cert.certNumber ? '<div style="position:absolute;top:4cm;right:1cm;z-index:1;font-size:10pt;font-weight:600;color:#0f172a;text-align:right;">' + esc(cert.certNumber) + '</div>' : '') +
-          '<div style="position:absolute;top:7.3cm;left:0;right:0;width:100%;z-index:1;padding:0 36px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;">' +
-            '<div style="font-size:19pt;font-weight:700;color:#0f172a;line-height:1.4;">' + esc(cert.line1Name) + '</div>' +
-            '<div style="font-size:14pt;font-weight:700;color:#0f172a;line-height:1.4;">' + esc(cert.line2Position) + '</div>' +
-            '<div style="' + (cert.fitSingleLine ? 'font-size:' + line3Pt + 'pt;white-space:nowrap;max-width:100%;' : 'font-size:13.5pt;max-width:820px;') + 'font-weight:600;color:#0f172a;line-height:1.5;">' + esc(line3) + '</div>' +
+          '<div style="position:absolute;top:7.3cm;left:0;right:0;width:100%;z-index:1;padding:0 36px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:' + containerGapPx + 'px;">' +
+            '<div style="font-size:' + line1Pt + 'pt;font-weight:700;color:#0f172a;line-height:' + line12Lh + ';">' + esc(cert.line1Name) + '</div>' +
+            '<div style="font-size:' + line2Pt + 'pt;font-weight:700;color:#0f172a;line-height:' + line12Lh + ';">' + esc(cert.line2Position) + '</div>' +
+            line3BlockHtml +
           '</div>' +
         '</div>'
       );
@@ -1416,6 +1465,7 @@
     comps.forEach(function (comp) {
       const levels = targetLevel === 'ทั้งหมด' ? comp.levels : comp.levels.filter(function (l) { return l === targetLevel; });
       const isTwoRound = isTwoRoundComp(comp.id);
+      const hideCompetitorNames = comp.id === 'comp-10';
       levels.forEach(function (lvl) {
         const regs = state.registrations.filter(function (r) { return r.competitionId === comp.id && String(r.level || '').trim() === lvl.trim(); });
         if (regs.length === 0 && mode !== 'combined-judge') return;
@@ -1480,7 +1530,7 @@
             return '<tr style="background:' + (idx % 2 === 0 ? '#ffffff' : '#f8fafc') + ';">' +
               '<td style="padding:6px 4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">' + (idx + 1) + '</td>' +
               '<td style="padding:6px 6px;border:1px solid #94a3b8;font-weight:600;">' + esc(sch ? sch.name : '-') + '</td>' +
-              '<td style="padding:6px 6px;border:1px solid #94a3b8;font-size:11px;">' + (studentList || '-') + '</td>' +
+              (hideCompetitorNames ? '' : '<td style="padding:6px 6px;border:1px solid #94a3b8;font-size:11px;">' + (studentList || '-') + '</td>') +
               judgeCells +
               '<td style="padding:6px 4px;border:1px solid #94a3b8;text-align:center;font-weight:800;color:#065f46;">' + avgCell + '</td>' +
               '<td style="padding:6px 4px;border:1px solid #94a3b8;text-align:center;font-size:10.5px;font-weight:700;">' + esc(awardText) + '</td>' +
@@ -1508,12 +1558,12 @@
                   '<thead><tr style="background:#ccfbf1;color:#134e4a;">' +
                     '<th style="padding:6px 4px;border:1px solid #94a3b8;width:9mm;">ที่</th>' +
                     '<th style="padding:6px 6px;border:1px solid #94a3b8;">โรงเรียน</th>' +
-                    '<th style="padding:6px 6px;border:1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>' +
+                    (hideCompetitorNames ? '' : '<th style="padding:6px 6px;border:1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>') +
                     judgeColsHtml +
                     '<th style="padding:6px 4px;border:1px solid #94a3b8;width:22mm;text-align:center;">คะแนนเฉลี่ย<br/>(เต็ม ๑๐๐)</th>' +
                     '<th style="padding:6px 4px;border:1px solid #94a3b8;width:28mm;text-align:center;">อันดับ / ผล</th>' +
                   '</tr></thead>' +
-                  '<tbody>' + (rowsHtml || '<tr><td colspan="' + (Math.max(1, levelJudges.length) + 5) + '" style="padding:18px;border:1px solid #94a3b8;text-align:center;color:#64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>') + '</tbody>' +
+                  '<tbody>' + (rowsHtml || '<tr><td colspan="' + (Math.max(1, levelJudges.length) + (hideCompetitorNames ? 4 : 5)) + '" style="padding:18px;border:1px solid #94a3b8;text-align:center;color:#64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>') + '</tbody>' +
                 '</table>' +
               '</div>' +
               '<div style="margin-top:14px;border-top:1px dashed #cbd5e1;padding-top:10px;"><div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;font-size:11.5px;">' + signBlocks + '</div></div>' +
@@ -1526,9 +1576,9 @@
             const sch = getSchool(r.schoolId);
             const stText = (r.students || []).map(function (s) { return s.name; }).join(', ');
             const emptyCells = crit.map(function () { return '<td style="border:1px solid #cbd5e1;"></td>'; }).join('');
-            return '<tr><td style="padding:7px;border:1px solid #cbd5e1;text-align:center;">' + (idx + 1) + '</td><td style="padding:7px;border:1px solid #cbd5e1;">' + esc(sch ? sch.name : '-') + '</td><td style="padding:7px;border:1px solid #cbd5e1;">' + esc(stText) + '</td>' + emptyCells + '<td style="border:1px solid #cbd5e1;"></td></tr>';
+            return '<tr><td style="padding:7px;border:1px solid #cbd5e1;text-align:center;">' + (idx + 1) + '</td><td style="padding:7px;border:1px solid #cbd5e1;">' + esc(sch ? sch.name : '-') + '</td>' + (hideCompetitorNames ? '' : '<td style="padding:7px;border:1px solid #cbd5e1;">' + esc(stText) + '</td>') + emptyCells + '<td style="border:1px solid #cbd5e1;"></td></tr>';
           }).join('');
-          sheets.push('<div class="page-break" style="width:297mm;min-height:210mm;background:#fff;padding:20px;"><div style="text-align:center;border-bottom:2px solid #f59e0b;padding-bottom:8px;margin-bottom:12px;"><h2 style="margin:0;">ใบบันทึกคะแนนกรรมการตัดสิน</h2><div style="font-size:14px;font-weight:700;">' + esc(comp.name) + ' • ' + esc(lvl) + '</div></div><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="background:#fef3c7;"><th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">ที่</th><th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th><th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>' + critHeads + '<th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">รวม (100)</th></tr></thead><tbody>' + rows + '</tbody></table></div>');
+          sheets.push('<div class="page-break" style="width:297mm;min-height:210mm;background:#fff;padding:20px;"><div style="text-align:center;border-bottom:2px solid #f59e0b;padding-bottom:8px;margin-bottom:12px;"><h2 style="margin:0;">ใบบันทึกคะแนนกรรมการตัดสิน</h2><div style="font-size:14px;font-weight:700;">' + esc(comp.name) + ' • ' + esc(lvl) + '</div></div><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="background:#fef3c7;"><th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">ที่</th><th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>' + (hideCompetitorNames ? '' : '<th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>') + critHeads + '<th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">รวม (100)</th></tr></thead><tbody>' + rows + '</tbody></table></div>');
         }
       });
     });
@@ -1557,7 +1607,7 @@
       document.getElementById('btnTopLogout').onclick = doLogout;
     } else {
       authActionsEl.innerHTML =
-        '<div class="topbar-login-wrap">' +
+        '<div class="topbar-login-wrap" id="topbarLoginWrap">' +
           '<button type="button" id="btnTopLogin" class="btn btn-white btn-sm">🔑 เข้าสู่ระบบ ▾</button>' +
           (state.topLoginMenuOpen
             ? '<div class="topbar-dropdown" id="topLoginDropdown" style="z-index:50;">' +
@@ -2504,13 +2554,21 @@
         const comp = getComp(r.competitionId);
         const meta = state.evalMeta[r.competitionId + '__' + r.level] || { approved: false };
         const rankedEntry = certRankedLookup[r.id];
-        const medal = P.getMedalTier(rankedEntry ? rankedEntry.score : 0, Boolean(meta.approved && rankedEntry && rankedEntry.hasScore));
+        const hasApprovedScore = Boolean(meta.approved && rankedEntry && rankedEntry.hasScore);
+        const medal = P.getMedalTier(rankedEntry ? rankedEntry.score : 0, hasApprovedScore);
+        const isUnl = r.competitionId === 'comp-10' || r.level === 'ไม่จำกัดระดับ';
+        const lvlText = !isUnl && r.level ? 'ระดับ' + r.level : '';
+        const hasMedal = hasApprovedScore && (medal.label === 'เหรียญทอง' || medal.label === 'เหรียญเงิน' || medal.label === 'เหรียญทองแดง');
+        const rankNum = hasApprovedScore && rankedEntry ? (rankedEntry.rankNum || 0) : 0;
+        const rankAwardText = (rankNum >= 1 && rankNum <= 5) ? getRankAwardLabel(rankNum, false, true) : '';
+        const awardPrefix = hasMedal ? ('ได้รับรางวัลระดับ' + medal.label + (rankAwardText ? ' ' + rankAwardText : '')) : 'ได้เข้าร่วม';
+        const line3Text = (awardPrefix + ' การแข่งขัน' + (comp ? comp.name : '') + (lvlText ? ' ' + lvlText : '')).trim();
         (r.students || []).forEach(function (st) {
           certs.push({
             certNumber: P.formatCertNumber('นร', seq++),
             line1Name: st.name,
             line2Position: sch ? sch.name : '',
-            line3Activity: medal.certText + ' กิจกรรม' + (comp ? comp.name : '') + ' ระดับ' + r.level,
+            line3Activity: line3Text,
             fitSingleLine: true,
           });
         });
@@ -2520,13 +2578,25 @@
       regs.forEach(function (r) {
         const sch = getSchool(r.schoolId);
         const comp = getComp(r.competitionId);
+        const meta = state.evalMeta[r.competitionId + '__' + r.level] || { approved: false };
+        const rankedEntry = certRankedLookup[r.id];
+        const hasApprovedScore = Boolean(meta.approved && rankedEntry && rankedEntry.hasScore);
+        const medal = P.getMedalTier(rankedEntry ? rankedEntry.score : 0, hasApprovedScore);
+        const isUnl = r.competitionId === 'comp-10' || r.level === 'ไม่จำกัดระดับ';
+        const lvlText = !isUnl && r.level ? 'ระดับ' + r.level : '';
+        const hasMedal = hasApprovedScore && (medal.label === 'เหรียญทอง' || medal.label === 'เหรียญเงิน' || medal.label === 'เหรียญทองแดง');
+        const rankNum = hasApprovedScore && rankedEntry ? (rankedEntry.rankNum || 0) : 0;
+        const rankAwardText = (rankNum >= 1 && rankNum <= 5) ? getRankAwardLabel(rankNum, false, true) : '';
+        const awardPrefix = hasMedal ? ('ได้รับรางวัลระดับ' + medal.label + (rankAwardText ? ' ' + rankAwardText : '')) : 'ได้เข้าร่วม';
+        const line3Text = (awardPrefix + ' การแข่งขัน' + (comp ? comp.name : '') + (lvlText ? ' ' + lvlText : '')).trim();
+        const schoolText = sch ? sch.name : '';
         (r.coaches || []).forEach(function (c) {
           const cName = typeof c === 'string' ? c : (c.name || '');
           certs.push({
             certNumber: P.formatCertNumber('คฝ', seq++),
             line1Name: cName,
-            line2Position: 'ครูผู้ฝึกสอน ' + (sch ? sch.name : ''),
-            line3Activity: 'เป็นผู้ฝึกสอนนักเรียนเข้าร่วมกิจกรรม' + (comp ? comp.name : '') + ' ระดับ' + r.level,
+            line2Position: (schoolText ? schoolText + '   ครูผู้ฝึกสอนนักเรียน' : 'ครูผู้ฝึกสอนนักเรียน'),
+            line3Activity: line3Text,
             fitSingleLine: true,
           });
         });
@@ -4564,7 +4634,7 @@
         : '') +
       errHtml +
       formBody +
-      '<div style="margin-top:14px;padding:9px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#475569;">🔒 เพื่อความปลอดภัย ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</div>';
+      '<div style="margin-top:14px;padding:9px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#475569;">🔒 เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</div>';
   }
 
   function bindLoginInteractiveEvents(isModal, activeRoleTab, showHub) {
@@ -4857,15 +4927,22 @@
   }
 
   // Bind global header/sidebar controls
-  document.addEventListener('click', function () {
-    if (state.topLoginMenuOpen) {
-      state.topLoginMenuOpen = false;
-      renderLayoutChrome();
-    }
-  });
+  document.addEventListener('pointerdown', function (e) {
+    if (!state.topLoginMenuOpen) return;
+    const wrap = document.getElementById('topbarLoginWrap');
+    if (wrap && e.target && wrap.contains(e.target)) return;
+    state.topLoginMenuOpen = false;
+    renderLayoutChrome();
+  }, true);
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && state.loginModalOpen) {
-      closeLoginModal();
+    if (e.key === 'Escape') {
+      if (state.topLoginMenuOpen) {
+        state.topLoginMenuOpen = false;
+        renderLayoutChrome();
+      }
+      if (state.loginModalOpen) {
+        closeLoginModal();
+      }
     }
   });
   document.getElementById('btnMobileMenu').onclick = function () { state.mobileMenuOpen = !state.mobileMenuOpen; renderLayoutChrome(); };

@@ -1800,6 +1800,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(true);
   const [topLoginMenuOpen, setTopLoginMenuOpen] = useState<boolean>(false);
+  const topLoginMenuRef = useRef<HTMLDivElement | null>(null);
   const [postLoginRedirect, setPostLoginRedirect] = useState<string | null>(null);
 
   // ---------------- Print / PDF Preview Modal (Real PDF + Direct Print + HTML Export) ----------------
@@ -2849,6 +2850,27 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [loginModalOpen]);
+
+  useEffect(() => {
+    if (!topLoginMenuOpen) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (topLoginMenuRef.current && target && !topLoginMenuRef.current.contains(target)) {
+        setTopLoginMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setTopLoginMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [topLoginMenuOpen]);
 
   const getDocumentEndpoint = (key: DocumentKey, download = false, version = ''): string => {
     const base = getAppApiUrl(`/documents/${key}/file`);
@@ -4056,9 +4078,6 @@ export default function App() {
             <div><strong>ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
             <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
             <div><strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
-            <div style="margin-top: 4px; padding-top: 4px; color: #0c4a6e;">
-              <strong>ชื่อผู้ใช้:</strong> ${escapeHtml(jdg.username || '-')} | <strong>สถานะรหัสผ่าน:</strong> เข้ารหัสปลอดภัยในระบบ
-            </div>
           </div>
 
           <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; background: rgba(255,255,255,0.6); padding: 4px; border-radius: 6px;">
@@ -4097,16 +4116,74 @@ export default function App() {
         cert.line3Activity ||
         `เป็นกรรมการตัดสินกิจกรรมการ${cert.activityName || ''} ${cert.levelName || ''}`.trim();
 
-      const fitLine3FontSize = (text: string, basePt = 13.5, minPt = 9.5) => {
-        const len = String(text || '').trim().length;
-        if (len <= 48) return basePt;
-        const scaled = basePt - (len - 48) * 0.08;
+      const getVisibleGlyphLen = (text: string) =>
+        String(text || '')
+          .trim()
+          .replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length;
+
+      const scaleLinePt = (text: string, basePt: number, startScaleVisibleLen: number, minPt: number) => {
+        const vLen = getVisibleGlyphLen(text);
+        if (vLen <= startScaleVisibleLen) return basePt;
+        const scaled = basePt - (vLen - startScaleVisibleLen) * 0.1;
         return Math.max(minPt, Number(scaled.toFixed(1)));
       };
 
-      const line3FontPt = cert.fitSingleLine
-        ? fitLine3FontSize(line3Activity, 13.5, 9.5)
-        : 13.5;
+      const splitLongLine3 = (text: string): [string, string] => {
+        const trimmed = String(text || '').trim();
+        const levelIdx = trimmed.lastIndexOf(' ระดับ');
+        if (levelIdx > 0) {
+          return [trimmed.slice(0, levelIdx).trim(), trimmed.slice(levelIdx + 1).trim()];
+        }
+        const compIdx = trimmed.indexOf(' การแข่งขัน');
+        if (compIdx > 0 && trimmed.length > 60) {
+          return [trimmed.slice(0, compIdx).trim(), trimmed.slice(compIdx + 1).trim()];
+        }
+        const mid = Math.floor(trimmed.length / 2);
+        let splitIdx = trimmed.lastIndexOf(' ', mid);
+        if (splitIdx <= 0) splitIdx = trimmed.indexOf(' ', mid);
+        if (splitIdx > 0) {
+          return [trimmed.slice(0, splitIdx).trim(), trimmed.slice(splitIdx + 1).trim()];
+        }
+        return [trimmed.slice(0, mid), trimmed.slice(mid)];
+      };
+
+      const visibleLine3Len = getVisibleGlyphLen(line3Activity);
+      const isFourLineMode = Boolean(cert.fitSingleLine) && visibleLine3Len > 82;
+
+      let containerGapPx = 10;
+      let line1FontPt = 19;
+      let line2FontPt = 14;
+      let line12LineHeight = 1.4;
+      let line3BlockHtml = '';
+
+      if (isFourLineMode) {
+        containerGapPx = 5;
+        line1FontPt = 17;
+        line2FontPt = 13;
+        line12LineHeight = 1.3;
+        const [partA, partB] = splitLongLine3(line3Activity);
+        const partAPt = scaleLinePt(partA, 12.2, 68, 10.2);
+        const partBPt = scaleLinePt(partB, 12.2, 68, 10.2);
+        line3BlockHtml = `
+          <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 100%; font-weight: 600; color: #0f172a; line-height: 1.32;">
+            <div style="font-size: ${partAPt}pt; white-space: nowrap; max-width: 100%;">${escapeHtml(partA)}</div>
+            <div style="font-size: ${partBPt}pt; white-space: nowrap; max-width: 100%;">${escapeHtml(partB)}</div>
+          </div>
+        `;
+      } else {
+        const line3FontPt = cert.fitSingleLine
+          ? scaleLinePt(line3Activity, 13.5, 56, 11.8)
+          : 13.5;
+        line3BlockHtml = `
+          <div style="${
+            cert.fitSingleLine
+              ? `font-size: ${line3FontPt}pt; white-space: nowrap; max-width: 100%;`
+              : 'font-size: 13.5pt; max-width: 820px;'
+          } font-weight: 600; color: #0f172a; line-height: 1.5;">
+            ${escapeHtml(line3Activity)}
+          </div>
+        `;
+      }
 
       return `
         <div class="page-break" style="width: 297mm; height: 210mm; ${bgFallback} padding: 16mm; position: relative; overflow: hidden; display: flex; justify-content: center;">
@@ -4116,20 +4193,14 @@ export default function App() {
               ? `<div style="position: absolute; top: 4cm; right: 1cm; z-index: 1; font-size: 10pt; font-weight: 600; color: #0f172a; text-align: right;">${escapeHtml(cert.certNumber)}</div>`
               : ''
           }
-          <div style="position: absolute; top: 7.3cm; left: 0; right: 0; width: 100%; z-index: 1; background: transparent; padding: 0 36px; display: flex; flex-direction: column; justify-content: flex-start; align-items: center; text-align: center; gap: 10px;">
-            <div style="font-size: 19pt; font-weight: 700; color: #0f172a; line-height: 1.4;">
+          <div style="position: absolute; top: 7.3cm; left: 0; right: 0; width: 100%; z-index: 1; background: transparent; padding: 0 36px; display: flex; flex-direction: column; justify-content: flex-start; align-items: center; text-align: center; gap: ${containerGapPx}px;">
+            <div style="font-size: ${line1FontPt}pt; font-weight: 700; color: #0f172a; line-height: ${line12LineHeight};">
               ${escapeHtml(line1Name)}
             </div>
-            <div style="font-size: 14pt; font-weight: 700; color: #0f172a; line-height: 1.4;">
+            <div style="font-size: ${line2FontPt}pt; font-weight: 700; color: #0f172a; line-height: ${line12LineHeight};">
               ${escapeHtml(line2Position)}
             </div>
-            <div style="${
-              cert.fitSingleLine
-                ? `font-size: ${line3FontPt}pt; white-space: nowrap; max-width: 100%;`
-                : 'font-size: 13.5pt; max-width: 820px;'
-            } font-weight: 600; color: #0f172a; line-height: 1.5;">
-              ${escapeHtml(line3Activity)}
-            </div>
+            ${line3BlockHtml}
           </div>
         </div>
       `;
@@ -5114,6 +5185,7 @@ export default function App() {
       { no: '๕)', label: 'มารยาทและท่าทาง', maxScore: '๑๐ คะแนน' },
       { no: '๖)', label: 'ความพร้อมเพียงโดยรวม', maxScore: '๑๐ คะแนน' }
     ];
+    const hideCompetitorNames = comp.id === 'comp-10';
     const isAltarGroup7 = !customCompCriteria && comp.id === 'comp-10';
     const altarCriteria = [
       { no: '๑)', label: 'ขั้นตอนกระบวนการการทำงาน', maxScore: '๑๐ คะแนน' },
@@ -5196,7 +5268,7 @@ export default function App() {
               <tr>
                 <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; font-weight: 700;">${idx + 1}</td>
                 <td style="padding: 6px; border: 1px solid #94a3b8;">${escapeHtml(sch ? sch.name : '-')}</td>
-                <td style="padding: 6px; border: 1px solid #94a3b8;">${studentLines}</td>
+                ${hideCompetitorNames ? '' : `<td style="padding: 6px; border: 1px solid #94a3b8;">${studentLines}</td>`}
                 ${criterionCells}
                 <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; font-weight: 700; width: 16mm;">
                   ${formattedScoreText}
@@ -5351,7 +5423,7 @@ export default function App() {
               <tr>
                 <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; font-weight: 700;">${idx + 1}</td>
                 <td style="padding: 6px; border: 1px solid #94a3b8;">${sch ? sch.name : '-'}</td>
-                <td style="padding: 6px; border: 1px solid #94a3b8;">${studentLines}</td>
+                ${hideCompetitorNames ? '' : `<td style="padding: 6px; border: 1px solid #94a3b8;">${studentLines}</td>`}
                 <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; width: 13mm;"></td>
                 <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; width: 14mm;"></td>
                 <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; width: 14mm;"></td>
@@ -5371,7 +5443,7 @@ export default function App() {
             <tr>
               <td style="padding: 8px; border: 1px solid #94a3b8; text-align: center; font-weight: 700;">${idx + 1}</td>
               <td style="padding: 8px; border: 1px solid #94a3b8;">${escapeHtml(sch ? sch.name : '-')}</td>
-              <td style="padding: 8px; border: 1px solid #94a3b8;">${studentLines}</td>
+              ${hideCompetitorNames ? '' : `<td style="padding: 8px; border: 1px solid #94a3b8;">${studentLines}</td>`}
               <td style="padding: 8px; border: 1px solid #94a3b8; text-align: center; font-weight: 700; width: 24mm;">
                 ${formattedScoreText}
               </td>
@@ -5588,7 +5660,7 @@ export default function App() {
             <tr style="background: #d1fae5; color: #064e3b; font-size: 10.5px;">
               <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 10mm;">ที่</th>
               <th style="padding: 6px 6px; border: 1px solid #94a3b8;">โรงเรียน</th>
-              <th style="padding: 6px 6px; border: 1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>
+              ${hideCompetitorNames ? '' : '<th style="padding: 6px 6px; border: 1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>'}
               ${criteriaList
                 .map(
                   (c) =>
@@ -5732,7 +5804,7 @@ export default function App() {
             <tr style="background: #d1fae5; color: #064e3b; font-size: 10.5px;">
               <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 10mm;">ที่</th>
               <th style="padding: 6px 6px; border: 1px solid #94a3b8;">โรงเรียน</th>
-              <th style="padding: 6px 6px; border: 1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>
+              ${hideCompetitorNames ? '' : '<th style="padding: 6px 6px; border: 1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>'}
               <th style="padding: 6px 3px; border: 1px solid #94a3b8;">๑) กระบวนการ<br/>(๑๐)</th>
               <th style="padding: 6px 3px; border: 1px solid #94a3b8;">๒) ชนิด/เครื่องบูชา<br/>(๒๐)</th>
               <th style="padding: 6px 3px; border: 1px solid #94a3b8;">๓) ประณีต/ดอกไม้<br/>(๓๐)</th>
@@ -5750,7 +5822,7 @@ export default function App() {
             <tr style="background: #d1fae5; color: #064e3b;">
               <th style="padding: 8px; border: 1px solid #94a3b8; width: 12mm;">ที่</th>
               <th style="padding: 8px; border: 1px solid #94a3b8;">โรงเรียน</th>
-              <th style="padding: 8px; border: 1px solid #94a3b8;">รายชื่อผู้เข้าแข่งขัน</th>
+              ${hideCompetitorNames ? '' : '<th style="padding: 8px; border: 1px solid #94a3b8;">รายชื่อผู้เข้าแข่งขัน</th>'}
               <th style="padding: 8px; border: 1px solid #94a3b8; width: 24mm; text-align: center;">คะแนนรวม<br/>(เต็ม ๑๐๐)</th>
               <th style="padding: 8px; border: 1px solid #94a3b8; width: 42mm; text-align: center;">หมายเหตุ</th>
             </tr>
@@ -5789,7 +5861,7 @@ export default function App() {
               <tbody>
                 ${
                   rowsHtml ||
-                  `<tr><td colspan="${customCompCriteria ? criteriaList.length + 5 : isDharmaTalk || isCeremonialOffering ? '12' : isStorytelling || isFolkSong || isLineDrawing ? '10' : isDharmaEssay || isSaraphanyaChant ? '11' : '5'}" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>`
+                  `<tr><td colspan="${customCompCriteria ? criteriaList.length + (hideCompetitorNames ? 4 : 5) : isDharmaTalk || isCeremonialOffering ? '12' : isAltarGroup7 ? (hideCompetitorNames ? '11' : '12') : isStorytelling || isFolkSong || isLineDrawing ? '10' : isDharmaEssay || isSaraphanyaChant ? '11' : hideCompetitorNames ? '4' : '5'}" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>`
                 }
               </tbody>
             </table>
@@ -5840,6 +5912,7 @@ export default function App() {
         ? [targetLevel]
         : comp.levels;
     const isTwoRound = isTwoRoundCompetition(comp.id);
+    const hideCompetitorNames = comp.id === 'comp-10';
 
     const buildCombinedLevelHtml = (lvl: string) => {
       const levelJudges = judges.filter(
@@ -5927,7 +6000,7 @@ export default function App() {
             <tr style="background: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
               <td style="padding: 6px 4px; border: 1px solid #94a3b8; text-align: center; font-weight: 700;">${idx + 1}</td>
               <td style="padding: 6px 6px; border: 1px solid #94a3b8; font-weight: 600;">${escapeHtml(sch?.name || '-')}</td>
-              <td style="padding: 6px 6px; border: 1px solid #94a3b8; font-size: 11px;">${studentList || '-'}</td>
+              ${hideCompetitorNames ? '' : `<td style="padding: 6px 6px; border: 1px solid #94a3b8; font-size: 11px;">${studentList || '-'}</td>`}
               ${judgeCells}
               <td style="padding: 6px 4px; border: 1px solid #94a3b8; text-align: center; font-weight: 800; color: #065f46;">${avgCell}</td>
               <td style="padding: 6px 4px; border: 1px solid #94a3b8; text-align: center; font-size: 10.5px; font-weight: 700;">${escapeHtml(awardText)}</td>
@@ -5970,7 +6043,7 @@ export default function App() {
                 <tr style="background: #ccfbf1; color: #134e4a;">
                   <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 9mm;">ที่</th>
                   <th style="padding: 6px 6px; border: 1px solid #94a3b8;">โรงเรียน</th>
-                  <th style="padding: 6px 6px; border: 1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>
+                  ${hideCompetitorNames ? '' : '<th style="padding: 6px 6px; border: 1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>'}
                   ${judgeColsHtml}
                   <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 22mm; text-align: center;">คะแนนเฉลี่ย<br/>(เต็ม ๑๐๐)</th>
                   <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 28mm; text-align: center;">อันดับ / ผล</th>
@@ -5979,7 +6052,7 @@ export default function App() {
               <tbody>
                 ${
                   rowsHtml ||
-                  `<tr><td colspan="${Math.max(1, levelJudges.length) + 5}" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>`
+                  `<tr><td colspan="${Math.max(1, levelJudges.length) + (hideCompetitorNames ? 4 : 5)}" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>`
                 }
               </tbody>
             </table>
@@ -8423,10 +8496,6 @@ export default function App() {
                   <div><strong>ระดับ:</strong> {jdg.level}</div>
                   <div><strong>สถานที่:</strong> {sched.venue}</div>
                   <div><strong>เวลา:</strong> {sched.timeRange}</div>
-                  <div className="pt-1 mt-1 text-sky-900">
-                    <div><strong>ชื่อผู้ใช้:</strong> <span className="font-mono">{jdg.username || '-'}</span></div>
-                    <div><strong>รหัสผ่าน:</strong> <span className="font-mono">••••••••</span></div>
-                  </div>
                 </div>
 
                 <div className="relative z-10 text-center text-[12px] font-bold text-sky-800 bg-white/60 rounded-lg py-1">
@@ -8640,7 +8709,17 @@ export default function App() {
         const meta = evalMeta[metaKey] || { status: 'pending', approved: false };
         const hasApprovedScore = Boolean(meta.approved) && Boolean(rankedEntry?.hasScore);
         const medal = getMedalTier(rankedEntry?.score || 0, hasApprovedScore);
-        const awardText = hasApprovedScore ? medal.label : 'เข้าร่วม';
+        const hasMedal =
+          hasApprovedScore &&
+          (medal.label === 'เหรียญทอง' ||
+            medal.label === 'เหรียญเงิน' ||
+            medal.label === 'เหรียญทองแดง');
+        const rankNum = hasApprovedScore ? rankedEntry?.rankNum || 0 : 0;
+        const rankAwardText =
+          rankNum >= 1 && rankNum <= 5 ? getRankAwardLabel(rankNum, false, true) : '';
+        const awardPrefix = hasMedal
+          ? `ได้รับรางวัลระดับ${medal.label}${rankAwardText ? ` ${rankAwardText}` : ''}`
+          : 'ได้เข้าร่วม';
 
         r.students.forEach((st, sIdx) => {
           const seq = allStudentCertSeqMap[`${r.id}__st__${sIdx}`] || certs.length + 1;
@@ -8655,7 +8734,7 @@ export default function App() {
             fitSingleLine: true,
             line1Name: st.name,
             line2Position: sch ? sch.name : '',
-            line3Activity: `ได้${awardText} การแข่งขัน${activityText} ${levelText}`.trim()
+            line3Activity: `${awardPrefix} การแข่งขัน${activityText} ${levelText}`.trim()
           });
         });
       } else if (certRecipientType === 'coach') {
@@ -8663,7 +8742,17 @@ export default function App() {
         const meta = evalMeta[metaKey] || { status: 'pending', approved: false };
         const hasApprovedScore = Boolean(meta.approved) && Boolean(rankedEntry?.hasScore);
         const medal = getMedalTier(rankedEntry?.score || 0, hasApprovedScore);
-        const awardText = hasApprovedScore ? medal.label : 'เข้าร่วม';
+        const hasMedal =
+          hasApprovedScore &&
+          (medal.label === 'เหรียญทอง' ||
+            medal.label === 'เหรียญเงิน' ||
+            medal.label === 'เหรียญทองแดง');
+        const rankNum = hasApprovedScore ? rankedEntry?.rankNum || 0 : 0;
+        const rankAwardText =
+          rankNum >= 1 && rankNum <= 5 ? getRankAwardLabel(rankNum, false, true) : '';
+        const awardPrefix = hasMedal
+          ? `ได้รับรางวัลระดับ${medal.label}${rankAwardText ? ` ${rankAwardText}` : ''}`
+          : 'ได้เข้าร่วม';
         const schoolText = sch ? sch.name : '';
 
         r.coaches.forEach((co, cIdx) => {
@@ -8680,7 +8769,7 @@ export default function App() {
             fitSingleLine: true,
             line1Name: coachLabel,
             line2Position: `${schoolText}   ครูผู้ฝึกสอนนักเรียน`.trim(),
-            line3Activity: `ได้${awardText} การแข่งขัน${activityText} ${levelText}`.trim()
+            line3Activity: `${awardPrefix} การแข่งขัน${activityText} ${levelText}`.trim()
           });
         });
       } else if (certRecipientType === 'director' && sch && !emittedDirectorSchools.has(sch.id)) {
@@ -15195,7 +15284,7 @@ export default function App() {
             <div className="text-2xl font-extrabold text-emerald-800 mt-1">{presentCount} รายการ</div>
           </div>
           <div className="rounded-2xl bg-rose-50/80 p-4 border border-rose-200 shadow-sm">
-            <div className="text-xs font-semibold text-rose-700">แจ้งไม่เข้าร่วม (ตัดเกียรติบัตรแล้ว)</div>
+            <div className="text-xs font-semibold text-rose-700">แจ้งไม่เข้าร่วม</div>
             <div className="text-2xl font-extrabold text-rose-800 mt-1">{absentCount} รายการ</div>
           </div>
         </div>
@@ -15651,7 +15740,7 @@ export default function App() {
               </div>
               <div className="flex items-center gap-2 rounded-xl bg-amber-50/80 border border-amber-200/80 px-3 py-2 text-xs text-amber-800">
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+                <span>เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</span>
               </div>
               <button
                 type="submit"
@@ -15734,7 +15823,7 @@ export default function App() {
                   </div>
                   <div className="flex items-center gap-2 rounded-xl bg-emerald-50/80 border border-emerald-200/80 px-3 py-2 text-xs text-emerald-800">
                     <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+                    <span>เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</span>
                   </div>
                   <button
                     type="submit"
@@ -15910,7 +15999,7 @@ export default function App() {
               </div>
               <div className="flex items-center gap-2 rounded-xl bg-sky-50/80 border border-sky-200/80 px-3 py-2 text-xs text-sky-800">
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+                <span>เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</span>
               </div>
               <button
                 type="submit"
@@ -15964,7 +16053,7 @@ export default function App() {
               </div>
               <div className="flex items-center gap-2 rounded-xl bg-violet-50/80 border border-violet-200/80 px-3 py-2 text-xs text-violet-800">
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+                <span>เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</span>
               </div>
               <button
                 type="submit"
@@ -16018,7 +16107,7 @@ export default function App() {
               </div>
               <div className="flex items-center gap-2 rounded-xl bg-indigo-50/80 border border-indigo-200/80 px-3 py-2 text-xs text-indigo-800">
                 <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>ระบบจะออกจากระบบอัตโนมัติเมื่อปิดเว็บเบราว์เซอร์ เพื่อป้องกันการค้างในระบบ</span>
+                <span>เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</span>
               </div>
               <button
                 type="submit"
@@ -16976,7 +17065,7 @@ export default function App() {
               <span>ออกจากระบบ</span>
             </button>
           ) : (
-            <div className="relative z-50">
+            <div ref={topLoginMenuRef} className="relative z-50">
               <button
                 type="button"
                 onClick={() => setTopLoginMenuOpen((prev) => !prev)}
@@ -16987,12 +17076,7 @@ export default function App() {
                 <ChevronDown className="w-3.5 h-3.5" />
               </button>
               {topLoginMenuOpen && (
-                <>
-                  <div
-                    className="fixed inset-0 z-40"
-                    onClick={() => setTopLoginMenuOpen(false)}
-                  />
-                  <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-50 space-y-1 text-slate-700">
+                <div className="absolute right-0 mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl p-1.5 z-50 space-y-1 text-slate-700">
                     <button
                       type="button"
                       onClick={() => handleSelectMenu('login-admin')}
@@ -17034,7 +17118,6 @@ export default function App() {
                       <span>ระบบกรรมการ</span>
                     </button>
                   </div>
-                </>
               )}
             </div>
           )}
@@ -17292,73 +17375,71 @@ export default function App() {
             const isSignedIn = authSession.role !== 'guest';
 
             return (
-              <div className="mt-auto pt-5">
-                <div className="pt-4 border-t border-slate-200/80">
-                  <div className="flex items-center justify-between gap-2 px-1.5 mb-2.5">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      สถานะของผู้ใช้
-                    </span>
+              <div className="mt-4 pt-4 border-t border-slate-200/80">
+                <div className="flex items-center justify-between gap-2 px-1.5 mb-2.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    สถานะของผู้ใช้
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      isSignedIn
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
+                        : 'bg-slate-100 text-slate-500 border-slate-200/80'
+                    }`}
+                  >
                     <span
-                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                        isSignedIn
-                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200/80'
-                          : 'bg-slate-100 text-slate-500 border-slate-200/80'
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        isSignedIn ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
                       }`}
-                    >
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          isSignedIn ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
-                        }`}
-                      />
-                      <span>{isSignedIn ? 'ออนไลน์' : 'ผู้เยี่ยมชม'}</span>
-                    </span>
-                  </div>
+                    />
+                    <span>{isSignedIn ? 'ออนไลน์' : 'ผู้เยี่ยมชม'}</span>
+                  </span>
+                </div>
 
-                  <div className="rounded-2xl bg-white border border-slate-200/90 shadow-sm overflow-hidden">
-                    <div className={`h-1.5 w-full bg-gradient-to-r ${roleStyle.bar}`} />
-                    <div className={`p-3.5 bg-gradient-to-b ${roleStyle.headerBg} space-y-3`}>
-                      <div className="flex items-center gap-3">
-                        <div className="relative shrink-0">
-                          <div
-                            className={`w-11 h-11 rounded-2xl bg-gradient-to-br ${roleStyle.avatar} flex items-center justify-center text-white ring-2 ring-white shadow-md`}
-                          >
-                            <RoleIcon className="w-5 h-5" />
-                          </div>
-                          <span
-                            className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-white ${
-                              isSignedIn ? 'bg-emerald-500' : 'bg-slate-300'
-                            }`}
-                          />
+                <div className="rounded-2xl bg-white border border-slate-200/90 shadow-sm overflow-hidden">
+                  <div className={`h-1.5 w-full bg-gradient-to-r ${roleStyle.bar}`} />
+                  <div className={`p-3.5 bg-gradient-to-b ${roleStyle.headerBg} space-y-3`}>
+                    <div className="flex items-center gap-3">
+                      <div className="relative shrink-0">
+                        <div
+                          className={`w-11 h-11 rounded-2xl bg-gradient-to-br ${roleStyle.avatar} flex items-center justify-center text-white ring-2 ring-white shadow-md`}
+                        >
+                          <RoleIcon className="w-5 h-5" />
                         </div>
-
-                        <div className="min-w-0 flex-1">
-                          <div
-                            className="text-[13px] font-extrabold text-slate-800 truncate leading-tight"
-                            title={authSession.displayName}
-                          >
-                            {authSession.displayName}
-                          </div>
-                          <div className="mt-1">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${roleStyle.badge} max-w-full truncate`}
-                            >
-                              {roleStyle.roleLabel}
-                            </span>
-                          </div>
-                        </div>
+                        <span
+                          className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-white ${
+                            isSignedIn ? 'bg-emerald-500' : 'bg-slate-300'
+                          }`}
+                        />
                       </div>
 
-                      {isSignedIn && (
-                        <button
-                          type="button"
-                          onClick={handleLogout}
-                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-50/90 hover:bg-rose-500 text-rose-600 hover:text-white border border-rose-200/90 hover:border-rose-500 px-3 py-2 text-xs font-bold shadow-2xs transition-all duration-150 cursor-pointer"
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className="text-[13px] font-extrabold text-slate-800 truncate leading-tight"
+                          title={authSession.displayName}
                         >
-                          <LogOut className="w-3.5 h-3.5" />
-                          <span>ออกจากระบบ</span>
-                        </button>
-                      )}
+                          {authSession.displayName}
+                        </div>
+                        <div className="mt-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${roleStyle.badge} max-w-full truncate`}
+                          >
+                            {roleStyle.roleLabel}
+                          </span>
+                        </div>
+                      </div>
                     </div>
+
+                    {isSignedIn && (
+                      <button
+                        type="button"
+                        onClick={handleLogout}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-50/90 hover:bg-rose-500 text-rose-600 hover:text-white border border-rose-200/90 hover:border-rose-500 px-3 py-2 text-xs font-bold shadow-2xs transition-all duration-150 cursor-pointer"
+                      >
+                        <LogOut className="w-3.5 h-3.5" />
+                        <span>ออกจากระบบ</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

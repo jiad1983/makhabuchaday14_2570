@@ -281,7 +281,6 @@ button, input, select, textarea {
   padding: 16px;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   overflow-y: auto;
 }
 
@@ -406,8 +405,8 @@ button, input, select, textarea {
 }
 
 .sidebar-account {
-  margin-top: auto;
-  padding-top: 20px;
+  margin-top: 16px;
+  padding-top: 16px;
   border-top: 1px solid #e2e8f0;
 }
 
