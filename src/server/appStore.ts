@@ -6,7 +6,7 @@ import path from 'path';
 export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds', 'documents'] as const;
 export type UploadCategory = (typeof UPLOAD_CATEGORIES)[number];
 
-export const DOCUMENT_KEYS = ['suthibat', 'sitemap', 'schedule'] as const;
+export const DOCUMENT_KEYS = ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation'] as const;
 export type DocumentKey = (typeof DOCUMENT_KEYS)[number];
 
 export interface AppDocumentRecord {
@@ -385,6 +385,26 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
     schedule: {
       key: 'schedule',
       title: '3. กำหนดการ',
+      fileUrl: '',
+      fileName: '',
+      mimeType: '',
+      fileSize: 0,
+      updatedAt: '',
+      visible: true,
+    },
+    orders: {
+      key: 'orders',
+      title: '4. คำสั่ง',
+      fileUrl: '',
+      fileName: '',
+      mimeType: '',
+      fileSize: 0,
+      updatedAt: '',
+      visible: true,
+    },
+    invitation: {
+      key: 'invitation',
+      title: '5. หนังสือเชิญ',
       fileUrl: '',
       fileName: '',
       mimeType: '',

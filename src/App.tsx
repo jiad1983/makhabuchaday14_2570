@@ -269,7 +269,7 @@ type BackgroundKey =
   | 'judgeCardBgUrl'
   | 'certBgUrl';
 
-type DocumentKey = 'suthibat' | 'sitemap' | 'schedule';
+type DocumentKey = 'suthibat' | 'sitemap' | 'schedule' | 'orders' | 'invitation';
 
 interface AppDocumentItem {
   key: DocumentKey;
@@ -305,6 +305,18 @@ const DOCUMENT_META_LIST: Array<{
     orderLabel: 'เอกสารที่ 3',
     title: '3. กำหนดการ',
     subtitle: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด'
+  },
+  {
+    key: 'orders',
+    orderLabel: 'เอกสารที่ 4',
+    title: '4. คำสั่ง',
+    subtitle: 'คำสั่งแต่งตั้งคณะกรรมการดำเนินงาน คณะกรรมการตัดสิน และผู้เกี่ยวข้องในการแข่งขัน'
+  },
+  {
+    key: 'invitation',
+    orderLabel: 'เอกสารที่ 5',
+    title: '5. หนังสือเชิญ',
+    subtitle: 'หนังสือเชิญเข้าร่วมโครงการและส่งนักเรียนเข้าร่วมการแข่งขันสำหรับสถานศึกษา'
   }
 ];
 
@@ -312,7 +324,9 @@ function createDefaultDocuments(): Record<DocumentKey, AppDocumentItem> {
   return {
     suthibat: { key: 'suthibat', title: '1. สูติบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
     sitemap: { key: 'sitemap', title: '2. แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    schedule: { key: 'schedule', title: '3. กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
+    schedule: { key: 'schedule', title: '3. กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    orders: { key: 'orders', title: '4. คำสั่ง', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    invitation: { key: 'invitation', title: '5. หนังสือเชิญ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
   };
 }
 
@@ -13368,16 +13382,16 @@ export default function App() {
           </div>
         </div>
 
-        {/* 1.5 อัปโหลดเอกสารสำหรับดาวน์โหลด (1. สูติบัตร 2. แผนผังจัดงาน 3. กำหนดการ) */}
+        {/* 1.5 อัปโหลดเอกสารสำหรับดาวน์โหลด */}
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
                 <FileDown className="w-5 h-5 text-emerald-600" />
-                <span>อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร" (1. สูติบัตร, 2. แผนผังจัดงาน, 3. กำหนดการ)</span>
+                <span>อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร" (5 รายการ)</span>
               </h3>
               <p className="text-sm text-slate-500 mt-0.5">
-                รองรับไฟล์ PDF และรูปภาพ (PNG, JPG, GIF, WebP) ขนาดไม่เกิน 15 MB พร้อมเลือกเปิด/ซ่อนการแสดงผลแต่ละรายการได้ทันที
+                1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ • 4. คำสั่ง • 5. หนังสือเชิญ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)
               </p>
             </div>
             <button
@@ -16867,7 +16881,7 @@ export default function App() {
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {availableDocs.length > 1 && (
-                    <div className="hidden md:flex items-center gap-1 rounded-xl bg-white/10 p-1">
+                    <div className="hidden md:flex flex-wrap items-center gap-1 rounded-xl bg-white/10 p-1">
                       {availableDocs.map((m) => (
                         <button
                           key={m.key}
