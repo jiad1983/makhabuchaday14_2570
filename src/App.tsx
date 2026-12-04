@@ -2473,6 +2473,7 @@ export default function App() {
   const [showSignupPass, setShowSignupPass] = useState<boolean>(false);
   const [showSignupConfirmPass, setShowSignupConfirmPass] = useState<boolean>(false);
   const [signupConfirmPass, setSignupConfirmPass] = useState<string>('');
+  const [schoolSignupFormKey, setSchoolSignupFormKey] = useState<number>(0);
 
   // Admin: Change Admin credentials form
   const [adminCredForm, setAdminCredForm] = useState({
@@ -2491,6 +2492,24 @@ export default function App() {
     director: '',
     phone: ''
   });
+
+  const resetSchoolSignupForm = () => {
+    setNewSchoolForm({ schoolCode: '', password: '', name: '', director: '', phone: '' });
+    setSignupConfirmPass('');
+    setShowSignupPass(false);
+    setShowSignupConfirmPass(false);
+    setSchoolSignupFormKey((k) => k + 1);
+  };
+
+  const closeLoginModal = () => {
+    setLoginModalOpen(false);
+    setLoginError('');
+    setLoginUser('');
+    setLoginPass('');
+    setShowLoginPass(false);
+    setSchoolAuthMode('login');
+    resetSchoolSignupForm();
+  };
 
   // Registration form (สมัครแข่งขัน)
   const [regForm, setRegForm] = useState<{
@@ -2874,7 +2893,7 @@ export default function App() {
     if (!loginModalOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setLoginModalOpen(false);
+        closeLoginModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -3373,6 +3392,8 @@ export default function App() {
       setLoginUser('');
       setLoginPass('');
       setShowLoginPass(false);
+      setSchoolAuthMode('login');
+      resetSchoolSignupForm();
       setTopLoginMenuOpen(false);
       setMobileMenuOpen(false);
       if (menuId === 'login-admin') {
@@ -3504,6 +3525,8 @@ export default function App() {
       setLoginUser('');
       setLoginPass('');
       setShowLoginPass(false);
+      resetSchoolSignupForm();
+      setSchoolAuthMode('login');
       const fallbackMenu =
         nextRole === 'admin'
           ? 'admin-manage'
@@ -3526,8 +3549,9 @@ export default function App() {
     }
   };
 
-  const handleSchoolSignupSubmit = async (e: React.FormEvent) => {
+  const handleSchoolSignupSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    const formEl = e.currentTarget;
     setLoginError('');
     const code = newSchoolForm.schoolCode.trim();
     const name = newSchoolForm.name.trim();
@@ -3561,10 +3585,9 @@ export default function App() {
         phone: newSchoolForm.phone.trim() || '-',
         password
       });
-      setNewSchoolForm({ schoolCode: '', password: '', name: '', director: '', phone: '' });
-      setSignupConfirmPass('');
-      setShowSignupPass(false);
-      setShowSignupConfirmPass(false);
+      formEl.reset();
+      resetSchoolSignupForm();
+      setSchoolAuthMode('login');
       setPostLoginRedirect(null);
       setLoginModalOpen(false);
       setActiveMenu('register');
@@ -3585,6 +3608,12 @@ export default function App() {
     apiTokenRef.current = '';
     clearStoredSessionToken();
     setStorageStats(null);
+    setLoginError('');
+    setLoginUser('');
+    setLoginPass('');
+    setShowLoginPass(false);
+    setSchoolAuthMode('login');
+    resetSchoolSignupForm();
     setAuthSession({
       role: 'guest',
       userId: null,
@@ -15639,6 +15668,8 @@ export default function App() {
       setLoginUser('');
       setLoginPass('');
       setShowLoginPass(false);
+      setSchoolAuthMode('login');
+      resetSchoolSignupForm();
       setLoginTab(roleKey);
       if (isModalView) {
         setLoginModalView('role');
@@ -15649,6 +15680,8 @@ export default function App() {
 
     const switchToHub = () => {
       setLoginError('');
+      setSchoolAuthMode('login');
+      resetSchoolSignupForm();
       if (isModalView) {
         setLoginModalView('hub');
       } else {
@@ -15662,7 +15695,7 @@ export default function App() {
           <div className={`bg-gradient-to-r ${showHub ? 'from-emerald-600 via-teal-600 to-emerald-700' : currentRoleMeta.headerGrad} px-6 py-5 text-white relative shrink-0`}>
             <button
               type="button"
-              onClick={() => setLoginModalOpen(false)}
+              onClick={closeLoginModal}
               aria-label="ปิดหน้าต่างเข้าสู่ระบบ"
               className="absolute top-4 right-4 rounded-full bg-white/20 hover:bg-white/30 p-2 text-white transition cursor-pointer"
             >
@@ -15702,7 +15735,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setLoginModalOpen(false);
+                  closeLoginModal();
                   handleSelectMenu(roleDefaultMenu);
                 }}
                 className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold cursor-pointer"
@@ -15712,7 +15745,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
-                  setLoginModalOpen(false);
+                  closeLoginModal();
                   void handleLogout();
                 }}
                 className="rounded-xl bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 px-3.5 py-2 text-xs font-bold cursor-pointer"
@@ -15924,6 +15957,7 @@ export default function App() {
                   onClick={() => {
                     setSchoolAuthMode('login');
                     setLoginError('');
+                    resetSchoolSignupForm();
                   }}
                   className={`px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                     schoolAuthMode === 'login' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'
@@ -15936,6 +15970,7 @@ export default function App() {
                   onClick={() => {
                     setSchoolAuthMode('register');
                     setLoginError('');
+                    resetSchoolSignupForm();
                   }}
                   className={`px-4 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
                     schoolAuthMode === 'register' ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-600'
@@ -15997,13 +16032,20 @@ export default function App() {
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleSchoolSignupSubmit} className="space-y-3.5">
+                <form
+                  key={`school-signup-${schoolSignupFormKey}`}
+                  onSubmit={handleSchoolSignupSubmit}
+                  autoComplete="off"
+                  className="space-y-3.5"
+                >
                   <div>
                     <label className="block text-xs font-bold text-slate-600 mb-1">
                       รหัสสถานศึกษา (ใช้เป็น User — โรงเรียนละ 1 User เท่านั้น) *
                     </label>
                     <input
                       type="text"
+                      name="signup-school-code"
+                      autoComplete="off"
                       required
                       value={newSchoolForm.schoolCode}
                       onChange={(e) => {
@@ -16018,6 +16060,8 @@ export default function App() {
                     <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อโรงเรียน *</label>
                     <input
                       type="text"
+                      name="signup-school-name"
+                      autoComplete="off"
                       required
                       value={newSchoolForm.name}
                       onChange={(e) => {
@@ -16035,6 +16079,8 @@ export default function App() {
                       </label>
                       <input
                         type="text"
+                        name="signup-school-director"
+                        autoComplete="off"
                         required
                         value={newSchoolForm.director}
                         onChange={(e) => {
@@ -16052,6 +16098,8 @@ export default function App() {
                       </label>
                       <input
                         type="tel"
+                        name="signup-school-phone"
+                        autoComplete="off"
                         value={newSchoolForm.phone}
                         onChange={(e) => setNewSchoolForm((p) => ({ ...p, phone: e.target.value }))}
                         placeholder="เช่น 08x-xxx-xxxx"
@@ -16065,6 +16113,8 @@ export default function App() {
                       <div className="relative">
                         <input
                           type={showSignupPass ? 'text' : 'password'}
+                          name="signup-school-password"
+                          autoComplete="new-password"
                           required
                           value={newSchoolForm.password}
                           onChange={(e) => {
@@ -16089,6 +16139,8 @@ export default function App() {
                       <div className="relative">
                         <input
                           type={showSignupConfirmPass ? 'text' : 'password'}
+                          name="signup-school-confirm-password"
+                          autoComplete="new-password"
                           required
                           value={signupConfirmPass}
                           onChange={(e) => {
@@ -16109,12 +16161,24 @@ export default function App() {
                       </div>
                     </div>
                   </div>
-                  <button
-                    type="submit"
-                    className="w-full rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
-                  >
-                    สมัครบัญชีโรงเรียนและเข้าสู่ระบบ
-                  </button>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <button
+                      type="submit"
+                      className="flex-1 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
+                    >
+                      สมัครบัญชีโรงเรียนและเข้าสู่ระบบ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLoginError('');
+                        resetSchoolSignupForm();
+                      }}
+                      className="rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold px-4 py-3 text-sm cursor-pointer"
+                    >
+                      ล้างข้อมูล
+                    </button>
+                  </div>
                 </form>
               )}
             </div>
@@ -17098,7 +17162,7 @@ export default function App() {
       {/* Modern Pop-up Modal for Role Login */}
       {loginModalOpen && (
         <div
-          onClick={() => setLoginModalOpen(false)}
+          onClick={closeLoginModal}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-fadeIn"
         >
           <div

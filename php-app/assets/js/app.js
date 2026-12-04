@@ -982,6 +982,8 @@
       state.mobileMenuOpen = false;
       state.loginModalError = '';
       state.loginShowPass = false;
+      state.schoolAuthMode = 'login';
+      if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
       if (menuId === 'login-admin') {
         state.loginTab = 'admin';
         state.loginModalView = 'role';
@@ -1055,6 +1057,10 @@
       const res = await apiCall('logout', {});
       state.activeMenu = 'home';
       state.judgeScoringSchoolFilter = 'all';
+      state.schoolAuthMode = 'login';
+      state.loginModalError = '';
+      state.loginShowPass = false;
+      if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
       showToast(res.message || 'ออกจากระบบเรียบร้อยแล้ว');
       renderAll();
     } catch (err) {
@@ -4643,6 +4649,9 @@
   function closeLoginModal() {
     state.loginModalOpen = false;
     state.loginModalError = '';
+    state.loginShowPass = false;
+    state.schoolAuthMode = 'login';
+    if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
     const container = document.getElementById('modalContainer');
     if (container) container.innerHTML = '';
     renderLayoutChrome();
@@ -4723,13 +4732,16 @@
       : '';
 
     const formBody = activeRoleTab === 'school' && state.schoolAuthMode === 'register'
-      ? '<form id="signupForm" class="stack-sm">' +
-          '<div><label class="field-label">รหัสสถานศึกษา (8 หลัก) *</label><input type="text" class="input" id="suCode" required /></div>' +
-          '<div><label class="field-label">ชื่อโรงเรียน *</label><input type="text" class="input" id="suName" required /></div>' +
-          '<div><label class="field-label">ชื่อผู้อำนวยการโรงเรียน *</label><input type="text" class="input" id="suDir" required /></div>' +
-          '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="suPhone" /></div>' +
-          '<div><label class="field-label">กำหนดรหัสผ่าน (อย่างน้อย 4 ตัว) *</label><input type="password" class="input" id="suPass" required /></div>' +
-          '<button type="submit" class="btn btn-amber" style="width:100%;margin-top:8px;">สมัครสมาชิกและเข้าสู่ระบบ</button>' +
+      ? '<form id="signupForm" class="stack-sm" autocomplete="off">' +
+          '<div><label class="field-label">รหัสสถานศึกษา (8 หลัก) *</label><input type="text" class="input" id="suCode" name="signup-school-code" autocomplete="off" required /></div>' +
+          '<div><label class="field-label">ชื่อโรงเรียน *</label><input type="text" class="input" id="suName" name="signup-school-name" autocomplete="off" required /></div>' +
+          '<div><label class="field-label">ชื่อผู้อำนวยการโรงเรียน *</label><input type="text" class="input" id="suDir" name="signup-school-director" autocomplete="off" required /></div>' +
+          '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="suPhone" name="signup-school-phone" autocomplete="off" /></div>' +
+          '<div><label class="field-label">กำหนดรหัสผ่าน (อย่างน้อย 4 ตัว) *</label><input type="password" class="input" id="suPass" name="signup-school-password" autocomplete="new-password" required /></div>' +
+          '<div class="row-wrap" style="margin-top:8px;">' +
+            '<button type="submit" class="btn btn-amber" style="flex:1;">สมัครสมาชิกและเข้าสู่ระบบ</button>' +
+            '<button type="button" class="btn btn-outline" id="btnResetSignupForm">ล้างข้อมูล</button>' +
+          '</div>' +
         '</form>'
       : '<form id="loginForm" class="stack-sm">' +
           '<div><label class="field-label">' + (activeRoleTab === 'school' ? 'รหัสสถานศึกษา' : 'ชื่อผู้ใช้ (Username)') + '</label><input type="text" class="input" id="loginUser" required autocomplete="username" placeholder="' + (activeRoleTab === 'school' ? 'เช่น 10112201' : activeRoleTab === 'judge' ? 'เช่น judge1' : activeRoleTab === 'manager' ? 'เช่น manager1' : activeRoleTab === 'registrar' ? 'เช่น reg1' : 'admin') + '" /></div>' +
@@ -4791,6 +4803,8 @@
         state.loginModalView = 'role';
         state.loginModalError = '';
         state.loginShowPass = false;
+        state.schoolAuthMode = 'login';
+        if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
         if (isModal) {
           openLoginModal();
           renderLayoutChrome();
@@ -4810,6 +4824,8 @@
       document.getElementById('btnBackLoginHub').onclick = function () {
         state.loginModalError = '';
         state.loginModalView = 'hub';
+        state.schoolAuthMode = 'login';
+        if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
         if (isModal) {
           openLoginModal();
           renderLayoutChrome();
@@ -4822,12 +4838,14 @@
       document.getElementById('btnSchModeLogin').onclick = function () {
         state.schoolAuthMode = 'login';
         state.loginModalError = '';
+        if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
         if (isModal) openLoginModal();
         else renderAll();
       };
       document.getElementById('btnSchModeReg').onclick = function () {
         state.schoolAuthMode = 'register';
         state.loginModalError = '';
+        if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
         if (isModal) openLoginModal();
         else renderAll();
       };
@@ -4887,9 +4905,22 @@
       };
     }
 
+    if (document.getElementById('btnResetSignupForm')) {
+      document.getElementById('btnResetSignupForm').onclick = function () {
+        state.loginModalError = '';
+        const formEl = document.getElementById('signupForm');
+        if (formEl) formEl.reset();
+        ['suCode', 'suName', 'suDir', 'suPhone', 'suPass'].forEach(function (id) {
+          const el = document.getElementById(id);
+          if (el) el.value = '';
+        });
+      };
+    }
+
     if (document.getElementById('signupForm')) {
       document.getElementById('signupForm').onsubmit = async function (e) {
         e.preventDefault();
+        const formEl = e.target;
         state.loginModalError = '';
         try {
           const res = await apiCall('school_signup', {
@@ -4899,6 +4930,12 @@
             phone: document.getElementById('suPhone').value,
             password: document.getElementById('suPass').value,
           });
+          if (formEl && typeof formEl.reset === 'function') formEl.reset();
+          ['suCode', 'suName', 'suDir', 'suPhone', 'suPass'].forEach(function (id) {
+            const el = document.getElementById(id);
+            if (el) el.value = '';
+          });
+          state.schoolAuthMode = 'login';
           showToast(res.message);
           state.postLoginRedirect = null;
           state.activeMenu = 'register';
