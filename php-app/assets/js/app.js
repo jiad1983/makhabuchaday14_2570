@@ -1857,6 +1857,13 @@
   function renderHome(main) {
     const totalTeams = state.registrations.length;
     const totalStudents = state.registrations.reduce(function (sum, r) { return sum + (Array.isArray(r.students) ? r.students.length : 0); }, 0);
+    const totalCoaches = state.registrations.reduce(function (sum, r) {
+      if (!Array.isArray(r.coaches)) return sum;
+      return sum + r.coaches.filter(function (c) {
+        var name = typeof c === 'string' ? c : (c && c.name ? c.name : '');
+        return String(name).trim().length > 0;
+      }).length;
+    }, 0);
     const approvedCount = Object.values(state.evalMeta).filter(function (m) { return m && m.approved; }).length;
     const bannerBg = safeImg(state.backgrounds.bannerBgUrl);
 
@@ -1899,10 +1906,10 @@
       '<div class="stack">' +
         heroHtml +
         '<div class="grid-4">' +
-          '<div class="kpi-card"><div style="font-size:12px;font-weight:700;color:#64748b;">รายการแข่งขันทั้งหมด</div><div class="kpi-val">10 รายการ</div><div style="font-size:12px;color:#64748b;">ครอบคลุมเดี่ยวและทีม</div></div>' +
-          '<div class="kpi-card"><div style="font-size:12px;font-weight:700;color:#64748b;">สถานศึกษาที่เข้าร่วม</div><div class="kpi-val">' + state.schools.length + ' โรงเรียน</div><div style="font-size:12px;color:#64748b;">ลงทะเบียนแล้ว ' + totalTeams + ' ทีม/ชุด</div></div>' +
-          '<div class="kpi-card"><div style="font-size:12px;font-weight:700;color:#64748b;">ผู้เข้าแข่งขันรวม</div><div class="kpi-val">' + totalStudents + ' คน</div><div style="font-size:12px;color:#64748b;">กรรมการตัดสิน ' + state.judges.length + ' ท่าน</div></div>' +
-          '<div class="kpi-card"><div style="font-size:12px;font-weight:700;color:#64748b;">สถานะรับสมัคร</div><div class="kpi-val">' + (state.registrationOpen ? 'เปิดรับสมัคร' : 'ปิดรับสมัคร') + '</div><div style="font-size:12px;color:#64748b;">อนุมัติผลแล้ว ' + approvedCount + ' ชุด</div></div>' +
+          '<div class="kpi-card kpi-modern kpi-amber"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">รายการแข่งขันทั้งหมด</div><div class="kpi-val">10 <span class="kpi-unit">รายการ</span></div></div><span class="kpi-icon">📋</span></div><div class="kpi-foot"><span class="kpi-dot"></span><span>ครอบคลุมประเภทเดี่ยวและทีม</span></div></div>' +
+          '<div class="kpi-card kpi-modern kpi-emerald"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">สถานศึกษาที่เข้าร่วม</div><div class="kpi-val">' + state.schools.length + ' <span class="kpi-unit">โรงเรียน</span></div></div><span class="kpi-icon">🏫</span></div><div class="kpi-foot"><span class="kpi-dot"></span><span>ลงทะเบียนแล้ว <strong>' + totalTeams + '</strong> ทีม/ชุด</span></div></div>' +
+          '<div class="kpi-card kpi-modern kpi-sky"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">ผู้เข้าแข่งขันรวม</div><div class="kpi-val">' + totalStudents + ' <span class="kpi-unit">คน</span></div></div><span class="kpi-icon">👥</span></div><div class="kpi-foot kpi-foot-wrap"><span><span class="kpi-dot"></span> ครูผู้ฝึกสอน <strong>' + totalCoaches + '</strong> คน</span><span><span class="kpi-dot kpi-dot-indigo"></span> กรรมการ <strong>' + state.judges.length + '</strong> ท่าน</span></div></div>' +
+          '<div class="kpi-card kpi-modern ' + (state.registrationOpen ? 'kpi-violet' : 'kpi-rose') + '"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">สถานะรับสมัคร</div><div class="kpi-val kpi-val-status"><span class="kpi-live-dot"></span>' + (state.registrationOpen ? 'เปิดรับสมัคร' : 'ปิดรับสมัคร') + '</div></div><span class="kpi-icon">' + (state.registrationOpen ? '🔓' : '🔒') + '</span></div><div class="kpi-foot"><span class="kpi-dot"></span><span>อนุมัติผลแล้ว <strong>' + approvedCount + '</strong> ชุด</span></div></div>' +
         '</div>' +
         '<div class="card">' +
           '<h2 style="margin:0 0 16px;font-size:18px;font-weight:800;">✨ ทางลัดเข้าใช้งานระบบ</h2>' +

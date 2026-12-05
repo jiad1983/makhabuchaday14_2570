@@ -6178,6 +6178,14 @@ export default function App() {
       (sum, r) => sum + (Array.isArray(r?.students) ? r.students.length : 0),
       0
     );
+    const totalCoaches = registrations.reduce(
+      (sum, r) =>
+        sum +
+        (Array.isArray(r?.coaches)
+          ? r.coaches.filter((c) => (typeof c === 'string' ? c.trim() : String(c?.name || '').trim()).length > 0).length
+          : 0),
+      0
+    );
     const approvedCount = Object.values(evalMeta).filter((m) => Boolean(m && m.approved)).length;
 
     const safeBannerBg = safeImageUrl(bannerBgUrl);
@@ -6272,57 +6280,115 @@ export default function App() {
         )}
 
         {/* KPI Summary Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">รายการแข่งขันทั้งหมด</span>
-              <span className="p-2 rounded-xl bg-amber-100 text-amber-700">
-                <ListChecks className="w-4 h-4" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="group relative overflow-hidden rounded-2xl bg-white p-5 border border-slate-200/80 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between">
+            <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500" />
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-500">รายการแข่งขันทั้งหมด</div>
+                <div className="mt-2 flex items-baseline gap-1.5">
+                  <span className="text-3xl font-extrabold tracking-tight text-slate-900">10</span>
+                  <span className="text-sm font-semibold text-slate-500">รายการ</span>
+                </div>
+              </div>
+              <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-orange-500 text-white flex items-center justify-center shadow-sm shadow-amber-500/20 shrink-0">
+                <ListChecks className="w-5 h-5" />
               </span>
             </div>
-            <div className="mt-3 text-2xl sm:text-3xl font-bold text-slate-800">10 รายการ</div>
-            <div className="mt-1 text-xs text-slate-500">ครอบคลุมเดี่ยวและทีม</div>
+            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium text-slate-600">
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+              <span>ครอบคลุมประเภทเดี่ยวและทีม</span>
+            </div>
           </div>
 
-          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">สถานศึกษาที่เข้าร่วม</span>
-              <span className="p-2 rounded-xl bg-emerald-100 text-emerald-700">
-                <School className="w-4 h-4" />
+          <div className="group relative overflow-hidden rounded-2xl bg-white p-5 border border-slate-200/80 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between">
+            <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-emerald-400 via-teal-500 to-emerald-500" />
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-500">สถานศึกษาที่เข้าร่วม</div>
+                <div className="mt-2 flex items-baseline gap-1.5">
+                  <span className="text-3xl font-extrabold tracking-tight text-slate-900">{schools.length}</span>
+                  <span className="text-sm font-semibold text-slate-500">โรงเรียน</span>
+                </div>
+              </div>
+              <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 text-white flex items-center justify-center shadow-sm shadow-emerald-500/20 shrink-0">
+                <School className="w-5 h-5" />
               </span>
             </div>
-            <div className="mt-3 text-2xl sm:text-3xl font-bold text-slate-800">{schools.length} โรงเรียน</div>
-            <div className="mt-1 text-xs text-slate-500">ลงทะเบียนแล้ว {totalTeams} ทีม/ชุด</div>
+            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium text-slate-600">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+              <span>ลงทะเบียนแล้ว <strong className="text-slate-800">{totalTeams}</strong> ทีม/ชุด</span>
+            </div>
           </div>
 
-          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">ผู้เข้าแข่งขันรวม</span>
-              <span className="p-2 rounded-xl bg-sky-100 text-sky-700">
-                <Users className="w-4 h-4" />
+          <div className="group relative overflow-hidden rounded-2xl bg-white p-5 border border-slate-200/80 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between">
+            <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-sky-400 via-blue-500 to-indigo-500" />
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-500">ผู้เข้าแข่งขันรวม</div>
+                <div className="mt-2 flex items-baseline gap-1.5">
+                  <span className="text-3xl font-extrabold tracking-tight text-slate-900">{totalStudents}</span>
+                  <span className="text-sm font-semibold text-slate-500">คน</span>
+                </div>
+              </div>
+              <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-sky-400 to-indigo-600 text-white flex items-center justify-center shadow-sm shadow-sky-500/20 shrink-0">
+                <Users className="w-5 h-5" />
               </span>
             </div>
-            <div className="mt-3 text-2xl sm:text-3xl font-bold text-slate-800">{totalStudents} คน</div>
-            <div className="mt-1 text-xs text-slate-500">กรรมการตัดสิน {judges.length} ท่าน</div>
+            <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-slate-600">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                <span>ครูผู้ฝึกสอน <strong className="text-slate-800">{totalCoaches}</strong> คน</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0" />
+                <span>กรรมการ <strong className="text-slate-800">{judges.length}</strong> ท่าน</span>
+              </span>
+            </div>
           </div>
 
-          <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">สถานะรับสมัคร</span>
+          <div className="group relative overflow-hidden rounded-2xl bg-white p-5 border border-slate-200/80 shadow-xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 flex flex-col justify-between">
+            <div
+              className={`absolute inset-x-0 top-0 h-1 bg-gradient-to-r ${
+                registrationOpen
+                  ? 'from-violet-500 via-purple-500 to-fuchsia-500'
+                  : 'from-rose-500 via-red-500 to-rose-600'
+              }`}
+            />
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-slate-500">สถานะรับสมัคร</div>
+                <div className="mt-2 flex items-center gap-2">
+                  <span
+                    className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                      registrationOpen ? 'bg-emerald-500 animate-pulse' : 'bg-rose-500'
+                    }`}
+                  />
+                  <span
+                    className={`text-xl sm:text-2xl font-extrabold tracking-tight ${
+                      registrationOpen ? 'text-slate-900' : 'text-rose-700'
+                    }`}
+                  >
+                    {registrationOpen ? 'เปิดรับสมัคร' : 'ปิดรับสมัคร'}
+                  </span>
+                </div>
+              </div>
               <span
-                className={`p-2 rounded-xl ${
-                  registrationOpen ? 'bg-teal-100 text-teal-700' : 'bg-rose-100 text-rose-700'
+                className={`w-10 h-10 rounded-xl text-white flex items-center justify-center shadow-sm shrink-0 bg-gradient-to-br ${
+                  registrationOpen
+                    ? 'from-violet-500 to-purple-600 shadow-violet-500/20'
+                    : 'from-rose-500 to-red-600 shadow-rose-500/20'
                 }`}
               >
-                {registrationOpen ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                {registrationOpen ? <Unlock className="w-5 h-5" /> : <Lock className="w-5 h-5" />}
               </span>
             </div>
-            <div className="mt-3 text-xl sm:text-2xl font-bold text-slate-800">
-            {registrationOpen ? 'เปิดรับสมัคร' : 'ปิดรับสมัคร'}
+            <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium text-slate-600">
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${registrationOpen ? 'bg-violet-500' : 'bg-rose-500'}`} />
+              <span>อนุมัติผลแล้ว <strong className="text-slate-800">{approvedCount}</strong> ชุด</span>
+            </div>
           </div>
-          <div className="mt-1 text-xs text-slate-500">อนุมัติผลแล้ว {approvedCount} ชุด</div>
         </div>
-      </div>
 
       {/* Quick Navigation Grid */}
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100">
