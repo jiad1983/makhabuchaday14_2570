@@ -86,6 +86,7 @@ if ($bootstrapJson === false) {
         </div>
 
         <div class="topbar-right">
+          <div id="topbarAdminNotifWrap" class="topbar-notif-wrap hidden"></div>
           <div class="session-pill" id="topbarSessionPill">
             <strong id="topbarDisplayName">ผู้เยี่ยมชมทั่วไป</strong>
             <span id="topbarRoleTag">(GUEST)</span>

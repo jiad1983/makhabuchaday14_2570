@@ -53,6 +53,8 @@
     desktopSidebarOpen: true,
     loginMenuExpanded: true,
     topLoginMenuOpen: false,
+    adminNotifOpen: false,
+    adminNotifApprovingKey: null,
     postLoginRedirect: null,
     loginTab: 'school',
     schoolAuthMode: 'login',
@@ -1654,6 +1656,233 @@
   }
 
   // ---------------- Layout Chrome & Navigation ----------------
+  let prevAdminPendingKeys = null;
+
+  function getAdminJudgeNotificationSummary() {
+    const pendingItems = [];
+    let totalCategories = 0;
+    let approvedCategories = 0;
+    let activeWithTeams = 0;
+    let completedOrApprovedWithTeams = 0;
+
+    state.competitions.forEach(function (comp) {
+      (comp.levels || []).forEach(function (lvl) {
+        totalCategories += 1;
+        const normalizedLvl = String(lvl || '').trim();
+        const metaKey = comp.id + '__' + normalizedLvl;
+        const meta = state.evalMeta[metaKey] || state.evalMeta[comp.id + '__' + lvl] || { status: 'pending', approved: false };
+        const isApproved = Boolean(meta.approved);
+        const isJudgeCompleted = Boolean(meta.judgeCompleted);
+        const totalTeams = state.registrations.filter(function (r) {
+          return r.competitionId === comp.id && String(r.level || '').trim() === normalizedLvl;
+        }).length;
+
+        if (totalTeams > 0) {
+          activeWithTeams += 1;
+          if (isApproved || isJudgeCompleted) {
+            completedOrApprovedWithTeams += 1;
+          }
+        }
+        if (isApproved) {
+          approvedCategories += 1;
+        } else if (isJudgeCompleted) {
+          pendingItems.push({
+            metaKey: metaKey,
+            comp: comp,
+            level: lvl,
+            judgeCompletedAt: meta.judgeCompletedAt || '',
+            judgeCompletedBy: meta.judgeCompletedBy || '',
+            totalTeams: totalTeams,
+          });
+        }
+      });
+    });
+
+    pendingItems.sort(function (a, b) {
+      const ta = a.judgeCompletedAt ? (Date.parse(a.judgeCompletedAt) || 0) : 0;
+      const tb = b.judgeCompletedAt ? (Date.parse(b.judgeCompletedAt) || 0) : 0;
+      return tb - ta;
+    });
+
+    return {
+      pendingItems: pendingItems,
+      totalCategories: totalCategories,
+      approvedCategories: approvedCategories,
+      allActiveCompleted: activeWithTeams > 0 && completedOrApprovedWithTeams >= activeWithTeams,
+    };
+  }
+
+  function formatAdminNotifTime(iso) {
+    if (!iso) return '';
+    const ms = Date.parse(iso);
+    if (!isFinite(ms)) return '';
+    try {
+      return new Date(ms).toLocaleString('th-TH', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function checkAdminNewCompletedNotifications() {
+    if (!state.authSession || state.authSession.role !== 'admin') {
+      prevAdminPendingKeys = null;
+      return;
+    }
+    const summary = getAdminJudgeNotificationSummary();
+    const currentKeys = new Set(summary.pendingItems.map(function (i) { return i.metaKey; }));
+    if (prevAdminPendingKeys === null) {
+      prevAdminPendingKeys = currentKeys;
+      return;
+    }
+    const newlyAdded = summary.pendingItems.filter(function (i) { return !prevAdminPendingKeys.has(i.metaKey); });
+    prevAdminPendingKeys = currentKeys;
+    if (newlyAdded.length > 0) {
+      const first = newlyAdded[0];
+      showToast(
+        '🔔 แจ้งเตือน: ประธานกรรมการแจ้งการตัดสินเสร็จสมบูรณ์แล้ว — ' +
+        first.comp.name + ' (' + first.level + ')' +
+        (newlyAdded.length > 1 ? ' และอีก ' + (newlyAdded.length - 1) + ' รายการ' : '')
+      );
+    }
+  }
+
+  function renderTopbarAdminNotif() {
+    const wrap = document.getElementById('topbarAdminNotifWrap');
+    if (!wrap) return;
+    if (!state.authSession || state.authSession.role !== 'admin') {
+      state.adminNotifOpen = false;
+      wrap.classList.add('hidden');
+      wrap.innerHTML = '';
+      return;
+    }
+    wrap.classList.remove('hidden');
+    const summary = getAdminJudgeNotificationSummary();
+    const pendingCount = summary.pendingItems.length;
+
+    const btnHtml = pendingCount > 0
+      ? '<button type="button" id="btnTopAdminNotif" class="topbar-notif-btn has-alerts" aria-label="แจ้งเตือนผลการตัดสินจากประธานกรรมการ">' +
+          '<span class="topbar-notif-dot"></span>' +
+          '<span>🔔</span>' +
+          '<span class="topbar-notif-full">แจ้งตัดสินครบแล้ว</span>' +
+          '<span class="topbar-notif-short">ตัดสินครบ</span>' +
+          '<span class="topbar-notif-count">' + pendingCount + '</span>' +
+          '<span class="topbar-notif-full" style="font-size:11px;">▾</span>' +
+        '</button>'
+      : '<button type="button" id="btnTopAdminNotif" class="topbar-notif-btn" aria-label="แจ้งเตือนผลการตัดสินจากประธานกรรมการ">' +
+          '<span>🔔</span>' +
+          '<span class="topbar-notif-full">แจ้งเตือนผล</span>' +
+          '<span class="topbar-notif-count">0</span>' +
+        '</button>';
+
+    let dropdownHtml = '';
+    if (state.adminNotifOpen) {
+      const listHtml = pendingCount === 0
+        ? '<div style="padding:26px 16px;text-align:center;">' +
+            '<div style="width:40px;height:40px;border-radius:999px;background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;display:flex;align-items:center;justify-content:center;margin:0 auto 8px;font-size:18px;">✓</div>' +
+            '<div style="font-size:12.5px;font-weight:700;color:#334155;">ไม่มีรายการค้างรออนุมัติจากประธานกรรมการ</div>' +
+            '<div style="font-size:11.5px;color:#64748b;margin-top:4px;">อนุมัติประกาศผลแล้ว ' + summary.approvedCategories + ' / ' + summary.totalCategories + ' รายการ</div>' +
+          '</div>'
+        : summary.pendingItems.map(function (item) {
+            const tStr = formatAdminNotifTime(item.judgeCompletedAt);
+            const isApproving = state.adminNotifApprovingKey === item.metaKey;
+            return '<div class="topbar-notif-item">' +
+              '<div class="row-between" style="align-items:flex-start;gap:8px;">' +
+                '<div style="min-width:0;">' +
+                  '<div style="font-size:13px;font-weight:700;color:#0f172a;line-height:1.35;">' + esc(item.comp.name) + '</div>' +
+                  '<div style="font-size:11.5px;color:#475569;margin-top:2px;"><strong style="color:#047857;">' + esc(item.level) + '</strong> • ' + item.totalTeams + ' ทีม</div>' +
+                '</div>' +
+                '<span class="badge badge-emerald" style="flex-shrink:0;font-size:10.5px;">✓ ตัดสินครบทุกโรงเรียน</span>' +
+              '</div>' +
+              '<div class="row-between" style="font-size:11px;color:#64748b;">' +
+                '<span>แจ้งโดย: <strong style="color:#334155;">' + esc(item.judgeCompletedBy || 'ประธานกรรมการตัดสิน') + '</strong></span>' +
+                (tStr ? '<span>' + esc(tStr) + '</span>' : '') +
+              '</div>' +
+              '<div class="row-wrap" style="gap:6px;padding-top:2px;">' +
+                '<button type="button" class="btn btn-outline btn-xs notif-view-btn" data-comp="' + esc(item.comp.id) + '" data-lvl="' + esc(item.level) + '">👁 ดูผลคะแนน</button>' +
+                '<button type="button" class="btn btn-primary btn-xs notif-approve-btn" data-key="' + esc(item.metaKey) + '"' + (isApproving ? ' disabled' : '') + '>' + (isApproving ? '⏳ กำลังอนุมัติ...' : '✓ อนุมัติผลทันที') + '</button>' +
+              '</div>' +
+            '</div>';
+          }).join('');
+
+      dropdownHtml =
+        '<div class="topbar-notif-dropdown" id="topbarAdminNotifDropdown">' +
+          '<div class="topbar-notif-head' + (pendingCount > 0 ? ' has-alerts' : '') + '">' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:13.5px;font-weight:800;color:#0f172a;">🔔 แจ้งเตือนจากประธานกรรมการตัดสิน</div>' +
+              '<div style="font-size:11.5px;color:#475569;margin-top:2px;line-height:1.4;">' +
+                (pendingCount > 0
+                  ? 'มี <strong>' + pendingCount + '</strong> รายการ แจ้งการตัดสินเสร็จสมบูรณ์ครบทุกโรงเรียนแล้ว (รออนุมัติผล)'
+                  : 'ยังไม่มีรายการใหม่ที่ประธานกรรมการแจ้งตัดสินครบและรออนุมัติ') +
+              '</div>' +
+              (summary.allActiveCompleted && pendingCount > 0
+                ? '<div style="margin-top:6px;"><span class="badge badge-emerald" style="font-size:10.5px;">✓ ครบทุกรายการที่มีผู้สมัครแล้ว</span></div>'
+                : '') +
+            '</div>' +
+            '<button type="button" id="btnCloseAdminNotif" class="topbar-notif-close" aria-label="ปิดหน้าต่างแจ้งเตือน">✕</button>' +
+          '</div>' +
+          '<div class="topbar-notif-list">' + listHtml + '</div>' +
+          '<div class="topbar-notif-foot">' +
+            '<span style="color:#64748b;font-weight:600;">อนุมัติแล้ว ' + summary.approvedCategories + '/' + summary.totalCategories + ' รายการ</span>' +
+            '<button type="button" id="btnGoResultsFromNotif" style="border:none;background:transparent;color:#047857;font-weight:800;font-size:12px;cursor:pointer;">ไปหน้าประกาศผลคะแนน ›</button>' +
+          '</div>' +
+        '</div>';
+    }
+
+    wrap.innerHTML = btnHtml + dropdownHtml;
+
+    const btn = document.getElementById('btnTopAdminNotif');
+    if (btn) {
+      btn.onclick = function (e) {
+        e.stopPropagation();
+        state.adminNotifOpen = !state.adminNotifOpen;
+        renderTopbarAdminNotif();
+      };
+    }
+    const closeBtn = document.getElementById('btnCloseAdminNotif');
+    if (closeBtn) {
+      closeBtn.onclick = function (e) {
+        e.stopPropagation();
+        state.adminNotifOpen = false;
+        renderTopbarAdminNotif();
+      };
+    }
+    const goResBtn = document.getElementById('btnGoResultsFromNotif');
+    if (goResBtn) {
+      goResBtn.onclick = function () {
+        state.adminNotifOpen = false;
+        state.resultsApprovalFilter = pendingCount > 0 ? 'pending' : 'all';
+        selectMenu('results');
+      };
+    }
+    wrap.querySelectorAll('.notif-view-btn').forEach(function (el) {
+      el.onclick = function () {
+        const compId = el.getAttribute('data-comp');
+        const lvl = el.getAttribute('data-lvl');
+        state.adminNotifOpen = false;
+        selectMenu('results');
+        openResultsDetailModal(compId, lvl);
+      };
+    });
+    wrap.querySelectorAll('.notif-approve-btn').forEach(function (el) {
+      el.onclick = async function () {
+        const key = el.getAttribute('data-key');
+        if (!key) return;
+        state.adminNotifApprovingKey = key;
+        renderTopbarAdminNotif();
+        try {
+          const res = await apiCall('toggle_approval', { metaKey: key, approved: true });
+          state.adminNotifApprovingKey = null;
+          showToast(res.message || 'อนุมัติผลการแข่งขันเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) {
+          state.adminNotifApprovingKey = null;
+          showToast(err.message || 'ไม่สามารถอนุมัติผลการแข่งขันได้', 'error');
+          renderTopbarAdminNotif();
+        }
+      };
+    });
+  }
+
   function renderLayoutChrome() {
     const role = state.authSession.role;
     const roleText = role === 'judge' ? 'โหมดกรรมการ' : role === 'admin' ? 'โหมดผู้ดูแลระบบ' : role === 'manager' ? 'โหมดผู้จัดการแข่งขัน' : role === 'registrar' ? 'โหมดเจ้าหน้าที่ลงทะเบียน' : role === 'school' ? 'โหมดโรงเรียน' : 'ทั่วไป';
@@ -1662,6 +1891,8 @@
     document.getElementById('topbarDisplayName').textContent = state.authSession.displayName || 'ผู้เยี่ยมชมทั่วไป';
     document.getElementById('topbarRoleTag').textContent = '(' + role.toUpperCase() + ')';
     document.getElementById('sidebarRoleTitle').textContent = 'เมนูหลัก (' + roleText + ')';
+    checkAdminNewCompletedNotifications();
+    renderTopbarAdminNotif();
 
     const authActionsEl = document.getElementById('topbarAuthActions');
     if (role !== 'guest') {
@@ -5106,17 +5337,30 @@
 
   // Bind global header/sidebar controls
   document.addEventListener('pointerdown', function (e) {
-    if (!state.topLoginMenuOpen) return;
-    const wrap = document.getElementById('topbarLoginWrap');
-    if (wrap && e.target && wrap.contains(e.target)) return;
-    state.topLoginMenuOpen = false;
-    renderLayoutChrome();
+    if (state.topLoginMenuOpen) {
+      const wrap = document.getElementById('topbarLoginWrap');
+      if (!wrap || !e.target || !wrap.contains(e.target)) {
+        state.topLoginMenuOpen = false;
+        renderLayoutChrome();
+      }
+    }
+    if (state.adminNotifOpen) {
+      const notifWrap = document.getElementById('topbarAdminNotifWrap');
+      if (!notifWrap || !e.target || !notifWrap.contains(e.target)) {
+        state.adminNotifOpen = false;
+        renderTopbarAdminNotif();
+      }
+    }
   }, true);
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape') {
       if (state.topLoginMenuOpen) {
         state.topLoginMenuOpen = false;
         renderLayoutChrome();
+      }
+      if (state.adminNotifOpen) {
+        state.adminNotifOpen = false;
+        renderTopbarAdminNotif();
       }
       if (state.loginModalOpen) {
         closeLoginModal();
@@ -5239,6 +5483,35 @@
       apiCall('logout', {}).then(function () { renderAll(); }).catch(function () { renderAll(); });
     }
   }
+
+  let lastAdminPollAt = 0;
+  async function pollAdminNotifications() {
+    if (!state.authSession || state.authSession.role !== 'admin') return;
+    if (document.visibilityState !== 'visible') return;
+    const now = Date.now();
+    if (now - lastAdminPollAt < 4000) return;
+    lastAdminPollAt = now;
+    try {
+      const resp = await fetch('api.php?action=bootstrap', {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data && data.ok && data.state && data.state.authSession && data.state.authSession.role === 'admin') {
+        applyServerState(data.state);
+        checkAdminNewCompletedNotifications();
+        renderTopbarAdminNotif();
+      }
+    } catch (_err) {
+      // ignore transient network errors
+    }
+  }
+  setInterval(function () { void pollAdminNotifications(); }, 12000);
+  window.addEventListener('focus', function () { void pollAdminNotifications(); });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') { void pollAdminNotifications(); }
+  });
 
   initBrowserSessionGuard();
   updateCountdown();

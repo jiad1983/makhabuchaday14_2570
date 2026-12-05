@@ -57,7 +57,9 @@ import {
   ClipboardCheck,
   ZoomIn,
   ZoomOut,
-  Megaphone
+  Megaphone,
+  Bell,
+  BellRing
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
@@ -1825,6 +1827,10 @@ export default function App() {
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(true);
   const [topLoginMenuOpen, setTopLoginMenuOpen] = useState<boolean>(false);
   const topLoginMenuRef = useRef<HTMLDivElement | null>(null);
+  const [adminNotifOpen, setAdminNotifOpen] = useState<boolean>(false);
+  const [adminNotifApprovingKey, setAdminNotifApprovingKey] = useState<string | null>(null);
+  const adminNotifRef = useRef<HTMLDivElement | null>(null);
+  const prevAdminPendingKeysRef = useRef<Set<string> | null>(null);
   const [postLoginRedirect, setPostLoginRedirect] = useState<string | null>(null);
 
   // ---------------- Print / PDF Preview Modal (Real PDF + Direct Print + HTML Export) ----------------
@@ -2690,9 +2696,13 @@ export default function App() {
     return initialDraft;
   };
 
-  const applyAppServerState = (srv: Record<string, any> | null | undefined) => {
+  const applyAppServerState = (
+    srv: Record<string, any> | null | undefined,
+    options?: { silentSync?: boolean }
+  ) => {
     if (!srv || typeof srv !== 'object') return;
-    if (srv.authSession && typeof srv.authSession === 'object') {
+    const silentSync = Boolean(options?.silentSync);
+    if (!silentSync && srv.authSession && typeof srv.authSession === 'object') {
       setAuthSession(srv.authSession as AuthSession);
     }
     if (srv.adminCredentials && typeof srv.adminCredentials === 'object') {
@@ -2702,11 +2712,13 @@ export default function App() {
         displayName: String(srv.adminCredentials.displayName || 'ผู้ดูแลระบบ')
       };
       setAdminCredentials(nextAdminCreds);
-      setAdminCredForm((prev) => ({
-        ...prev,
-        newUsername: nextAdminCreds.username || prev.newUsername,
-        newDisplayName: nextAdminCreds.displayName
-      }));
+      if (!silentSync) {
+        setAdminCredForm((prev) => ({
+          ...prev,
+          newUsername: nextAdminCreds.username || prev.newUsername,
+          newDisplayName: nextAdminCreds.displayName
+        }));
+      }
     }
     if (typeof srv.registrationOpen === 'boolean') {
       setRegistrationOpen(srv.registrationOpen);
@@ -2717,7 +2729,9 @@ export default function App() {
         text: String(srv.newsTicker.text || '').trim()
       };
       setNewsTicker(nextTicker);
-      setNewsTickerDraftText(nextTicker.text);
+      if (!silentSync) {
+        setNewsTickerDraftText(nextTicker.text);
+      }
     }
     if (srv.menuPermissions && typeof srv.menuPermissions === 'object') {
       setMenuPermissions((prev) => ({ ...prev, ...srv.menuPermissions }));
@@ -2920,6 +2934,82 @@ export default function App() {
       window.removeEventListener('keydown', handleEscape);
     };
   }, [topLoginMenuOpen]);
+
+  useEffect(() => {
+    if (!adminNotifOpen) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (adminNotifRef.current && target && !adminNotifRef.current.contains(target)) {
+        setAdminNotifOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAdminNotifOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [adminNotifOpen]);
+
+  useEffect(() => {
+    if (authSession.role !== 'admin') {
+      setAdminNotifOpen(false);
+      return;
+    }
+    let cancelled = false;
+    let lastSyncAt = 0;
+
+    const syncAdminState = async () => {
+      const now = Date.now();
+      if (now - lastSyncAt < 4000) return;
+      lastSyncAt = now;
+      try {
+        const headers: Record<string, string> = {};
+        const storedTok = apiTokenRef.current || readStoredSessionToken();
+        if (storedTok) {
+          headers.Authorization = `Bearer ${storedTok}`;
+          headers['X-App-Token'] = storedTok;
+        }
+        const resp = await fetch(getAppApiUrl('/bootstrap'), {
+          credentials: 'include',
+          headers
+        });
+        if (!resp.ok || cancelled) return;
+        const data = await resp.json().catch(() => null);
+        if (!cancelled && data?.ok && data?.state && data.state?.authSession?.role === 'admin') {
+          applyAppServerState(data.state, { silentSync: true });
+        }
+      } catch {
+        // ignore transient network errors during background poll
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncAdminState();
+      }
+    }, 12000);
+
+    const handleFocusOrVis = () => {
+      if (document.visibilityState === 'visible') {
+        void syncAdminState();
+      }
+    };
+
+    window.addEventListener('focus', handleFocusOrVis);
+    document.addEventListener('visibilitychange', handleFocusOrVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', handleFocusOrVis);
+      document.removeEventListener('visibilitychange', handleFocusOrVis);
+    };
+  }, [authSession.role]);
 
   const getDocumentEndpoint = (key: DocumentKey, download = false, version = ''): string => {
     const base = getAppApiUrl(`/documents/${key}/file`);
@@ -3289,6 +3379,132 @@ export default function App() {
     if (authSession.role !== 'judge') return null;
     return judges.find((j) => j.id === authSession.judgeId) || null;
   }, [authSession, judges]);
+
+  const adminJudgeNotificationSummary = useMemo(() => {
+    const pendingItems: Array<{
+      metaKey: string;
+      comp: CompetitionItem;
+      level: string;
+      judgeCompletedAt?: string;
+      judgeCompletedBy?: string;
+      totalTeams: number;
+    }> = [];
+    let totalCategories = 0;
+    let approvedCategories = 0;
+    let activeWithTeams = 0;
+    let completedOrApprovedWithTeams = 0;
+
+    COMPETITIONS.forEach((comp) => {
+      comp.levels.forEach((lvl) => {
+        totalCategories += 1;
+        const normalizedLvl = lvl.trim();
+        const metaKey = `${comp.id}__${normalizedLvl}`;
+        const meta =
+          evalMeta[metaKey] ||
+          evalMeta[`${comp.id}__${lvl}`] || { status: 'pending', approved: false };
+        const isApproved = Boolean(meta.approved);
+        const isJudgeCompleted = Boolean(meta.judgeCompleted);
+        const totalTeams = registrations.filter(
+          (r) => r.competitionId === comp.id && r.level.trim() === normalizedLvl
+        ).length;
+
+        if (totalTeams > 0) {
+          activeWithTeams += 1;
+          if (isApproved || isJudgeCompleted) {
+            completedOrApprovedWithTeams += 1;
+          }
+        }
+        if (isApproved) {
+          approvedCategories += 1;
+        } else if (isJudgeCompleted) {
+          pendingItems.push({
+            metaKey,
+            comp,
+            level: lvl,
+            judgeCompletedAt: meta.judgeCompletedAt,
+            judgeCompletedBy: meta.judgeCompletedBy,
+            totalTeams
+          });
+        }
+      });
+    });
+
+    pendingItems.sort((a, b) => {
+      const ta = a.judgeCompletedAt ? Date.parse(a.judgeCompletedAt) || 0 : 0;
+      const tb = b.judgeCompletedAt ? Date.parse(b.judgeCompletedAt) || 0 : 0;
+      return tb - ta;
+    });
+
+    return {
+      pendingItems,
+      totalCategories,
+      approvedCategories,
+      allActiveCompleted: activeWithTeams > 0 && completedOrApprovedWithTeams >= activeWithTeams
+    };
+  }, [evalMeta, registrations]);
+
+  useEffect(() => {
+    if (authSession.role !== 'admin') {
+      prevAdminPendingKeysRef.current = null;
+      return;
+    }
+    const currentKeys = new Set(
+      adminJudgeNotificationSummary.pendingItems.map((item) => item.metaKey)
+    );
+    if (prevAdminPendingKeysRef.current === null) {
+      prevAdminPendingKeysRef.current = currentKeys;
+      return;
+    }
+    const newlyAdded = adminJudgeNotificationSummary.pendingItems.filter(
+      (item) => !prevAdminPendingKeysRef.current?.has(item.metaKey)
+    );
+    prevAdminPendingKeysRef.current = currentKeys;
+    if (newlyAdded.length > 0) {
+      const first = newlyAdded[0];
+      showToast(
+        `แจ้งเตือน: ประธานกรรมการแจ้งการตัดสินเสร็จสมบูรณ์แล้ว — ${first.comp.name} (${first.level})${
+          newlyAdded.length > 1 ? ` และอีก ${newlyAdded.length - 1} รายการ` : ''
+        }`
+      );
+    }
+  }, [authSession.role, adminJudgeNotificationSummary.pendingItems]);
+
+  const formatAdminNotifTime = (iso?: string): string => {
+    if (!iso) return '';
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return '';
+    try {
+      return new Date(ms).toLocaleString('th-TH', {
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    } catch {
+      return '';
+    }
+  };
+
+  const handleQuickApproveFromNotif = async (metaKey: string) => {
+    if (authSession.role !== 'admin') return;
+    setAdminNotifApprovingKey(metaKey);
+    try {
+      const res = await appApiCall('/admin/approval', { metaKey, approved: true });
+      showToast(res.message || 'อนุมัติผลการแข่งขันเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถอนุมัติผลการแข่งขันได้', 'error');
+    } finally {
+      setAdminNotifApprovingKey(null);
+    }
+  };
+
+  const handleOpenResultFromNotif = (compId: string, level: string) => {
+    setAdminNotifOpen(false);
+    setResultsModalSearch('');
+    setResultsModalMedalFilter('all');
+    setViewingResultTarget({ compId, level });
+    handleSelectMenu('results');
+  };
 
   const allMenuItems = useMemo(() => {
     const getStatusMeta = (id: string) => {
@@ -17420,8 +17636,188 @@ export default function App() {
           </div>
         </div>
 
-        {/* Session Badge & Logout */}
-        <div className="flex items-center gap-2.5">
+        {/* Admin Notification, Session Badge & Logout */}
+        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+          {authSession.role === 'admin' && (
+            <div ref={adminNotifRef} className="relative z-50">
+              <button
+                type="button"
+                onClick={() => setAdminNotifOpen((prev) => !prev)}
+                aria-label="แจ้งเตือนผลการตัดสินจากประธานกรรมการ"
+                className={`inline-flex items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                  adminJudgeNotificationSummary.pendingItems.length > 0
+                    ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-amber-100 shadow-lg ring-2 ring-amber-300/60'
+                    : 'bg-white/15 hover:bg-white/25 text-white border border-white/25'
+                }`}
+              >
+                {adminJudgeNotificationSummary.pendingItems.length > 0 ? (
+                  <>
+                    <span className="relative flex h-2.5 w-2.5 shrink-0">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-600 opacity-85" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-600" />
+                    </span>
+                    <BellRing className="w-4 h-4 shrink-0 text-slate-900" />
+                    <span className="hidden sm:inline font-extrabold">
+                      แจ้งตัดสินครบแล้ว
+                    </span>
+                    <span className="sm:hidden font-extrabold">ตัดสินครบ</span>
+                    <span className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-extrabold shadow-xs">
+                      {adminJudgeNotificationSummary.pendingItems.length}
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0 hidden sm:inline text-slate-800" />
+                  </>
+                ) : (
+                  <>
+                    <Bell className="w-4 h-4 shrink-0" />
+                    <span className="hidden md:inline font-semibold">แจ้งเตือนผล</span>
+                    <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-white/20 text-white text-[10px] font-bold">
+                      0
+                    </span>
+                  </>
+                )}
+              </button>
+
+              {adminNotifOpen && (
+                <div className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-16 sm:top-auto sm:mt-2 sm:w-[430px] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-slate-800 z-50">
+                  <div
+                    className={`px-4 py-3 border-b flex items-start justify-between gap-2 ${
+                      adminJudgeNotificationSummary.pendingItems.length > 0
+                        ? 'bg-gradient-to-r from-amber-50 via-orange-50/70 to-white border-amber-200'
+                        : 'bg-slate-50 border-slate-100'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                        {adminJudgeNotificationSummary.pendingItems.length > 0 ? (
+                          <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
+                        ) : (
+                          <Bell className="w-4 h-4 text-emerald-600 shrink-0" />
+                        )}
+                        <span>แจ้งเตือนจากประธานกรรมการตัดสิน</span>
+                      </div>
+                      <p className="text-[11.5px] text-slate-600 mt-0.5 leading-snug">
+                        {adminJudgeNotificationSummary.pendingItems.length > 0
+                          ? `มี ${adminJudgeNotificationSummary.pendingItems.length} รายการ แจ้งการตัดสินเสร็จสมบูรณ์ครบทุกโรงเรียนแล้ว (รอผู้ดูแลระบบตรวจสอบ/อนุมัติ)`
+                          : 'ยังไม่มีรายการใหม่ที่ประธานกรรมการแจ้งตัดสินครบและรออนุมัติ'}
+                      </p>
+                      {adminJudgeNotificationSummary.allActiveCompleted &&
+                        adminJudgeNotificationSummary.pendingItems.length > 0 && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 text-[10.5px] font-bold">
+                            <CheckCircle2 className="w-3 h-3 shrink-0" />
+                            <span>ครบทุกรายการที่มีผู้สมัครแล้ว</span>
+                          </div>
+                        )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAdminNotifOpen(false)}
+                      aria-label="ปิดหน้าต่างแจ้งเตือน"
+                      className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                    {adminJudgeNotificationSummary.pendingItems.length === 0 ? (
+                      <div className="px-4 py-7 text-center space-y-2">
+                        <div className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto">
+                          <CheckCircle2 className="w-5 h-5" />
+                        </div>
+                        <div className="text-xs font-bold text-slate-700">
+                          ไม่มีรายการค้างรออนุมัติจากประธานกรรมการ
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          อนุมัติประกาศผลแล้ว {adminJudgeNotificationSummary.approvedCategories} /{' '}
+                          {adminJudgeNotificationSummary.totalCategories} รายการ
+                        </div>
+                      </div>
+                    ) : (
+                      adminJudgeNotificationSummary.pendingItems.map((item) => {
+                        const formattedTime = formatAdminNotifTime(item.judgeCompletedAt);
+                        const isApproving = adminNotifApprovingKey === item.metaKey;
+                        return (
+                          <div
+                            key={item.metaKey}
+                            className="px-4 py-3 hover:bg-amber-50/40 transition space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug">
+                                  {item.comp.name}
+                                </div>
+                                <div className="text-[11.5px] text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span className="font-semibold text-emerald-700">{item.level}</span>
+                                  <span>• {item.totalTeams} ทีม</span>
+                                </div>
+                              </div>
+                              <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>ตัดสินครบทุกโรงเรียน</span>
+                              </span>
+                            </div>
+
+                            <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-1">
+                              <span>
+                                แจ้งโดย: <strong className="text-slate-700">{item.judgeCompletedBy || 'ประธานกรรมการตัดสิน'}</strong>
+                              </span>
+                              {formattedTime && <span>{formattedTime}</span>}
+                            </div>
+
+                            <div className="flex items-center gap-2 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenResultFromNotif(item.comp.id, item.level)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>ดูผลคะแนน</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isApproving}
+                                onClick={() => void handleQuickApproveFromNotif(item.metaKey)}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white px-3 py-1.5 text-[11px] font-bold shadow-2xs transition cursor-pointer"
+                              >
+                                {isApproving ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="w-3.5 h-3.5" />
+                                )}
+                                <span>อนุมัติผลทันที</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  <div className="bg-slate-50 border-t border-slate-100 px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      อนุมัติแล้ว {adminJudgeNotificationSummary.approvedCategories}/
+                      {adminJudgeNotificationSummary.totalCategories} รายการ
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminNotifOpen(false);
+                        setResultsApprovalFilter(
+                          adminJudgeNotificationSummary.pendingItems.length > 0 ? 'pending' : 'all'
+                        );
+                        handleSelectMenu('results');
+                      }}
+                      className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                    >
+                      <span>ไปหน้าประกาศผลคะแนน</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-xs">
             <span className="font-bold text-white">{authSession.displayName}</span>
             <span className="text-emerald-100 uppercase">({authSession.role})</span>
