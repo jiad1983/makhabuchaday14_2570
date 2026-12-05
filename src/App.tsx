@@ -8814,8 +8814,10 @@ export default function App() {
 
     const targetSchoolId = isSchool ? authSession.schoolId : selectedSchoolFilter;
 
-    // คำนวณลำดับเลขที่เกียรติบัตรตามประเภทผู้รับทั้งหมดในระบบ (งดออกเกียรติบัตรให้ทีมที่แจ้งไม่เข้าร่วมแข่งขัน)
-    const activeRegistrations = registrations.filter((r) => !absentRegs[r.id]);
+    // คำนวณลำดับเลขที่เกียรติบัตรเฉพาะทีมที่ลงทะเบียนเข้าร่วมแข่งขันหน้างานแล้วเท่านั้น (งดออกเกียรติบัตรให้ทีมที่ยังไม่ลงทะเบียนหรือไม่เข้าร่วม)
+    const activeRegistrations = registrations.filter(
+      (r) => !absentRegs[r.id] && Boolean(checkIns[r.id]?.checkedIn)
+    );
 
     const allStudentCertSeqMap: Record<string, number> = {};
     let studentCounter = 0;
@@ -8852,7 +8854,12 @@ export default function App() {
       const cOk = selectedCompFilter === 'all' ? true : r.competitionId === selectedCompFilter;
       return sOk && cOk;
     });
-    const targetRegs = scopedRegs.filter((r) => !absentRegs[r.id]);
+    const targetRegs = scopedRegs.filter(
+      (r) => !absentRegs[r.id] && Boolean(checkIns[r.id]?.checkedIn)
+    );
+    const pendingCheckinCertCount = scopedRegs.filter(
+      (r) => !absentRegs[r.id] && !checkIns[r.id]?.checkedIn
+    ).length;
 
     const certRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges);
     const certs: CertificateItem[] = [];
@@ -8967,8 +8974,8 @@ export default function App() {
             </h2>
             <p className="text-sm text-slate-500 mt-1">
               {isSchool
-                ? 'เห็นและสามารถดาวน์โหลดได้เฉพาะของโรงเรียนที่ Login เข้าระบบเท่านั้น'
-                : 'ผู้ดูแลระบบสามารถดูและดาวน์โหลดเกียรติบัตรได้ทุกโรงเรียน'}
+                ? 'เห็นและสามารถดาวน์โหลดได้เฉพาะของโรงเรียนที่ Login เข้าระบบ และต้องลงทะเบียนเข้าร่วมแข่งขันหน้างานแล้วเท่านั้น'
+                : 'ผู้ดูแลระบบสามารถดูและดาวน์โหลดเกียรติบัตรได้ทุกโรงเรียน (เฉพาะทีมที่ลงทะเบียนเข้าร่วมแข่งขันหน้างานแล้ว)'}
             </p>
           </div>
           <button
@@ -9036,9 +9043,20 @@ export default function App() {
             </span>
           </div>
 
+          {pendingCheckinCertCount > 0 && (
+            <div className="px-5 py-3 bg-amber-50/90 border-b border-amber-200/80 flex items-center gap-2 text-xs sm:text-sm font-medium text-amber-900">
+              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                มีทีมที่สมัครไว้อีก <strong>{pendingCheckinCertCount}</strong> รายการที่ยังไม่ได้ลงทะเบียนเข้าร่วมแข่งขันหน้างาน (ระบบจะออกเกียรติบัตรให้หลังจากเจ้าหน้าที่ลงทะเบียนยืนยันการเข้าร่วมแข่งขันแล้ว)
+              </span>
+            </div>
+          )}
+
           {certs.length === 0 ? (
             <div className="p-8 text-center text-sm text-slate-400">
-              ไม่พบข้อมูลเกียรติบัตรตามเงื่อนไขที่เลือก
+              {pendingCheckinCertCount > 0
+                ? 'ยังไม่มีรายชื่อที่มีสิทธิ์ออกเกียรติบัตร เนื่องจากทีมที่สมัครไว้ยังไม่ได้ลงทะเบียนเข้าร่วมแข่งขันหน้างาน กรุณาติดต่อเจ้าหน้าที่ลงทะเบียน'
+                : 'ไม่พบข้อมูลเกียรติบัตรตามเงื่อนไขที่เลือก'}
             </div>
           ) : (
             <div className="overflow-x-auto">

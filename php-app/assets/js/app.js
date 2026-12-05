@@ -2606,13 +2606,18 @@
     if (!isAdmin && !isSchool) { main.innerHTML = '<div class="card">กรุณาเข้าสู่ระบบ</div>'; return; }
 
     const activeSchId = isSchool ? state.authSession.schoolId : (state.selectedSchoolFilter || 'all');
-    const regs = state.registrations.filter(function (r) {
-      if (state.absentRegs[r.id]) return false; // Never issue certs for absent teams
+    const scopedRegs = state.registrations.filter(function (r) {
       if (isSchool && r.schoolId !== state.authSession.schoolId) return false;
       if (isAdmin && activeSchId !== 'all' && r.schoolId !== activeSchId) return false;
       if (state.selectedCompFilter !== 'all' && r.competitionId !== state.selectedCompFilter) return false;
       return true;
     });
+    const regs = scopedRegs.filter(function (r) {
+      return isRegCheckedIn(r.id); // Require competition check-in before issuing certificates
+    });
+    const pendingCheckinCount = scopedRegs.filter(function (r) {
+      return !state.absentRegs[r.id] && !isRegCheckedIn(r.id);
+    }).length;
 
     const certRankedLookup = buildRankedEntryLookup();
     const certs = [];
@@ -2702,7 +2707,7 @@
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">🏅 เกียรติบัตรนักเรียน / ครูผู้ฝึกสอน / ผู้บริหารสถานศึกษา</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">พบรายชื่อมีสิทธิ์ออกเกียรติบัตร ' + certs.length + ' ฉบับ</p></div>' +
+          '<div><h2 style="margin:0;">🏅 เกียรติบัตรนักเรียน / ครูผู้ฝึกสอน / ผู้บริหารสถานศึกษา</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">พบรายชื่อมีสิทธิ์ออกเกียรติบัตร ' + certs.length + ' ฉบับ (เฉพาะทีมที่ลงทะเบียนเข้าร่วมแข่งขันหน้างานแล้วเท่านั้น)</p></div>' +
           '<div class="row-wrap">' +
             '<select class="select" style="width:auto;" id="certTypeSel">' +
               '<option value="student"' + (state.certRecipientType === 'student' ? ' selected' : '') + '>เกียรติบัตรนักเรียน</option>' +
@@ -2714,6 +2719,9 @@
             '<button type="button" class="btn btn-amber" id="btnPrintSchoolCert">🖨 พิมพ์เกียรติบัตร (' + certs.length + ' ฉบับ)</button>' +
           '</div>' +
         '</div>' +
+        (pendingCheckinCount > 0
+          ? '<div class="card" style="background:#fffbeb;border-color:#fde68a;color:#92400e;font-size:13px;">⚠ มีทีมที่สมัครไว้อีก <strong>' + pendingCheckinCount + '</strong> รายการที่ยังไม่ได้ลงทะเบียนเข้าร่วมแข่งขันหน้างาน (ระบบจะออกเกียรติบัตรให้หลังจากเจ้าหน้าที่ลงทะเบียนยืนยันการเข้าร่วมแข่งขันแล้ว)</div>'
+          : '') +
       '</div>';
     document.getElementById('certTypeSel').onchange = function (e) { state.certRecipientType = e.target.value; renderAll(); };
     if (document.getElementById('certSchSel')) {
