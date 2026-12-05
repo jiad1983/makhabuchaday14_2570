@@ -993,7 +993,7 @@ switch ($action) {
         }
         jsonResponse(200, [
             'ok' => true,
-            'message' => 'ยกเลิกการลงทะเบียนแข่งขันเรียบร้อยแล้ว',
+            'message' => 'ยกเลิกการสมัครแข่งขันเรียบร้อยแล้ว',
             'state' => buildClientPayload($db, $_SESSION['auth']),
         ]);
     }

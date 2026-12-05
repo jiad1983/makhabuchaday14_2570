@@ -275,11 +275,12 @@
   }
 
   const DOCUMENT_META = [
-    { key: 'suthibat', order: 'เอกสารที่ 1', title: '1. สูติบัตร', desc: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และข้อมูลสำคัญประจำงาน' },
-    { key: 'sitemap', order: 'เอกสารที่ 2', title: '2. แผนผังจัดงาน', desc: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม' },
-    { key: 'schedule', order: 'เอกสารที่ 3', title: '3. กำหนดการ', desc: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด' },
-    { key: 'orders', order: 'เอกสารที่ 4', title: '4. คำสั่ง', desc: 'คำสั่งแต่งตั้งคณะกรรมการดำเนินงาน คณะกรรมการตัดสิน และผู้เกี่ยวข้องในการแข่งขัน' },
-    { key: 'invitation', order: 'เอกสารที่ 5', title: '5. หนังสือเชิญ', desc: 'หนังสือเชิญเข้าร่วมโครงการและส่งนักเรียนเข้าร่วมการแข่งขันสำหรับสถานศึกษา' },
+    { key: 'suthibat', title: '1. สูติบัตร', desc: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และข้อมูลสำคัญประจำงาน' },
+    { key: 'sitemap', title: '2. แผนผังจัดงาน', desc: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม' },
+    { key: 'schedule', title: '3. กำหนดการ', desc: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด' },
+    { key: 'orders', title: '4. คำสั่ง', desc: 'คำสั่งแต่งตั้งคณะกรรมการดำเนินงาน คณะกรรมการตัดสิน และผู้เกี่ยวข้องในการแข่งขัน' },
+    { key: 'invitation', title: '5. หนังสือเชิญ', desc: 'หนังสือเชิญเข้าร่วมโครงการและส่งนักเรียนเข้าร่วมการแข่งขันสำหรับสถานศึกษา' },
+    { key: 'manual', title: '6. คู่มือการใช้ระบบ', desc: 'คู่มือแนะนำขั้นตอนการใช้งานระบบสำหรับโรงเรียน กรรมการ และผู้ที่เกี่ยวข้อง' },
   ];
 
   function formatDocBytes(bytes) {
@@ -1974,7 +1975,7 @@
         '<td>' + esc(stu) + '</td>' +
         '<td style="white-space:nowrap;">' +
           '<button type="button" class="btn btn-outline btn-xs reg-edit" data-id="' + esc(r.id) + '">✏ แก้ไข</button> ' +
-          '<button type="button" class="btn btn-rose btn-xs reg-del" data-id="' + esc(r.id) + '">ยกเลิกการลงทะเบียน</button>' +
+          '<button type="button" class="btn btn-rose btn-xs reg-del" data-id="' + esc(r.id) + '">ยกเลิกการสมัครแข่งขัน</button>' +
         '</td>' +
       '</tr>';
     }).join('');
@@ -2148,7 +2149,7 @@
     main.querySelectorAll('.reg-del').forEach(function (btn) {
       btn.onclick = function () {
         const regId = btn.getAttribute('data-id');
-        openConfirmModal('ยืนยันยกเลิกการลงทะเบียน', 'ต้องการยกเลิกการลงทะเบียนรายการแข่งขันนี้ใช่หรือไม่? (คะแนนที่เกี่ยวข้องจะถูกลบด้วย)', async function () {
+        openConfirmModal('ยืนยันยกเลิกการสมัครแข่งขัน', 'ต้องการยกเลิกการสมัครแข่งขันรายการนี้ใช่หรือไม่? (คะแนนที่เกี่ยวข้องจะถูกลบด้วย)', async function () {
           try {
             const res = await apiCall('delete_registration', { id: regId });
             showToast(res.message);
@@ -2286,7 +2287,7 @@
             return '<div class="card stack" style="justify-content:space-between;' + (isAdmin && !isVisible ? 'border-color:#fecdd3;background:#fff1f2;' : '') + '">' +
               '<div class="stack-sm">' +
                 '<div class="row-between" style="align-items:flex-start;">' +
-                  '<div><div style="font-size:11.5px;font-weight:800;color:#047857;">' + esc(meta.order) + '</div><h3 style="margin:2px 0 0;">' + esc(meta.title) + '</h3></div>' +
+                  '<div><h3 style="margin:2px 0 0;">' + esc(meta.title) + '</h3></div>' +
                   '<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">' +
                     '<span class="badge ' + (hasFile ? 'badge-emerald' : 'badge-slate') + '">' + (hasFile ? 'พร้อมใช้งาน' : 'รออัปโหลด') + '</span>' +
                     (isAdmin ? '<span class="badge ' + (isVisible ? 'badge-sky' : 'badge-rose') + '">' + (isVisible ? '👁 แสดงในเมนู' : '🙈 ซ่อนจากผู้ใช้') + '</span>' : '') +
@@ -2380,7 +2381,7 @@
           '<td>' + esc((r.students || []).map(function (s) { return s.name; }).join(', ')) + '</td>' +
           '<td>' + esc((r.coaches || []).map(function (c) { return typeof c === 'string' ? c : c.name; }).join(', ')) + '</td>' +
           (canModify
-            ? '<td style="white-space:nowrap;"><button type="button" class="btn btn-outline btn-xs bysch-edit" data-id="' + esc(r.id) + '">✏ แก้ไข</button> <button type="button" class="btn btn-rose btn-xs bysch-del" data-id="' + esc(r.id) + '">ยกเลิกการลงทะเบียน</button></td>'
+            ? '<td style="white-space:nowrap;"><button type="button" class="btn btn-outline btn-xs bysch-edit" data-id="' + esc(r.id) + '">✏ แก้ไข</button> <button type="button" class="btn btn-rose btn-xs bysch-del" data-id="' + esc(r.id) + '">ยกเลิกการสมัครแข่งขัน</button></td>'
             : '') +
         '</tr>';
       }).join('');
@@ -2435,7 +2436,7 @@
     main.querySelectorAll('.bysch-del').forEach(function (btn) {
       btn.onclick = function () {
         const regId = btn.getAttribute('data-id');
-        openConfirmModal('ยืนยันยกเลิกการลงทะเบียน', 'ต้องการยกเลิกการลงทะเบียนแข่งขันรายการนี้ใช่หรือไม่?', async function () {
+        openConfirmModal('ยืนยันยกเลิกการสมัครแข่งขัน', 'ต้องการยกเลิกการสมัครแข่งขันรายการนี้ใช่หรือไม่?', async function () {
           try {
             const res = await apiCall('delete_registration', { id: regId });
             showToast(res.message);
@@ -3698,7 +3699,7 @@
 
         '<div class="card stack">' +
           '<div class="row-between">' +
-            '<div><h3 style="margin:0;">📥 อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร"</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ • 4. คำสั่ง • 5. หนังสือเชิญ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)</p></div>' +
+            '<div><h3 style="margin:0;">📥 อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร"</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ • 4. คำสั่ง • 5. หนังสือเชิญ • 6. คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)</p></div>' +
             '<button type="button" class="btn btn-outline btn-xs" id="btnGoDocumentsPage">👁 ไปที่หน้าดาวน์โหลดเอกสาร</button>' +
           '</div>' +
           '<div class="grid-3">' +

@@ -11,7 +11,7 @@ define('EVENT_TITLE_TH', 'งานสัปดาห์ส่งเสริม
 define('EVENT_VENUE_TH', 'วัดหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
 
 define('UPLOAD_CATEGORIES', ['students', 'coaches', 'judges', 'backgrounds', 'documents']);
-define('DOCUMENT_KEYS', ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation']);
+define('DOCUMENT_KEYS', ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation', 'manual']);
 
 function getDefaultDocuments(): array
 {
@@ -59,6 +59,16 @@ function getDefaultDocuments(): array
         'invitation' => [
             'key' => 'invitation',
             'title' => '5. หนังสือเชิญ',
+            'fileUrl' => '',
+            'fileName' => '',
+            'mimeType' => '',
+            'fileSize' => 0,
+            'updatedAt' => '',
+            'visible' => true,
+        ],
+        'manual' => [
+            'key' => 'manual',
+            'title' => '6. คู่มือการใช้ระบบ',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',

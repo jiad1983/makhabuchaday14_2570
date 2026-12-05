@@ -269,7 +269,7 @@ type BackgroundKey =
   | 'judgeCardBgUrl'
   | 'certBgUrl';
 
-type DocumentKey = 'suthibat' | 'sitemap' | 'schedule' | 'orders' | 'invitation';
+type DocumentKey = 'suthibat' | 'sitemap' | 'schedule' | 'orders' | 'invitation' | 'manual';
 
 interface AppDocumentItem {
   key: DocumentKey;
@@ -284,39 +284,38 @@ interface AppDocumentItem {
 
 const DOCUMENT_META_LIST: Array<{
   key: DocumentKey;
-  orderLabel: string;
   title: string;
   subtitle: string;
 }> = [
   {
     key: 'suthibat',
-    orderLabel: 'เอกสารที่ 1',
     title: '1. สูติบัตร',
     subtitle: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และรายชื่อข้อมูลสำคัญประจำงาน'
   },
   {
     key: 'sitemap',
-    orderLabel: 'เอกสารที่ 2',
     title: '2. แผนผังจัดงาน',
     subtitle: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม'
   },
   {
     key: 'schedule',
-    orderLabel: 'เอกสารที่ 3',
     title: '3. กำหนดการ',
     subtitle: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด'
   },
   {
     key: 'orders',
-    orderLabel: 'เอกสารที่ 4',
     title: '4. คำสั่ง',
     subtitle: 'คำสั่งแต่งตั้งคณะกรรมการดำเนินงาน คณะกรรมการตัดสิน และผู้เกี่ยวข้องในการแข่งขัน'
   },
   {
     key: 'invitation',
-    orderLabel: 'เอกสารที่ 5',
     title: '5. หนังสือเชิญ',
     subtitle: 'หนังสือเชิญเข้าร่วมโครงการและส่งนักเรียนเข้าร่วมการแข่งขันสำหรับสถานศึกษา'
+  },
+  {
+    key: 'manual',
+    title: '6. คู่มือการใช้ระบบ',
+    subtitle: 'คู่มือแนะนำขั้นตอนการใช้งานระบบสำหรับโรงเรียน กรรมการ และผู้ที่เกี่ยวข้อง'
   }
 ];
 
@@ -326,7 +325,8 @@ function createDefaultDocuments(): Record<DocumentKey, AppDocumentItem> {
     sitemap: { key: 'sitemap', title: '2. แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
     schedule: { key: 'schedule', title: '3. กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
     orders: { key: 'orders', title: '4. คำสั่ง', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    invitation: { key: 'invitation', title: '5. หนังสือเชิญ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
+    invitation: { key: 'invitation', title: '5. หนังสือเชิญ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    manual: { key: 'manual', title: '6. คู่มือการใช้ระบบ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
   };
 }
 
@@ -6857,7 +6857,7 @@ export default function App() {
                           className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>ยกเลิกการลงทะเบียน</span>
+                          <span>ยกเลิกการสมัครแข่งขัน</span>
                         </button>
                       )}
                     </div>
@@ -7323,9 +7323,6 @@ export default function App() {
                         {isPdf ? <FileText className="w-6 h-6" /> : <ImageIcon className="w-6 h-6" />}
                       </div>
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                          {meta.orderLabel}
-                        </div>
                         <h3 className="text-lg font-extrabold text-slate-800 truncate">{meta.title}</h3>
                       </div>
                     </div>
@@ -7686,7 +7683,7 @@ export default function App() {
                                     className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 px-3 py-1.5 text-xs font-bold transition cursor-pointer"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
-                                    <span>ยกเลิกการลงทะเบียน</span>
+                                    <span>ยกเลิกการสมัครแข่งขัน</span>
                                   </button>
                                 )}
                               </div>
@@ -13417,10 +13414,10 @@ export default function App() {
             <div>
               <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
                 <FileDown className="w-5 h-5 text-emerald-600" />
-                <span>อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร" (5 รายการ)</span>
+                <span>อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร" (6 รายการ)</span>
               </h3>
               <p className="text-sm text-slate-500 mt-0.5">
-                1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ • 4. คำสั่ง • 5. หนังสือเชิญ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)
+                1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ • 4. คำสั่ง • 5. หนังสือเชิญ • 6. คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)
               </p>
             </div>
             <button

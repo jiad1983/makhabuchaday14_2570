@@ -6,7 +6,7 @@ import path from 'path';
 export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds', 'documents'] as const;
 export type UploadCategory = (typeof UPLOAD_CATEGORIES)[number];
 
-export const DOCUMENT_KEYS = ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation'] as const;
+export const DOCUMENT_KEYS = ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation', 'manual'] as const;
 export type DocumentKey = (typeof DOCUMENT_KEYS)[number];
 
 export interface AppDocumentRecord {
@@ -405,6 +405,16 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
     invitation: {
       key: 'invitation',
       title: '5. หนังสือเชิญ',
+      fileUrl: '',
+      fileName: '',
+      mimeType: '',
+      fileSize: 0,
+      updatedAt: '',
+      visible: true,
+    },
+    manual: {
+      key: 'manual',
+      title: '6. คู่มือการใช้ระบบ',
       fileUrl: '',
       fileName: '',
       mimeType: '',
@@ -1608,7 +1618,7 @@ export function createAppStoreRouter(options: {
     delete appState.checkIns[id];
     saveStore(appState);
     removedImages.forEach(deleteUploadIfUnused);
-    res.json({ ok: true, message: 'ยกเลิกการลงทะเบียนแข่งขันเรียบร้อยแล้ว', state: buildClientState(user) });
+    res.json({ ok: true, message: 'ยกเลิกการสมัครแข่งขันเรียบร้อยแล้ว', state: buildClientState(user) });
   });
 
   router.post('/competition/checkin', (req: Request, res: Response) => {
