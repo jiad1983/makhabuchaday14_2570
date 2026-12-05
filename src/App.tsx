@@ -6173,7 +6173,10 @@ export default function App() {
   }, []);
 
   const renderHomePage = () => {
-    const totalTeams = registrations.length;
+    const validSchoolIds = new Set(schools.map((s) => s.id));
+    const registeredSchoolCount = new Set(
+      registrations.map((r) => String(r?.schoolId || '').trim()).filter((id) => validSchoolIds.has(id))
+    ).size;
     const totalStudents = registrations.reduce(
       (sum, r) => sum + (Array.isArray(r?.students) ? r.students.length : 0),
       0
@@ -6317,7 +6320,7 @@ export default function App() {
             </div>
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium text-slate-600">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-              <span>ลงทะเบียนแล้ว <strong className="text-slate-800">{totalTeams}</strong> ทีม/ชุด</span>
+              <span>สมัครแข่งขันแล้ว <strong className="text-slate-800">{registeredSchoolCount}</strong> โรงเรียน</span>
             </div>
           </div>
 
@@ -6385,7 +6388,7 @@ export default function App() {
             </div>
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium text-slate-600">
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${registrationOpen ? 'bg-violet-500' : 'bg-rose-500'}`} />
-              <span>อนุมัติผลแล้ว <strong className="text-slate-800">{approvedCount}</strong> ชุด</span>
+              <span>ประกาศผลคะแนนแล้ว <strong className="text-slate-800">{approvedCount}</strong> ชุด</span>
             </div>
           </div>
         </div>
