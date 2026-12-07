@@ -1845,6 +1845,56 @@ export function createAppStoreRouter(options: {
     res.json({ ok: true, message: msg, state: buildClientState(user) });
   });
 
+  router.post('/school/profile/save', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'school' || !user.schoolId) {
+      res.status(403).json({ ok: false, error: 'เฉพาะบัญชีโรงเรียนที่เข้าสู่ระบบแล้วเท่านั้น' });
+      return;
+    }
+    const idx = appState.schools.findIndex((s) => s.id === user.schoolId);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลโรงเรียนของท่าน' });
+      return;
+    }
+    const name = String(req.body?.name || '').trim().slice(0, 200);
+    const director = String(req.body?.director || '').trim().slice(0, 200);
+    const phone = String(req.body?.phone || '').trim().slice(0, 60);
+    const newPassword = String(req.body?.password || '').trim();
+
+    if (!name || !director) {
+      res.status(400).json({ ok: false, error: 'กรุณากรอกชื่อโรงเรียนและชื่อผู้อำนวยการให้ครบถ้วน' });
+      return;
+    }
+    if (newPassword && newPassword.length < 4) {
+      res.status(400).json({ ok: false, error: 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร' });
+      return;
+    }
+
+    appState.schools[idx] = {
+      ...appState.schools[idx],
+      name,
+      director,
+      phone: phone || '-',
+      passwordHash: newPassword ? hashSecret(newPassword) : appState.schools[idx].passwordHash,
+    };
+
+    const nextUser: AppSessionUser = {
+      ...user,
+      displayName: name,
+    };
+    const nextToken = signAppToken(nextUser);
+    setSessionCookie(req, res, nextToken);
+    saveStore(appState);
+    res.json({
+      ok: true,
+      token: nextToken,
+      message: newPassword
+        ? 'บันทึกข้อมูลโรงเรียนและเปลี่ยนรหัสผ่านเรียบร้อยแล้ว'
+        : 'บันทึกข้อมูลโรงเรียนเรียบร้อยแล้ว',
+      state: buildClientState(nextUser),
+    });
+  });
+
   router.post('/admin/schools/delete', (req: Request, res: Response) => {
     const user = getSessionFromReq(req, true);
     if (user.role !== 'admin') {
@@ -2650,6 +2700,50 @@ export function createAppStoreRouter(options: {
       message: completed
         ? 'แจ้งการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
         : 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/manager/score-complete', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'manager' && user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้จัดการแข่งขันหรือผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const competitionId = String(req.body?.competitionId || '').trim();
+    const level = String(req.body?.level || '').trim();
+    const comp = APP_COMPETITIONS.find((c) => c.id === competitionId);
+    if (!comp || !comp.levels.includes(level)) {
+      res.status(400).json({ ok: false, error: 'รายการแข่งขันหรือระดับชั้นไม่ถูกต้อง' });
+      return;
+    }
+    const metaKey = `${competitionId}__${level}`;
+    const prevMeta = appState.evalMeta[metaKey];
+    if (prevMeta?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันรายการนี้แล้ว' });
+      return;
+    }
+    const completed = Boolean(req.body?.completed);
+    const mgrObj = user.role === 'manager'
+      ? appState.managers.find((m) => m.id === user.userId)
+      : null;
+    const submitterLabel = user.role === 'manager'
+      ? `${mgrObj?.name || user.displayName || 'ผู้จัดการแข่งขัน'} (ผู้จัดการแข่งขัน)`
+      : (user.displayName || 'ผู้ดูแลระบบ');
+
+    appState.evalMeta[metaKey] = {
+      status: prevMeta?.status || 'judging',
+      approved: Boolean(prevMeta?.approved),
+      judgeCompleted: completed,
+      judgeCompletedAt: completed ? new Date().toISOString() : undefined,
+      judgeCompletedBy: completed ? submitterLabel : undefined,
+    };
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: completed
+        ? 'แจ้งอนุมัติประกาศผลคะแนนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
+        : 'ยกเลิกการแจ้งขออนุมัติประกาศผลคะแนนเรียบร้อยแล้ว',
       state: buildClientState(user),
     });
   });

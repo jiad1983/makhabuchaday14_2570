@@ -2653,6 +2653,24 @@ export default function App() {
   // Track which team cards are currently in edit mode after being saved: unlockedScoreCards[regId] = boolean
   const [unlockedScoreCards, setUnlockedScoreCards] = useState<Record<string, boolean>>({});
 
+  // School Settings form (ตั้งค่าข้อมูลโรงเรียน)
+  const [schoolSettingsForm, setSchoolSettingsForm] = useState<{
+    name: string;
+    director: string;
+    phone: string;
+    password: string;
+    confirmPassword: string;
+  }>({
+    name: '',
+    director: '',
+    phone: '',
+    password: '',
+    confirmPassword: ''
+  });
+  const [showSchoolSettingPass, setShowSchoolSettingPass] = useState<boolean>(false);
+  const [isSavingSchoolSettings, setIsSavingSchoolSettings] = useState<boolean>(false);
+  const [isRequestingScoreApproval, setIsRequestingScoreApproval] = useState<boolean>(false);
+
   const buildJudgeDraftForRound = (
     judgeObj: JudgeItem,
     round: SingingRound,
@@ -3375,6 +3393,17 @@ export default function App() {
     return schools.find((s) => s.id === authSession.schoolId) || null;
   }, [authSession, schools]);
 
+  useEffect(() => {
+    if (!currentSchool) return;
+    setSchoolSettingsForm({
+      name: currentSchool.name || '',
+      director: currentSchool.director || '',
+      phone: currentSchool.phone && currentSchool.phone !== '-' ? currentSchool.phone : '',
+      password: '',
+      confirmPassword: ''
+    });
+  }, [currentSchool]);
+
   const currentJudge = useMemo(() => {
     if (authSession.role !== 'judge') return null;
     return judges.find((j) => j.id === authSession.judgeId) || null;
@@ -3543,6 +3572,7 @@ export default function App() {
       { id: 'judge-cert', baseLabel: 'เกียรติบัตรกรรมการ', icon: Award, roles: ['admin', 'manager', 'judge'] },
       { id: 'school-cert', baseLabel: 'เกียรติบัตรนักเรียน/ครู/ผอ.โรงเรียน', icon: Award, roles: ['admin', 'school'] },
       { id: 'school-results', baseLabel: 'ผลคะแนนของโรงเรียน', icon: Trophy, roles: ['admin', 'school'] },
+      { id: 'school-settings', baseLabel: 'ตั้งค่าข้อมูลโรงเรียน', icon: Settings, roles: ['school'] },
       { id: 'results', baseLabel: 'ประกาศผลคะแนน', icon: Trophy, roles: ['guest', 'admin', 'manager', 'judge'] },
       { id: 'competition-checkin', baseLabel: 'ลงทะเบียนเข้าร่วมแข่งขัน', icon: ClipboardCheck, roles: ['admin', 'manager', 'registrar'] },
       { id: 'score-entry', baseLabel: 'บันทึกผลคะแนนการแข่งขัน', icon: Edit3, roles: ['admin', 'manager'] },
@@ -3682,7 +3712,7 @@ export default function App() {
       ],
       manager: MANAGER_ALLOWED_MENUS,
       registrar: REGISTRAR_ALLOWED_MENUS,
-      school: ['register', 'by-school', 'by-activity', 'student-card', 'coach-card', 'school-cert', 'school-results', 'competitions', 'schedule', 'documents'],
+      school: ['register', 'by-school', 'by-activity', 'student-card', 'coach-card', 'school-cert', 'school-results', 'school-settings', 'competitions', 'schedule', 'documents'],
       judge: ['judge-card', 'judge-cert', 'judge-scoring', 'judge-absent', 'results', 'competitions', 'schedule', 'documents']
     };
     const allowed = roleAllowedMenus[role] || [];
@@ -4646,6 +4676,123 @@ export default function App() {
   };
 
   /**
+   * สร้างใบประกาศผลลำดับ 1-5 ของทุกกิจกรรม (สำหรับจัดลำดับเข้ารับโล่รางวัล)
+   */
+  const handlePrintTop5TrophyReport = () => {
+    const canViewStaffResults = authSession.role === 'admin' || authSession.role === 'manager';
+    if (!canViewStaffResults) {
+      showToast('คำสั่งนี้ใช้ได้เฉพาะผู้ดูแลระบบและผู้จัดการแข่งขันเท่านั้น', 'error');
+      return;
+    }
+    const sections: string[] = [];
+    let totalWinners = 0;
+
+    COMPETITIONS.forEach((comp) => {
+      comp.levels.forEach((level) => {
+        const normalizedLevel = level.trim();
+        const metaKey = `${comp.id}__${normalizedLevel}`;
+        const meta =
+          evalMeta[metaKey] ||
+          evalMeta[`${comp.id}__${level}`] || { status: 'pending', approved: false };
+        if (!meta.approved && !canViewStaffResults) return;
+
+        const rankedList = buildCompetitionRankedList(
+          comp.id,
+          level,
+          registrations,
+          scores,
+          roundScores,
+          absentRegs,
+          recusedJudges
+        );
+        const top5 = rankedList.filter(
+          (entry) =>
+            !entry.isAbsent &&
+            entry.hasScore &&
+            entry.rankNum !== null &&
+            entry.rankNum >= 1 &&
+            entry.rankNum <= 5
+        );
+        if (top5.length === 0) return;
+
+        totalWinners += top5.length;
+        const rowsHtml = top5
+          .map((entry, idx) => {
+            const sch = schools.find((s) => s.id === entry.reg.schoolId);
+            const medal = getMedalTier(entry.score, true);
+            const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
+            const studentNames = entry.reg.students.map((s) => s.name).join(', ') || '-';
+            return `
+              <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#92400e;">${entry.rankNum}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">${entry.score.toFixed(2)}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:${medal.printColor};">${escapeHtml(medal.label)}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;color:#64748b;">☐ พร้อมรับโล่</td>
+              </tr>
+            `;
+          })
+          .join('');
+
+        sections.push(`
+          <div style="margin-bottom:18px;break-inside:avoid;">
+            <div style="background:#fef3c7;color:#78350f;padding:8px 12px;border:1px solid #fcd34d;border-bottom:none;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;">
+              <div><strong>${escapeHtml(comp.name)}</strong> — ระดับ: <strong>${escapeHtml(level)}</strong></div>
+              <div style="font-size:11px;font-weight:700;color:${meta.approved ? '#047857' : '#b45309'};">
+                ${meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)'}
+              </div>
+            </div>
+            <table style="width:100%;border-collapse:collapse;font-size:12px;">
+              <thead>
+                <tr style="background:#f8fafc;color:#334155;">
+                  <th style="padding:7px 6px;border:1px solid #cbd5e1;width:44px;text-align:center;">ลำดับ</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:130px;text-align:left;">รางวัล</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:68px;text-align:right;">คะแนน</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:90px;text-align:center;">เหรียญรางวัล</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:96px;text-align:center;">จัดลำดับรับโล่</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        `);
+      });
+    });
+
+    if (sections.length === 0) {
+      showToast(
+        canViewStaffResults
+          ? 'ยังไม่มีผลคะแนนลำดับที่ 1–5 ในระบบ'
+          : 'ยังไม่มีรายการที่อนุมัติประกาศผลคะแนนลำดับที่ 1–5',
+        'error'
+      );
+      return;
+    }
+
+    const bodyHtml = `
+      <div style="width:210mm;min-height:297mm;background:white;padding:22px;border:1px solid #e2e8f0;">
+        <div style="text-align:center;border-bottom:2px solid #d97706;padding-bottom:12px;margin-bottom:16px;">
+          <h2 style="margin:0;color:#78350f;font-size:18px;">ใบประกาศผลรางวัลลำดับที่ 1–5 ทุกกิจกรรม (สำหรับจัดลำดับเข้ารับโล่รางวัล)</h2>
+          <div style="font-size:14px;font-weight:700;margin-top:4px;color:#0f172a;">${escapeHtml(EVENT_TITLE_TH)}</div>
+          <div style="font-size:12px;color:#475569;margin-top:3px;">จำนวนกิจกรรมที่มีผลรางวัล: ${sections.length} รายการ • รวมผู้รับรางวัลลำดับ 1–5 จำนวน ${totalWinners} ทีม</div>
+        </div>
+        ${sections.join('')}
+      </div>
+    `;
+
+    const res = openPrintableDocument(
+      'ใบประกาศผลลำดับที่ 1-5 ทุกกิจกรรม (จัดลำดับรับโล่รางวัล)',
+      bodyHtml,
+      'A4 portrait'
+    );
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  /**
    * เปิดหน้าต่างพิมพ์ / ดาวน์โหลด PDF ตารางการแข่งขันและสถานที่แข่งขัน (แยกตามกิจกรรมและระดับชั้น)
    */
   const handlePrintSchedulePdf = (targetCompId = 'all', targetLevel = 'ทั้งหมด') => {
@@ -5205,11 +5352,15 @@ export default function App() {
           silver,
           bronze,
           participant,
+          scoredCount: scoreCount,
           totalMedals: gold + silver + bronze,
           avgScore: scoreCount > 0 ? scoreSum / scoreCount : 0
         };
       })
       .sort((a, b) => {
+        const aHas = a.scoredCount > 0 ? 1 : 0;
+        const bHas = b.scoredCount > 0 ? 1 : 0;
+        if (bHas !== aHas) return bHas - aHas;
         if (b.gold !== a.gold) return b.gold - a.gold;
         if (b.silver !== a.silver) return b.silver - a.silver;
         if (b.bronze !== a.bronze) return b.bronze - a.bronze;
@@ -5217,11 +5368,18 @@ export default function App() {
         return b.avgScore - a.avgScore;
       });
 
-    const rowsHtml = standings
+    const hasAnyAnnouncedResults = standings.some((item) => item.scoredCount > 0);
+    let nextRank = 1;
+    const rankedStandings = standings.map((item) => ({
+      ...item,
+      rank: hasAnyAnnouncedResults && item.scoredCount > 0 ? nextRank++ : null
+    }));
+
+    const rowsHtml = rankedStandings
       .map(
         (item, idx) => `
           <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
-            <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">${idx + 1}</td>
+            <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">${item.rank !== null ? item.rank : '-'}</td>
             <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;">${escapeHtml(item.sch.name)}</td>
             <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#b45309;">${item.gold}</td>
             <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#475569;">${item.silver}</td>
@@ -5238,7 +5396,11 @@ export default function App() {
         <div style="text-align:center;border-bottom:2px solid #059669;padding-bottom:12px;margin-bottom:16px;">
           <h2 style="margin:0;color:#064e3b;font-size:18px;">ตารางสรุปเหรียญรางวัลรวมทุกโรงเรียน</h2>
           <div style="font-size:14px;font-weight:700;margin-top:3px;">${escapeHtml(EVENT_TITLE_TH)}</div>
-          <div style="font-size:12px;color:#475569;margin-top:2px;">เฉพาะรายการที่ผู้ดูแลระบบอนุมัติประกาศผลแล้ว</div>
+          <div style="font-size:12px;color:#475569;margin-top:2px;">${
+            hasAnyAnnouncedResults
+              ? 'เฉพาะรายการที่ผู้ดูแลระบบอนุมัติประกาศผลแล้ว'
+              : 'ยังไม่มีการตัดสินผลคะแนนและอนุมัติประกาศผล (ยังไม่จัดอันดับ)'
+          }</div>
         </div>
         <table style="width:100%;border-collapse:collapse;font-size:12px;">
           <thead>
@@ -9621,22 +9783,33 @@ export default function App() {
           participant,
           absentCount,
           pendingCount,
+          scoredCount,
           totalMedals: gold + silver + bronze,
           avgScore: scoredCount > 0 ? scoreSum / scoredCount : 0
         };
       })
       .sort((a, b) => {
+        const aHas = a.scoredCount > 0 ? 1 : 0;
+        const bHas = b.scoredCount > 0 ? 1 : 0;
+        if (bHas !== aHas) return bHas - aHas;
         if (b.gold !== a.gold) return b.gold - a.gold;
         if (b.silver !== a.silver) return b.silver - a.silver;
         if (b.bronze !== a.bronze) return b.bronze - a.bronze;
         if (b.totalMedals !== a.totalMedals) return b.totalMedals - a.totalMedals;
-        return b.avgScore - a.avgScore;
+        if (b.avgScore !== a.avgScore) return b.avgScore - a.avgScore;
+        return a.sch.name.localeCompare(b.sch.name, 'th');
       });
 
-    const focusStandingIndex = focusSchool
-      ? schoolStandings.findIndex((item) => item.sch.id === focusSchool.id)
-      : -1;
-    const focusStats = focusStandingIndex >= 0 ? schoolStandings[focusStandingIndex] : null;
+    const hasAnyAnnouncedResults = schoolStandings.some((item) => item.scoredCount > 0);
+    let nextMedalRank = 1;
+    const rankedSchoolStandings = schoolStandings.map((item) => ({
+      ...item,
+      rank: hasAnyAnnouncedResults && item.scoredCount > 0 ? nextMedalRank++ : null
+    }));
+
+    const focusStats = focusSchool
+      ? rankedSchoolStandings.find((item) => item.sch.id === focusSchool.id) || null
+      : null;
 
     const focusRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges);
     const focusDetails = focusSchool
@@ -9686,7 +9859,7 @@ export default function App() {
       return d.medalCategory === medalSummaryFilter;
     });
 
-    const filteredStandings = schoolStandings.filter((item) => {
+    const filteredStandings = rankedSchoolStandings.filter((item) => {
       const q = medalStandingsSearch.trim().toLowerCase();
       if (!q) return true;
       return `${item.sch.name} ${item.sch.schoolCode}`.toLowerCase().includes(q);
@@ -9807,7 +9980,7 @@ export default function App() {
                 <div className="rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2 text-center">
                   <div className="text-[11px] font-semibold text-amber-700">อันดับเหรียญรวม</div>
                   <div className="text-base font-extrabold text-amber-900">
-                    {focusStandingIndex >= 0 ? `อันดับที่ ${focusStandingIndex + 1}` : '-'}
+                    {focusStats.rank !== null ? `อันดับที่ ${focusStats.rank}` : 'ยังไม่จัดอันดับ'}
                   </div>
                 </div>
                 <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-center">
@@ -10008,7 +10181,9 @@ export default function App() {
                   ตารางอันดับเหรียญรางวัลรวมทุกโรงเรียน ({filteredStandings.length} โรงเรียน)
                 </div>
                 <div className="text-xs text-slate-500">
-                  เรียงลำดับตามจำนวน เหรียญทอง &gt; เหรียญเงิน &gt; เหรียญทองแดง &gt; คะแนนเฉลี่ย
+                  {hasAnyAnnouncedResults
+                    ? 'เรียงลำดับตามจำนวน เหรียญทอง > เหรียญเงิน > เหรียญทองแดง > คะแนนเฉลี่ย'
+                    : 'ยังไม่มีการตัดสินผลคะแนนและประกาศผล ระบบจะจัดอันดับเมื่อมีรายการที่อนุมัติประกาศผลแล้ว'}
                 </div>
               </div>
 
@@ -10023,6 +10198,13 @@ export default function App() {
                 />
               </div>
             </div>
+
+            {!hasAnyAnnouncedResults && (
+              <div className="mx-5 mt-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-bold text-amber-800 flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>ยังไม่มีการตัดสินผลคะแนนและอนุมัติประกาศผลคะแนน จึงยังไม่จัดอันดับเหรียญรวมของโรงเรียน</span>
+              </div>
+            )}
 
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-xs sm:text-sm">
@@ -10039,8 +10221,7 @@ export default function App() {
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
                   {filteredStandings.map((item) => {
-                    const globalRank =
-                      schoolStandings.findIndex((x) => x.sch.id === item.sch.id) + 1;
+                    const globalRank = item.rank;
                     const isCurrentUserSchool =
                       isSchool && authSession.schoolId === item.sch.id;
                     return (
@@ -10061,10 +10242,12 @@ export default function App() {
                                 ? 'bg-slate-100 text-slate-800 border-slate-300'
                                 : globalRank === 3
                                 ? 'bg-orange-100 text-orange-900 border-orange-300'
-                                : 'bg-slate-50 text-slate-600 border-slate-200'
+                                : globalRank !== null
+                                ? 'bg-slate-50 text-slate-600 border-slate-200'
+                                : 'bg-slate-50 text-slate-400 border-slate-200'
                             }`}
                           >
-                            {globalRank}
+                            {globalRank !== null ? globalRank : '-'}
                           </span>
                         </td>
                         <td className="py-3.5 px-4">
@@ -10400,16 +10583,26 @@ export default function App() {
                 รออนุมัติ <span className="font-extrabold">{pendingCategoriesCount}</span>
               </span>
             </div>
+            {isAdminOrManager && (
+              <button
+                type="button"
+                onClick={handlePrintTop5TrophyReport}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-95 text-white px-3.5 py-2 font-bold shadow-sm transition cursor-pointer"
+              >
+                <Award className="w-4 h-4" />
+                <span>พิมพ์ใบประกาศผลลำดับ 1–5 (รับโล่รางวัล)</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Chairman Completed Notification Banner */}
+        {/* Chairman / Manager Completed Notification Banner */}
         {isAdminOrManager && judgeCompletedPendingApprovalRows.length > 0 && (
           <div className="rounded-2xl bg-gradient-to-r from-emerald-50 to-teal-50 border border-emerald-200 p-4 sm:p-5 shadow-xs space-y-2.5">
             <div className="flex items-center gap-2 text-sm font-bold text-emerald-900">
               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
               <span>
-                แจ้งเตือน: ประธานกรรมการตัดสินแจ้งการตัดสินเสร็จสมบูรณ์ครบทุกโรงเรียนแล้ว ({judgeCompletedPendingApprovalRows.length} รายการ รอผู้ดูแลระบบอนุมัติผล)
+                แจ้งเตือน: แจ้งการตัดสิน/บันทึกคะแนนเสร็จสมบูรณ์แล้ว ({judgeCompletedPendingApprovalRows.length} รายการ รอผู้ดูแลระบบอนุมัติประกาศผล)
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -12809,6 +13002,35 @@ export default function App() {
       }
     };
 
+    const handleRequestScoreApproval = async () => {
+      if (isApproved) {
+        showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันรายการนี้แล้ว', 'error');
+        return;
+      }
+      setIsRequestingScoreApproval(true);
+      try {
+        const nextCompleted = !Boolean(currentMeta.judgeCompleted);
+        const res = await appApiCall('/manager/score-complete', {
+          competitionId: selectedComp.id,
+          level: resolvedLevel,
+          completed: nextCompleted
+        });
+        showToast(
+          res.message ||
+            (nextCompleted
+              ? 'แจ้งอนุมัติประกาศผลคะแนนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
+              : 'ยกเลิกการแจ้งขออนุมัติประกาศผลคะแนนเรียบร้อยแล้ว')
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'ไม่สามารถแจ้งขออนุมัติประกาศผลคะแนนได้',
+          'error'
+        );
+      } finally {
+        setIsRequestingScoreApproval(false);
+      }
+    };
+
     return (
       <div className="space-y-6">
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
@@ -12823,19 +13045,43 @@ export default function App() {
               </p>
             </div>
 
-            <button
-              type="button"
-              disabled={isApproved || assignedJudges.length === 0 || activeRegs.length === 0}
-              onClick={handleSaveAllRows}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shadow-sm transition ${
-                isApproved || assignedJudges.length === 0 || activeRegs.length === 0
-                  ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                  : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white cursor-pointer'
-              }`}
-            >
-              <Check className="w-4 h-4" />
-              <span>บันทึกผลคะแนนทั้งหมด</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={isApproved || assignedJudges.length === 0 || activeRegs.length === 0}
+                onClick={handleSaveAllRows}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shadow-sm transition ${
+                  isApproved || assignedJudges.length === 0 || activeRegs.length === 0
+                    ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white cursor-pointer'
+                }`}
+              >
+                <Check className="w-4 h-4" />
+                <span>บันทึกผลคะแนนทั้งหมด</span>
+              </button>
+
+              {authSession.role === 'manager' && (
+                <button
+                  type="button"
+                  disabled={isApproved || isRequestingScoreApproval}
+                  onClick={handleRequestScoreApproval}
+                  className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shadow-sm transition ${
+                    isApproved || isRequestingScoreApproval
+                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      : currentMeta.judgeCompleted
+                      ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 cursor-pointer'
+                      : 'bg-gradient-to-r from-indigo-600 to-blue-600 hover:opacity-95 text-white cursor-pointer'
+                  }`}
+                >
+                  <BellRing className="w-4 h-4" />
+                  <span>
+                    {currentMeta.judgeCompleted
+                      ? 'แจ้งขออนุมัติแล้ว (คลิกยกเลิก)'
+                      : 'แจ้งอนุมัติประกาศผลคะแนน'}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
@@ -12924,7 +13170,8 @@ export default function App() {
             <div className="rounded-xl bg-teal-50 border border-teal-200 px-4 py-3 text-xs font-bold text-teal-800 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
               <span>
-                ประธานกรรมการแจ้งการตัดสินเสร็จสมบูรณ์แล้ว{currentMeta.judgeCompletedBy ? ` (โดย ${currentMeta.judgeCompletedBy})` : ''} — รอผู้ดูแลระบบอนุมัติผล
+                แจ้งผลการตัดสิน/บันทึกคะแนนเสร็จสมบูรณ์แล้ว
+                {currentMeta.judgeCompletedBy ? ` (โดย ${currentMeta.judgeCompletedBy})` : ''} — รอผู้ดูแลระบบอนุมัติประกาศผล
               </span>
             </div>
           )}
@@ -16652,6 +16899,207 @@ export default function App() {
     );
   };
 
+  const renderSchoolSettingsPage = () => {
+    if (authSession.role !== 'school' || !currentSchool) {
+      return (
+        <div className="rounded-2xl bg-white p-8 text-center border border-slate-100 space-y-3">
+          <School className="w-8 h-8 text-emerald-600 mx-auto" />
+          <div className="font-bold text-slate-800">กรุณาเข้าสู่ระบบด้วยบัญชีโรงเรียนเพื่อแก้ไขข้อมูลโรงเรียน</div>
+        </div>
+      );
+    }
+
+    const handleSaveSchoolSettings = async (e: React.FormEvent) => {
+      e.preventDefault();
+      const name = schoolSettingsForm.name.trim();
+      const director = schoolSettingsForm.director.trim();
+      const phone = schoolSettingsForm.phone.trim();
+      const password = schoolSettingsForm.password.trim();
+      const confirmPassword = schoolSettingsForm.confirmPassword.trim();
+
+      if (!name || !director) {
+        showToast('กรุณากรอกชื่อโรงเรียนและชื่อผู้อำนวยการสถานศึกษาให้ครบถ้วน', 'error');
+        return;
+      }
+      if (password) {
+        if (password.length < 4) {
+          showToast('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร', 'error');
+          return;
+        }
+        if (password !== confirmPassword) {
+          showToast('รหัสผ่านใหม่และการยืนยันรหัสผ่านไม่ตรงกัน', 'error');
+          return;
+        }
+      }
+
+      setIsSavingSchoolSettings(true);
+      try {
+        const res = await appApiCall('/school/profile/save', {
+          name,
+          director,
+          phone,
+          password
+        });
+        setSchoolSettingsForm((prev) => ({ ...prev, password: '', confirmPassword: '' }));
+        setShowSchoolSettingPass(false);
+        showToast(res.message || 'บันทึกข้อมูลโรงเรียนเรียบร้อยแล้ว');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อมูลโรงเรียนได้', 'error');
+      } finally {
+        setIsSavingSchoolSettings(false);
+      }
+    };
+
+    return (
+      <div className="max-w-3xl mx-auto space-y-6">
+        <div className="rounded-3xl bg-gradient-to-br from-emerald-800 via-emerald-700 to-teal-700 p-6 text-white shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+              <Settings className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-xl font-extrabold">ตั้งค่าและแก้ไขข้อมูลโรงเรียน</h2>
+              <p className="text-xs sm:text-sm text-emerald-100 mt-0.5">
+                ปรับปรุงชื่อสถานศึกษา ชื่อผู้อำนวยการ เบอร์โทรศัพท์ติดต่อ และรหัสผ่านของโรงเรียน
+              </p>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white/15 border border-white/25 px-4 py-2 text-right shrink-0">
+            <div className="text-[11px] text-emerald-100">รหัสโรงเรียน (ใช้เข้าสู่ระบบ)</div>
+            <div className="text-base font-extrabold tracking-wide">{currentSchool.schoolCode}</div>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveSchoolSettings} className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="md:col-span-2">
+              <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                รหัสโรงเรียน (10 หลัก / รหัสเข้าสู่ระบบ)
+              </label>
+              <input
+                type="text"
+                readOnly
+                disabled
+                value={currentSchool.schoolCode}
+                className="w-full rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2.5 text-sm font-bold text-slate-600 cursor-not-allowed"
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                ชื่อโรงเรียน / สถานศึกษา <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={schoolSettingsForm.name}
+                onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, name: e.target.value }))}
+                placeholder="เช่น โรงเรียนวัดหนองบัว"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                ชื่อ-สกุล ผู้อำนวยการสถานศึกษา <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                required
+                value={schoolSettingsForm.director}
+                onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, director: e.target.value }))}
+                placeholder="เช่น นายสมชาย ใจดี"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                เบอร์โทรศัพท์ติดต่อโรงเรียน / ผู้ประสานงาน
+              </label>
+              <input
+                type="text"
+                value={schoolSettingsForm.phone}
+                onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, phone: e.target.value }))}
+                placeholder="เช่น 081-234-5678"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+              />
+            </div>
+          </div>
+
+          <div className="border-t border-slate-100 pt-5 space-y-4">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-800">
+              <KeyRound className="w-4 h-4 text-amber-600" />
+              <span>เปลี่ยนรหัสผ่านเข้าสู่ระบบ (เว้นว่างไว้หากไม่ต้องการเปลี่ยน)</span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1.5">รหัสผ่านใหม่ (อย่างน้อย 4 ตัวอักษร)</label>
+                <div className="relative">
+                  <input
+                    type={showSchoolSettingPass ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={schoolSettingsForm.password}
+                    onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, password: e.target.value }))}
+                    placeholder="ระบุเฉพาะเมื่อต้องการเปลี่ยนรหัสผ่าน"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white pl-3.5 pr-10 py-2.5 text-sm outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSchoolSettingPass((v) => !v)}
+                    aria-label={showSchoolSettingPass ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                    className="absolute inset-y-0 right-2.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    {showSchoolSettingPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1.5">ยืนยันรหัสผ่านใหม่</label>
+                <input
+                  type={showSchoolSettingPass ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={schoolSettingsForm.confirmPassword}
+                  onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, confirmPassword: e.target.value }))}
+                  placeholder="พิมพ์รหัสผ่านใหม่อีกครั้ง"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSchoolSettingsForm({
+                  name: currentSchool.name || '',
+                  director: currentSchool.director || '',
+                  phone: currentSchool.phone && currentSchool.phone !== '-' ? currentSchool.phone : '',
+                  password: '',
+                  confirmPassword: ''
+                });
+              }}
+              className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2.5 text-sm font-bold text-slate-600 cursor-pointer"
+            >
+              รีเซ็ตค่าเดิม
+            </button>
+            <button
+              type="submit"
+              disabled={isSavingSchoolSettings}
+              className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white px-5 py-2.5 text-sm font-bold shadow-md disabled:opacity-60 cursor-pointer"
+            >
+              {isSavingSchoolSettings ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+              <span>บันทึกข้อมูลโรงเรียน</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    );
+  };
+
   // ============================================================================
   // 6. MAIN LAYOUT SHELL (Responsive Sidebar + Topbar + Content)
   // ============================================================================
@@ -16691,6 +17139,8 @@ export default function App() {
       case 'school-results':
       case 'medal-summary':
         return renderSchoolResultsPage();
+      case 'school-settings':
+        return renderSchoolSettingsPage();
       case 'results':
         return renderResultsPage();
       case 'competition-checkin':

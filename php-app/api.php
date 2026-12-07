@@ -1249,6 +1249,50 @@ switch ($action) {
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
+    case 'save_school_profile': {
+        requireRoles(['school']);
+        $schoolId = (string)($_SESSION['auth']['schoolId'] ?? '');
+        $name = mb_substr(trim((string)($body['name'] ?? '')), 0, 200);
+        $director = mb_substr(trim((string)($body['director'] ?? '')), 0, 200);
+        $phone = mb_substr(trim((string)($body['phone'] ?? '')), 0, 60);
+        $password = trim((string)($body['password'] ?? ''));
+
+        if ($schoolId === '') {
+            jsonResponse(403, ['ok' => false, 'error' => 'ไม่พบบัญชีโรงเรียนที่เข้าสู่ระบบ']);
+        }
+        if ($name === '' || $director === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกชื่อโรงเรียนและชื่อผู้อำนวยการให้ครบถ้วน']);
+        }
+        if ($password !== '' && mb_strlen($password) < 4) {
+            jsonResponse(400, ['ok' => false, 'error' => 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร']);
+        }
+
+        $updated = false;
+        foreach ($db['schools'] as $idx => $sch) {
+            if (($sch['id'] ?? '') === $schoolId) {
+                $db['schools'][$idx]['name'] = $name;
+                $db['schools'][$idx]['director'] = $director;
+                $db['schools'][$idx]['phone'] = $phone !== '' ? $phone : '-';
+                if ($password !== '') {
+                    $db['schools'][$idx]['passwordHash'] = password_hash($password, PASSWORD_DEFAULT);
+                    unset($db['schools'][$idx]['password']);
+                }
+                $updated = true;
+                break;
+            }
+        }
+        if (!$updated) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลโรงเรียน']);
+        }
+
+        $_SESSION['auth']['displayName'] = $name;
+        persistDbOrFail($db);
+        $msg = $password !== ''
+            ? 'บันทึกข้อมูลโรงเรียนและเปลี่ยนรหัสผ่านเรียบร้อยแล้ว'
+            : 'บันทึกข้อมูลโรงเรียนเรียบร้อยแล้ว';
+        jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
     case 'delete_admin_school': {
         requireRoles(['admin']);
         $id = trim((string)($body['id'] ?? ''));
@@ -2007,6 +2051,49 @@ switch ($action) {
             unset($nextMeta['judgeCompletedAt'], $nextMeta['judgeCompletedBy']);
             $db['evalMeta'][$metaKey] = $nextMeta;
             $msg = 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว';
+        }
+        persistDbOrFail($db);
+        jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'manager_request_approval': {
+        requireRoles(['manager', 'admin']);
+        $compId = trim((string)($body['competitionId'] ?? ''));
+        $level = trim((string)($body['level'] ?? ''));
+        $comp = findCompetition($compId);
+        if (!$comp || !in_array($level, $comp['levels'], true)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'รายการแข่งขันหรือระดับชั้นไม่ถูกต้อง']);
+        }
+        $metaKey = $compId . '__' . $level;
+        $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
+        if (!empty($prevMeta['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันรายการนี้แล้ว']);
+        }
+        $completed = !empty($body['completed']);
+        $role = currentRole();
+        $displayName = (string)($_SESSION['auth']['displayName'] ?? '');
+        $submitterLabel = $role === 'manager'
+            ? (($displayName !== '' ? $displayName : 'ผู้จัดการแข่งขัน') . ' (ผู้จัดการแข่งขัน)')
+            : ($displayName !== '' ? $displayName : 'ผู้ดูแลระบบ');
+
+        if ($completed) {
+            $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
+                'status' => !empty($prevMeta['status']) ? $prevMeta['status'] : 'judging',
+                'approved' => false,
+                'judgeCompleted' => true,
+                'judgeCompletedAt' => gmdate('c'),
+                'judgeCompletedBy' => $submitterLabel,
+            ]);
+            $msg = 'แจ้งอนุมัติประกาศผลคะแนนไปยังผู้ดูแลระบบเรียบร้อยแล้ว';
+        } else {
+            $nextMeta = array_merge($prevMeta, [
+                'status' => !empty($prevMeta['status']) ? $prevMeta['status'] : 'judging',
+                'approved' => false,
+                'judgeCompleted' => false,
+            ]);
+            unset($nextMeta['judgeCompletedAt'], $nextMeta['judgeCompletedBy']);
+            $db['evalMeta'][$metaKey] = $nextMeta;
+            $msg = 'ยกเลิกการแจ้งขออนุมัติประกาศผลคะแนนเรียบร้อยแล้ว';
         }
         persistDbOrFail($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
