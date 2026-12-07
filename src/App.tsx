@@ -569,7 +569,7 @@ const COMPETITIONS: CompetitionItem[] = [
   },
   {
     id: 'comp-6',
-    name: 'การเขียนเรียงความแก้กระทู้ ธรรมศึกษาชั้นตรี',
+    name: 'การเขียนเรียงความแก้กระทู้ธรรม ธรรมศึกษาชั้นตรี',
     type: 'เดี่ยว',
     teamSize: 1,
     levels: LEVELS_STANDARD,
@@ -6816,7 +6816,7 @@ export default function App() {
             </div>
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium text-slate-600">
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${registrationOpen ? 'bg-violet-500' : 'bg-rose-500'}`} />
-              <span>ประกาศผลคะแนนแล้ว <strong className="text-slate-800">{approvedCount}</strong> ชุด</span>
+              <span>ประกาศผลคะแนนแล้ว <strong className="text-slate-800">{approvedCount}</strong> กิจกรรม</span>
             </div>
           </div>
         </div>

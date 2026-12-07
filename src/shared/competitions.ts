@@ -64,7 +64,7 @@ export const COMPETITIONS: CompetitionDef[] = [
   {
     id: 'dhamma-essay',
     order: 6,
-    name: 'การเขียนเรียงความแก้กระทู้ ธรรมศึกษาชั้นตรี',
+    name: 'การเขียนเรียงความแก้กระทู้ธรรม ธรรมศึกษาชั้นตรี',
     typeLabel: 'ประเภทเดี่ยว (๑ คน)',
     teamSize: 1,
     levels: STANDARD_LEVELS,

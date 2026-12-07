@@ -45,7 +45,7 @@ export const APP_COMPETITIONS: AppCompetitionDef[] = [
   { id: 'comp-3', name: 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (ชาย)', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: true },
   { id: 'comp-4', name: 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (หญิง)', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: true },
   { id: 'comp-5', name: 'การวาดภาพลายเส้น', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: false },
-  { id: 'comp-6', name: 'การเขียนเรียงความแก้กระทู้ ธรรมศึกษาชั้นตรี', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: false },
+  { id: 'comp-6', name: 'การเขียนเรียงความแก้กระทู้ธรรม ธรรมศึกษาชั้นตรี', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: false },
   { id: 'comp-7', name: 'ตอบปัญหาธรรมะ', type: 'ทีมละ 2 คน', teamSize: 2, levels: LEVELS_STANDARD, requiresSongs: false },
   { id: 'comp-8', name: 'การกล่าวคำอาราธนาและถวายทานในพุทธศาสนพิธี', type: 'ทีมละ 5 คน', teamSize: 5, levels: LEVELS_STANDARD, requiresSongs: false },
   { id: 'comp-9', name: 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัย  ทำนองสรภัญญะ (หญิงล้วน)', type: 'ทีมละ 5 คน', teamSize: 5, levels: LEVELS_STANDARD, requiresSongs: false },
