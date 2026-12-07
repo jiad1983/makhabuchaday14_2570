@@ -18,7 +18,7 @@ function getDefaultDocuments(): array
     return [
         'suthibat' => [
             'key' => 'suthibat',
-            'title' => '1. สูติบัตร',
+            'title' => 'สูติบัตร',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',
@@ -28,7 +28,7 @@ function getDefaultDocuments(): array
         ],
         'sitemap' => [
             'key' => 'sitemap',
-            'title' => '2. แผนผังจัดงาน',
+            'title' => 'แผนผังจัดงาน',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',
@@ -38,7 +38,7 @@ function getDefaultDocuments(): array
         ],
         'schedule' => [
             'key' => 'schedule',
-            'title' => '3. กำหนดการ',
+            'title' => 'กำหนดการ',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',
@@ -48,7 +48,7 @@ function getDefaultDocuments(): array
         ],
         'orders' => [
             'key' => 'orders',
-            'title' => '4. คำสั่ง',
+            'title' => 'คำสั่ง',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',
@@ -58,7 +58,7 @@ function getDefaultDocuments(): array
         ],
         'invitation' => [
             'key' => 'invitation',
-            'title' => '5. หนังสือเชิญ',
+            'title' => 'หนังสือเชิญ',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',
@@ -68,7 +68,7 @@ function getDefaultDocuments(): array
         ],
         'manual' => [
             'key' => 'manual',
-            'title' => '6. คู่มือการใช้ระบบ',
+            'title' => 'คู่มือการใช้ระบบ',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',
@@ -240,7 +240,7 @@ function getCompetitions(): array
         ],
         [
             'id' => 'comp-6',
-            'name' => 'การเขียนเรียงความแก้กระทู้ธรรมชั้นตรี',
+            'name' => 'การเขียนเรียงความแก้กระทู้ ธรรมศึกษาชั้นตรี',
             'type' => 'เดี่ยว',
             'teamSize' => 1,
             'levels' => $std,
@@ -249,7 +249,7 @@ function getCompetitions(): array
         ],
         [
             'id' => 'comp-7',
-            'name' => 'ตอบปัญหาธรรม',
+            'name' => 'ตอบปัญหาธรรมะ',
             'type' => 'ทีมละ 2 คน',
             'teamSize' => 2,
             'levels' => $std,
@@ -267,7 +267,7 @@ function getCompetitions(): array
         ],
         [
             'id' => 'comp-9',
-            'name' => 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัยทำนองสรภัญญะ (หญิงล้วน)',
+            'name' => 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัย  ทำนองสรภัญญะ (หญิงล้วน)',
             'type' => 'ทีมละ 5 คน',
             'teamSize' => 5,
             'levels' => $std,

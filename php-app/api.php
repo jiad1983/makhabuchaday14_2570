@@ -57,6 +57,11 @@ function findCompetition(string $compId): ?array
     return null;
 }
 
+function isChairmanJudgePosition(string $position): bool
+{
+    return strpos($position, 'ประธาน') !== false && strpos($position, 'รองประธาน') === false;
+}
+
 function normalizeUploadCategory(string $category): string
 {
     $clean = strtolower(trim($category));
@@ -1745,6 +1750,9 @@ switch ($action) {
 
         $compId = (string)$judge['competitionId'];
         $level = (string)$judge['level'];
+        if ($compId === 'comp-7' && !isChairmanJudgePosition((string)($judge['position'] ?? ''))) {
+            jsonResponse(403, ['ok' => false, 'error' => 'กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น']);
+        }
         $metaKey = $compId . '__' . $level;
         if (!empty($db['evalMeta'][$metaKey]['approved'])) {
             jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้']);
@@ -1825,6 +1833,9 @@ switch ($action) {
                     $latestRound = $hasFinal ? 'final' : 'qualifying';
                     $db['scores'][$regId] = $db['roundScores'][$regId][$latestRound] ?? [];
                     $db['scoreCriteriaDetails'][$regId] = $db['roundScoreCriteriaDetails'][$regId][$latestRound] ?? [];
+                } elseif ($compId === 'comp-7') {
+                    $db['scores'][$regId] = [$judgeId => $totalRounded];
+                    $db['scoreCriteriaDetails'][$regId] = [$judgeId => $detailOut];
                 } else {
                     if (!isset($db['scores'][$regId]) || !is_array($db['scores'][$regId])) {
                         $db['scores'][$regId] = [];
@@ -1870,11 +1881,17 @@ switch ($action) {
         }
 
         $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
+        $isDharmaQuiz = ($compId === 'comp-7');
         $reqRound = (($body['round'] ?? 'qualifying') === 'final') ? 'final' : 'qualifying';
         $validJudgeIds = [];
+        $chairmanJudgeIds = [];
         foreach ($db['judges'] as $j) {
-            if (($j['competitionId'] ?? '') === $compId && ($j['level'] ?? '') === $level) {
-                $validJudgeIds[(string)$j['id']] = true;
+            if (($j['competitionId'] ?? '') === $compId && trim((string)($j['level'] ?? '')) === trim($level)) {
+                $jIdStr = (string)$j['id'];
+                $validJudgeIds[$jIdStr] = true;
+                if (isChairmanJudgePosition((string)($j['position'] ?? ''))) {
+                    $chairmanJudgeIds[$jIdStr] = true;
+                }
             }
         }
         $regMap = [];
@@ -1882,11 +1899,37 @@ switch ($action) {
             $regMap[(string)$r['id']] = $r;
         }
 
+        if ($isDharmaQuiz) {
+            $hasAnyNonBlankInput = false;
+            foreach ($entries as $entry) {
+                if (!is_array($entry)) continue;
+                $regId = trim((string)($entry['registrationId'] ?? ''));
+                $reg = $regMap[$regId] ?? null;
+                if (!$reg || ($reg['competitionId'] ?? '') !== $compId || trim((string)($reg['level'] ?? '')) !== trim($level)) {
+                    continue;
+                }
+                if (!empty($db['absentRegs'][$regId])) {
+                    continue;
+                }
+                $jScores = is_array($entry['judgeScores'] ?? null) ? $entry['judgeScores'] : [];
+                foreach ($jScores as $jId => $rawVal) {
+                    if ($rawVal === '' || $rawVal === null) continue;
+                    $hasAnyNonBlankInput = true;
+                    if (!isset($chairmanJudgeIds[(string)$jId])) {
+                        jsonResponse(403, ['ok' => false, 'error' => 'กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น']);
+                    }
+                }
+            }
+            if ($hasAnyNonBlankInput && count($chairmanJudgeIds) === 0) {
+                jsonResponse(400, ['ok' => false, 'error' => 'ยังไม่มีประธานกรรมการตัดสินในระดับชั้นนี้ กรุณาแต่งตั้งประธานกรรมการตัดสินก่อนลงคะแนน']);
+            }
+        }
+
         foreach ($entries as $entry) {
             if (!is_array($entry)) continue;
             $regId = trim((string)($entry['registrationId'] ?? ''));
             $reg = $regMap[$regId] ?? null;
-            if (!$reg || ($reg['competitionId'] ?? '') !== $compId || ($reg['level'] ?? '') !== $level) {
+            if (!$reg || ($reg['competitionId'] ?? '') !== $compId || trim((string)($reg['level'] ?? '')) !== trim($level)) {
                 continue;
             }
             if (!empty($db['absentRegs'][$regId])) {
@@ -1927,6 +1970,7 @@ switch ($action) {
                 foreach ($jScores as $jId => $rawVal) {
                     $jIdStr = (string)$jId;
                     if (!isset($validJudgeIds[$jIdStr])) continue;
+                    if ($isDharmaQuiz && !isset($chairmanJudgeIds[$jIdStr])) continue;
                     if (!empty($db['recusedJudges'][$regId][$jIdStr])) continue;
                     if ($rawVal === '' || $rawVal === null) {
                         unset($db['scores'][$regId][$jIdStr]);
@@ -1935,7 +1979,25 @@ switch ($action) {
                         }
                     } elseif (is_numeric($rawVal)) {
                         $val = max(0.0, min(100.0, (float)$rawVal));
-                        $db['scores'][$regId][$jIdStr] = round($val, 2);
+                        if ($isDharmaQuiz) {
+                            $db['scores'][$regId] = [$jIdStr => round($val, 2)];
+                        } else {
+                            $db['scores'][$regId][$jIdStr] = round($val, 2);
+                        }
+                    }
+                }
+                if ($isDharmaQuiz) {
+                    foreach (array_keys($db['scores'][$regId]) as $existingJId) {
+                        if (!isset($chairmanJudgeIds[(string)$existingJId])) {
+                            unset($db['scores'][$regId][$existingJId]);
+                        }
+                    }
+                    if (!empty($db['scoreCriteriaDetails'][$regId]) && is_array($db['scoreCriteriaDetails'][$regId])) {
+                        foreach (array_keys($db['scoreCriteriaDetails'][$regId]) as $existingJId) {
+                            if (!isset($chairmanJudgeIds[(string)$existingJId])) {
+                                unset($db['scoreCriteriaDetails'][$regId][$existingJId]);
+                            }
+                        }
                     }
                 }
             }

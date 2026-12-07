@@ -277,12 +277,12 @@
   }
 
   const DOCUMENT_META = [
-    { key: 'suthibat', title: '1. สูติบัตร', desc: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และข้อมูลสำคัญประจำงาน' },
-    { key: 'sitemap', title: '2. แผนผังจัดงาน', desc: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม' },
-    { key: 'schedule', title: '3. กำหนดการ', desc: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด' },
-    { key: 'orders', title: '4. คำสั่ง', desc: 'คำสั่งแต่งตั้งคณะกรรมการดำเนินงาน คณะกรรมการตัดสิน และผู้เกี่ยวข้องในการแข่งขัน' },
-    { key: 'invitation', title: '5. หนังสือเชิญ', desc: 'หนังสือเชิญเข้าร่วมโครงการและส่งนักเรียนเข้าร่วมการแข่งขันสำหรับสถานศึกษา' },
-    { key: 'manual', title: '6. คู่มือการใช้ระบบ', desc: 'คู่มือแนะนำขั้นตอนการใช้งานระบบสำหรับโรงเรียน กรรมการ และผู้ที่เกี่ยวข้อง' },
+    { key: 'suthibat', title: 'สูติบัตร', desc: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และข้อมูลสำคัญประจำงาน' },
+    { key: 'sitemap', title: 'แผนผังจัดงาน', desc: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม' },
+    { key: 'schedule', title: 'กำหนดการ', desc: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด' },
+    { key: 'orders', title: 'คำสั่ง', desc: 'คำสั่งแต่งตั้งคณะกรรมการดำเนินงาน คณะกรรมการตัดสิน และผู้เกี่ยวข้องในการแข่งขัน' },
+    { key: 'invitation', title: 'หนังสือเชิญ', desc: 'หนังสือเชิญเข้าร่วมโครงการและส่งนักเรียนเข้าร่วมการแข่งขันสำหรับสถานศึกษา' },
+    { key: 'manual', title: 'คู่มือการใช้ระบบ', desc: 'คู่มือแนะนำขั้นตอนการใช้งานระบบสำหรับโรงเรียน กรรมการ และผู้ที่เกี่ยวข้อง' },
   ];
 
   function formatDocBytes(bytes) {
@@ -591,6 +591,11 @@
     return compId === 'comp-3' || compId === 'comp-4';
   }
 
+  function isChairmanJudgePosition(position) {
+    const pos = String(position || '');
+    return pos.indexOf('ประธาน') !== -1 && pos.indexOf('รองประธาน') === -1;
+  }
+
   function getRoundBreakdown(compId, regId) {
     const isTwoRound = isTwoRoundComp(compId);
     if (!isTwoRound) {
@@ -626,22 +631,60 @@
       return r.competitionId === compId && String(r.level || '').trim() === normalizedLevel;
     });
     const isTwoRound = isTwoRoundComp(compId);
+    const isDharmaQuiz = compId === 'comp-7';
 
     if (!isTwoRound) {
+      let dharmaChairmanIds = null;
+      if (isDharmaQuiz) {
+        dharmaChairmanIds = {};
+        state.judges.forEach(function (j) {
+          if (
+            j.competitionId === compId &&
+            String(j.level || '').trim() === normalizedLevel &&
+            isChairmanJudgePosition(j.position)
+          ) {
+            dharmaChairmanIds[j.id] = true;
+          }
+        });
+      }
+
       const sorted = levelRegs
         .map(function (reg, idx) {
           const isAbsent = Boolean(state.absentRegs[reg.id]);
+          const recusedForReg = state.recusedJudges[reg.id];
           const rawScores = isAbsent ? {} : (state.scores[reg.id] || {});
-          const calc = isAbsent ? { average100: 0, judgeCount: 0 } : P.calculateNormalizedScore(rawScores, state.recusedJudges[reg.id]);
-          const hasScore = !isAbsent && calc.judgeCount > 0;
+          const filteredJudgeScores = {};
+          Object.keys(rawScores).forEach(function (jid) {
+            if (recusedForReg && recusedForReg[jid]) return;
+            if (dharmaChairmanIds && !dharmaChairmanIds[jid]) return;
+            filteredJudgeScores[jid] = rawScores[jid];
+          });
+
+          let entryScore = 0;
+          let hasScore = false;
+          if (!isAbsent) {
+            if (isDharmaQuiz) {
+              const chairmanVals = Object.keys(filteredJudgeScores)
+                .map(function (jid) { return filteredJudgeScores[jid]; })
+                .filter(function (v) { return typeof v === 'number' && !Number.isNaN(v); });
+              if (chairmanVals.length > 0) {
+                entryScore = Number(chairmanVals[0].toFixed(2));
+                hasScore = true;
+              }
+            } else {
+              const calc = P.calculateNormalizedScore(filteredJudgeScores, recusedForReg);
+              entryScore = calc.average100;
+              hasScore = calc.judgeCount > 0;
+            }
+          }
           const roundInfo = getRoundBreakdown(compId, reg.id);
           return {
             reg: reg,
             idx: idx,
             isAbsent: isAbsent,
             hasScore: hasScore,
-            score: calc.average100,
-            judgeScores: rawScores,
+            score: entryScore,
+            judgeScores: filteredJudgeScores,
             roundInfo: roundInfo,
           };
         })
@@ -1629,23 +1672,27 @@
           const levelJudges = state.judges.filter(function (j) {
             return j.competitionId === comp.id && String(j.level || '').trim() === lvl.trim();
           });
+          const isDharmaQuiz = comp.id === 'comp-7';
+          const scoreJudges = isDharmaQuiz
+            ? levelJudges.filter(function (j) { return isChairmanJudgePosition(j.position); })
+            : levelJudges;
           if (regs.length === 0 && levelJudges.length === 0) return;
           const rankedList = buildCompetitionRankedList(comp.id, lvl);
           const rankByRegId = {};
           rankedList.forEach(function (e) { rankByRegId[e.reg.id] = e; });
-          const judgeColsHtml = levelJudges.length > 0
-            ? levelJudges.map(function (j, jIdx) {
-                return '<th style="padding:6px 4px;border:1px solid #94a3b8;min-width:24mm;text-align:center;font-size:10.5px;">กรรมการ ' + (jIdx + 1) + '<br/><span style="font-weight:500;font-size:9.5px;">' + esc(j.name) + '</span></th>';
+          const judgeColsHtml = scoreJudges.length > 0
+            ? scoreJudges.map(function (j, jIdx) {
+                return '<th style="padding:6px 4px;border:1px solid #94a3b8;min-width:24mm;text-align:center;font-size:10.5px;">' + (isDharmaQuiz ? 'ประธานกรรมการตัดสิน' : ('กรรมการ ' + (jIdx + 1))) + '<br/><span style="font-weight:500;font-size:9.5px;">' + esc(j.name) + '</span></th>';
               }).join('')
-            : '<th style="padding:6px 4px;border:1px solid #94a3b8;min-width:28mm;text-align:center;">ยังไม่มีรายชื่อกรรมการ</th>';
+            : '<th style="padding:6px 4px;border:1px solid #94a3b8;min-width:28mm;text-align:center;">' + (isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสิน' : 'ยังไม่มีรายชื่อกรรมการ') + '</th>';
           const rowsHtml = regs.map(function (r, idx) {
             const sch = getSchool(r.schoolId);
             const isAbsent = Boolean(state.absentRegs[r.id]);
             const rankedEntry = rankByRegId[r.id];
             const rInfo = rankedEntry ? rankedEntry.roundInfo : null;
             const studentList = (r.students || []).map(function (s) { return esc(s.name); }).join('<br/>');
-            const judgeCells = levelJudges.length > 0
-              ? levelJudges.map(function (j) {
+            const judgeCells = scoreJudges.length > 0
+              ? scoreJudges.map(function (j) {
                   if (isAbsent) return '<td style="padding:6px 4px;border:1px solid #94a3b8;text-align:center;color:#be123c;font-size:10px;">ไม่เข้าร่วม</td>';
                   if (state.recusedJudges[r.id] && state.recusedJudges[r.id][j.id]) {
                     return '<td style="padding:6px 4px;border:1px solid #94a3b8;text-align:center;background:#fffbeb;color:#b45309;font-size:9.5px;font-weight:700;">งดเว้น<br/>(โรงเรียนตน)</td>';
@@ -1707,10 +1754,10 @@
                     '<th style="padding:6px 6px;border:1px solid #94a3b8;">โรงเรียน</th>' +
                     (hideCompetitorNames ? '' : '<th style="padding:6px 6px;border:1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>') +
                     judgeColsHtml +
-                    '<th style="padding:6px 4px;border:1px solid #94a3b8;width:22mm;text-align:center;">คะแนนเฉลี่ย<br/>(เต็ม ๑๐๐)</th>' +
+                    '<th style="padding:6px 4px;border:1px solid #94a3b8;width:22mm;text-align:center;">' + (isDharmaQuiz ? 'คะแนนรวม<br/>(ไม่ต้องเฉลี่ย)' : 'คะแนนเฉลี่ย<br/>(เต็ม ๑๐๐)') + '</th>' +
                     '<th style="padding:6px 4px;border:1px solid #94a3b8;width:28mm;text-align:center;">อันดับ / ผล</th>' +
                   '</tr></thead>' +
-                  '<tbody>' + (rowsHtml || '<tr><td colspan="' + (Math.max(1, levelJudges.length) + (hideCompetitorNames ? 4 : 5)) + '" style="padding:18px;border:1px solid #94a3b8;text-align:center;color:#64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>') + '</tbody>' +
+                  '<tbody>' + (rowsHtml || '<tr><td colspan="' + (Math.max(1, scoreJudges.length) + (hideCompetitorNames ? 4 : 5)) + '" style="padding:18px;border:1px solid #94a3b8;text-align:center;color:#64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>') + '</tbody>' +
                 '</table>' +
               '</div>' +
               '<div style="margin-top:14px;border-top:1px dashed #cbd5e1;padding-top:10px;"><div style="display:flex;flex-wrap:wrap;justify-content:center;gap:8px;font-size:11.5px;">' + signBlocks + '</div></div>' +
@@ -3182,7 +3229,7 @@
           const key = c.id + '__' + lvl;
           const meta = state.evalMeta[key] || { status: 'pending', approved: false };
           const regs = state.registrations.filter(function (r) { return r.competitionId === c.id && r.level === lvl; });
-          const scored = regs.filter(function (r) { return !state.absentRegs[r.id] && P.calculateNormalizedScore(state.scores[r.id], state.recusedJudges[r.id]).judgeCount > 0; }).length;
+          const scored = buildCompetitionRankedList(c.id, lvl).filter(function (x) { return !x.isAbsent && x.hasScore; }).length;
           if (state.resultsSearch && (c.name + ' ' + lvl).toLowerCase().indexOf(state.resultsSearch.toLowerCase()) === -1) return;
           if (state.resultsApprovalFilter === 'approved' && !meta.approved) return;
           if (state.resultsApprovalFilter === 'pending' && meta.approved) return;
@@ -3802,6 +3849,7 @@
     state.scoreEntryCompId = comp.id;
     state.scoreEntryLevel = resolvedLevel;
     const isTwoRound = isTwoRoundComp(comp.id);
+    const isDharmaQuiz = comp.id === 'comp-7';
     const activeRound = state.scoreEntryRound === 'final' ? 'final' : 'qualifying';
     const metaKey = comp.id + '__' + resolvedLevel;
     const currentMeta = state.evalMeta[metaKey] || { status: 'pending', approved: false };
@@ -3810,6 +3858,9 @@
     const assignedJudges = state.judges.filter(function (j) {
       return j.competitionId === comp.id && String(j.level || '').trim() === resolvedLevel.trim();
     });
+    const scoreEntryJudges = isDharmaQuiz
+      ? assignedJudges.filter(function (j) { return isChairmanJudgePosition(j.position); })
+      : assignedJudges;
     const levelRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && String(r.level || '').trim() === resolvedLevel.trim();
     });
@@ -3838,27 +3889,34 @@
       return s !== undefined && s !== null ? String(s) : '';
     }
     function calcRowAvg(regId) {
-      let sum = 0; let cnt = 0;
-      assignedJudges.forEach(function (j) {
+      let sum = 0; let cnt = 0; let firstVal = null;
+      scoreEntryJudges.forEach(function (j) {
         if (state.recusedJudges[regId] && state.recusedJudges[regId][j.id]) return;
         const vStr = getCellVal(regId, j.id).trim();
         if (vStr !== '') {
           const n = Number(vStr);
-          if (Number.isFinite(n)) { sum += n; cnt += 1; }
+          if (Number.isFinite(n)) {
+            if (firstVal === null) firstVal = n;
+            sum += n;
+            cnt += 1;
+          }
         }
       });
+      if (isDharmaQuiz) {
+        return firstVal !== null ? firstVal.toFixed(2) : '-';
+      }
       return cnt > 0 ? (sum / cnt).toFixed(2) : '-';
     }
 
-    const judgeHeaders = assignedJudges.map(function (j, jIdx) {
-      return '<th style="text-align:center;min-width:120px;">กรรมการ ' + (jIdx + 1) + '<div style="font-size:11px;font-weight:500;color:#64748b;">' + esc(j.name) + '</div></th>';
+    const judgeHeaders = scoreEntryJudges.map(function (j, jIdx) {
+      return '<th style="text-align:center;min-width:135px;">' + (isDharmaQuiz ? 'ประธานกรรมการตัดสิน' : ('กรรมการ ' + (jIdx + 1))) + '<div style="font-size:11px;font-weight:500;color:#64748b;">' + esc(j.name) + '</div></th>';
     }).join('');
 
     const rowsHtml = activeRegs.map(function (r, idx) {
       const sch = getSchool(r.schoolId);
       const isChk = isRegCheckedIn(r.id);
       const qRank = qualRankMap[r.id];
-      const judgeInputs = assignedJudges.map(function (j) {
+      const judgeInputs = scoreEntryJudges.map(function (j) {
         const isRecused = Boolean(state.recusedJudges[r.id] && state.recusedJudges[r.id][j.id]);
         if (isRecused) {
           return '<td style="text-align:center;"><span class="badge badge-amber">งดเว้น (โรงเรียนตน)</span></td>';
@@ -3884,7 +3942,7 @@
           '<div class="row-between">' +
             '<div><h2 style="margin:0;">📝 บันทึกผลคะแนนการแข่งขัน (รายทีม แยกตามกรรมการ)</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ผู้ดูแลระบบและผู้จัดการแข่งขันสามารถบันทึกหรือแก้ไขคะแนนรายทีมตามจำนวนกรรมการได้ จนกว่าจะอนุมัติผลการแข่งขัน</p></div>' +
             '<div class="row-wrap">' +
-              '<button type="button" class="btn btn-primary" id="btnSaveAllScoreEntry"' + ((isApproved || assignedJudges.length === 0 || activeRegs.length === 0) ? ' disabled' : '') + '>✓ บันทึกผลคะแนนทั้งหมด</button>' +
+              '<button type="button" class="btn btn-primary" id="btnSaveAllScoreEntry"' + ((isApproved || scoreEntryJudges.length === 0 || activeRegs.length === 0) ? ' disabled' : '') + '>✓ บันทึกผลคะแนนทั้งหมด</button>' +
               (state.authSession.role === 'manager'
                 ? '<button type="button" class="btn ' + (currentMeta.judgeCompleted ? 'btn-amber' : 'btn-dark') + '" id="btnManagerReqApprove"' + (isApproved ? ' disabled' : '') + '>' +
                     (currentMeta.judgeCompleted ? '🔔 แจ้งขออนุมัติแล้ว (คลิกยกเลิก)' : '🔔 แจ้งอนุมัติประกาศผลคะแนน') +
@@ -3903,19 +3961,22 @@
                 '<button type="button" class="tab-btn ' + (activeRound === 'final' ? 'active' : '') + '" id="btnSeRoundFinal">รอบที่ 2: รอบตัดสิน (ลำดับ 1–10)</button>' +
               '</div>'
             : '') +
+          (isDharmaQuiz
+            ? '<div class="card-compact" style="background:#f0f9ff;border-color:#bae6fd;color:#0c4a6e;font-weight:600;">⚖️ กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ): กำหนดให้เฉพาะ <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ <strong>ไม่ต้องเฉลี่ยคะแนน</strong></div>'
+            : '') +
           (isApproved ? '<div class="card-compact" style="background:#ecfdf5;border-color:#a7f3d0;color:#065f46;font-weight:700;">🔒 ผู้ดูแลระบบอนุมัติผลการแข่งขันรายการนี้แล้ว ระบบล็อกการบันทึกและแก้ไขคะแนน</div>' : '') +
           ((currentMeta.judgeCompleted && !isApproved) ? '<div class="card-compact" style="background:#f0fdfa;border-color:#99f6e4;color:#0f766e;font-weight:700;">✓ แจ้งผลการตัดสิน/บันทึกคะแนนเสร็จสมบูรณ์แล้ว' + (currentMeta.judgeCompletedBy ? ' (โดย ' + esc(currentMeta.judgeCompletedBy) + ')' : '') + ' — รอผู้ดูแลระบบอนุมัติประกาศผล</div>' : '') +
         '</div>' +
         '<div class="card stack">' +
           '<div class="row-between" style="font-size:13px;color:#475569;">' +
             '<div>ทีมที่เข้าร่วมบันทึกคะแนน: <strong>' + activeRegs.length + '</strong> ทีม' + (absentCount > 0 ? ' <span style="color:#be123c;font-weight:700;">(งดคิดคะแนน/ไม่เข้าร่วม ' + absentCount + ' ทีม)</span>' : '') + '</div>' +
-            '<div>กรรมการประจำกิจกรรม/ระดับนี้: <strong>' + assignedJudges.length + '</strong> ท่าน</div>' +
+            '<div>' + (isDharmaQuiz ? 'ผู้มีสิทธิ์ลงคะแนน (ประธานกรรมการตัดสิน): <strong>' + scoreEntryJudges.length + '</strong> ท่าน' : 'กรรมการประจำกิจกรรม/ระดับนี้: <strong>' + assignedJudges.length + '</strong> ท่าน') + '</div>' +
           '</div>' +
-          (assignedJudges.length === 0
-            ? '<div class="card-compact" style="background:#fffbeb;border-color:#fde68a;color:#92400e;text-align:center;padding:20px;font-weight:700;">ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู &quot;จัดการระบบ (Admin)&quot; ก่อนบันทึกคะแนน</div>'
+          (scoreEntryJudges.length === 0
+            ? '<div class="card-compact" style="background:#fffbeb;border-color:#fde68a;color:#92400e;text-align:center;padding:20px;font-weight:700;">' + (isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสินในกิจกรรมตอบปัญหาธรรมะระดับชั้นนี้ กรุณาแต่งตั้งกรรมการตำแหน่ง &quot;ประธาน&quot; ที่เมนู &quot;จัดการระบบ (Admin)&quot; ก่อนบันทึกคะแนน' : 'ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู &quot;จัดการระบบ (Admin)&quot; ก่อนบันทึกคะแนน') + '</div>'
             : activeRegs.length === 0
             ? '<div class="card-compact" style="background:#f8fafc;color:#64748b;text-align:center;padding:20px;">ยังไม่มีทีมผู้เข้าแข่งขัน (หรือถูกแจ้งไม่เข้าร่วมทั้งหมด) ในกิจกรรมและระดับชั้นนี้</div>'
-            : '<div class="table-wrap"><table class="data-table"><thead><tr><th style="text-align:center;">ที่</th><th>โรงเรียน / ผู้เข้าแข่งขัน</th>' + judgeHeaders + '<th style="text-align:center;">คะแนนเฉลี่ย</th><th style="text-align:right;">บันทึก</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>') +
+            : '<div class="table-wrap"><table class="data-table"><thead><tr><th style="text-align:center;">ที่</th><th>โรงเรียน / ผู้เข้าแข่งขัน</th>' + judgeHeaders + '<th style="text-align:center;">' + (isDharmaQuiz ? 'คะแนนรวม (ไม่ต้องเฉลี่ย)' : 'คะแนนเฉลี่ย') + '</th><th style="text-align:right;">บันทึก</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>') +
         '</div>' +
       '</div>';
 
@@ -3948,9 +4009,13 @@
     });
     async function saveScoreRows(targetRegs) {
       if (isApproved) { showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถบันทึกหรือแก้ไขคะแนนได้', 'error'); return; }
+      if (scoreEntryJudges.length === 0) {
+        showToast(isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสินในระดับชั้นนี้ กรุณาแต่งตั้งประธานกรรมการตัดสินก่อนบันทึกคะแนน' : 'ยังไม่มีรายชื่อกรรมการตัดสินในระดับชั้นนี้', 'error');
+        return;
+      }
       const entries = targetRegs.map(function (reg) {
         const payloadScores = {};
-        assignedJudges.forEach(function (j) {
+        scoreEntryJudges.forEach(function (j) {
           if (state.recusedJudges[reg.id] && state.recusedJudges[reg.id][j.id]) return;
           const raw = getCellVal(reg.id, j.id).trim();
           if (raw === '') {
@@ -4074,7 +4139,7 @@
 
         '<div class="card stack">' +
           '<div class="row-between">' +
-            '<div><h3 style="margin:0;">📥 อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร"</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ • 4. คำสั่ง • 5. หนังสือเชิญ • 6. คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)</p></div>' +
+            '<div><h3 style="margin:0;">📥 อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร"</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">สูติบัตร • แผนผังจัดงาน • กำหนดการ • คำสั่ง • หนังสือเชิญ • คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)</p></div>' +
             '<button type="button" class="btn btn-outline btn-xs" id="btnGoDocumentsPage">👁 ไปที่หน้าดาวน์โหลดเอกสาร</button>' +
           '</div>' +
           '<div class="grid-3">' +
@@ -4511,9 +4576,14 @@
     const comp = getComp(jdg.competitionId);
     const crit = getCriteria(jdg.competitionId);
     const isTwoRound = isTwoRoundComp(jdg.competitionId);
+    const isDharmaQuiz = jdg.competitionId === 'comp-7';
     const activeRound = state.judgeScoringRound || 'qualifying';
     const activeRoundLabel = activeRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก';
-    const isChairman = String(jdg.position || '').indexOf('ประธาน') !== -1 && String(jdg.position || '').indexOf('รองประธาน') === -1;
+    const isChairman = isChairmanJudgePosition(jdg.position);
+    const isDharmaLockedNonChairman = isDharmaQuiz && !isChairman;
+    const levelChairmanJudges = state.judges.filter(function (j) {
+      return j.competitionId === jdg.competitionId && String(j.level || '').trim() === String(jdg.level || '').trim() && isChairmanJudgePosition(j.position);
+    });
     const metaKey = jdg.competitionId + '__' + jdg.level;
     const meta = state.evalMeta[metaKey] || {};
     const isApproved = Boolean(meta.approved);
@@ -4739,20 +4809,42 @@
         '</div>'
       : '';
 
+    const dharmaBlockedHtml =
+      '<div class="card stack-sm" style="background:#fffbeb;border-color:#fde68a;color:#78350f;">' +
+        '<h3 style="margin:0;color:#78350f;">🛡 สิทธิ์การลงคะแนนกิจกรรมตอบปัญหาธรรมะ (' + esc(jdg.level) + ')</h3>' +
+        '<p style="margin:0;font-size:13.5px;line-height:1.6;">กิจกรรมการแข่งขัน <strong>ตอบปัญหาธรรมะ (ทุกระดับ)</strong> กำหนดให้เฉพาะ <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ <strong>ไม่ต้องเฉลี่ยคะแนน</strong></p>' +
+        '<div style="font-size:12.5px;font-weight:700;background:#fff;border:1px solid #fde68a;border-radius:10px;padding:8px 12px;">' +
+          'ประธานกรรมการตัดสินประจำระดับนี้: ' +
+          (levelChairmanJudges.length > 0
+            ? esc(levelChairmanJudges.map(function (j) { return j.name + ' (' + (j.position || 'ประธาน') + ')'; }).join(', '))
+            : 'ยังไม่มีการแต่งตั้งประธานกรรมการตัดสินในระดับนี้') +
+        '</div>' +
+        '<div><button type="button" class="btn btn-amber btn-sm" id="btnDharmaGoAbsent">🚫 ไปที่เมนูแจ้งไม่เข้าร่วมแข่งขัน</button></div>' +
+      '</div>';
+
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">⚖ ลงคะแนนตัดสิน: ' + esc(comp ? comp.name : '-') + '</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ระดับ: ' + esc(jdg.level) + ' • กรรมการ: ' + esc(jdg.name) + (jdg.position ? ' (' + esc(jdg.position) + ')' : '') + (ownSchool ? ' • สังกัด: ' + esc(ownSchool.name) : '') + (isTwoRound ? ' • ' + activeRoundLabel : '') + '</p></div>' +
+          '<div><h2 style="margin:0;">⚖ ลงคะแนนตัดสิน: ' + esc(comp ? comp.name : '-') + '</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ระดับ: ' + esc(jdg.level) + ' • กรรมการ: ' + esc(jdg.name) + (jdg.position ? ' (' + esc(jdg.position) + ')' : '') + (ownSchool ? ' • สังกัด: ' + esc(ownSchool.name) : '') + (isDharmaQuiz ? ' • ' + (isChairman ? 'ผู้ลงคะแนนคนเดียว (ประธานกรรมการตัดสิน) • ไม่ต้องเฉลี่ยคะแนน' : 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่ลงคะแนนได้') : '') + (isTwoRound ? ' • ' + activeRoundLabel : '') + '</p></div>' +
           '<div class="row-wrap">' +
             chairmanBtnHtml +
-            '<button type="button" class="btn btn-primary" id="btnSaveAllScores"' + (isApproved ? ' disabled' : '') + '>' + (activeSchoolOpt ? '💾 บันทึกคะแนน (' + esc(activeSchoolOpt.schoolName) + ')' : '💾 บันทึกคะแนนทั้งหมด') + '</button>' +
+            (!isDharmaLockedNonChairman
+              ? '<button type="button" class="btn btn-primary" id="btnSaveAllScores"' + (isApproved ? ' disabled' : '') + '>' + (activeSchoolOpt ? '💾 บันทึกคะแนน (' + esc(activeSchoolOpt.schoolName) + ')' : '💾 บันทึกคะแนนทั้งหมด') + '</button>'
+              : '') +
           '</div>' +
         '</div>' +
         statusBannersHtml +
-        roundSwitcherHtml +
-        schoolSelectorHtml +
-        (cards || '<div class="card" style="text-align:center;color:#94a3b8;">ยังไม่มีทีมสมัครแข่งขันในระดับนี้</div>') +
+        (isDharmaLockedNonChairman
+          ? dharmaBlockedHtml
+          : (roundSwitcherHtml + schoolSelectorHtml + (cards || '<div class="card" style="text-align:center;color:#94a3b8;">ยังไม่มีทีมสมัครแข่งขันในระดับนี้</div>'))) +
       '</div>';
+
+    if (document.getElementById('btnDharmaGoAbsent')) {
+      document.getElementById('btnDharmaGoAbsent').onclick = function () {
+        state.activeMenu = 'judge-absent';
+        renderAll();
+      };
+    }
 
     if (document.getElementById('judgeSchoolSelect')) {
       document.getElementById('judgeSchoolSelect').onchange = function (e) {
@@ -4900,45 +4992,47 @@
       };
     });
 
-    document.getElementById('btnSaveAllScores').onclick = async function () {
-      let firstUncheckedActiveReg = null;
-      const entries = [];
-      for (let i = 0; i < filteredRegs.length; i++) {
-        const r = filteredRegs[i];
-        if (state.absentRegs[r.id] || (state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id])) continue;
-        const row = state.draftCriteriaScores[r.id] || {};
-        const hasVal = crit.some(function (c) {
-          return row[c.key] !== '' && row[c.key] !== undefined && row[c.key] !== null && !Number.isNaN(Number(row[c.key]));
-        });
-        if (!isRegCheckedIn(r.id)) {
-          if (!firstUncheckedActiveReg) firstUncheckedActiveReg = r;
+    if (document.getElementById('btnSaveAllScores')) {
+      document.getElementById('btnSaveAllScores').onclick = async function () {
+        let firstUncheckedActiveReg = null;
+        const entries = [];
+        for (let i = 0; i < filteredRegs.length; i++) {
+          const r = filteredRegs[i];
+          if (state.absentRegs[r.id] || (state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id])) continue;
+          const row = state.draftCriteriaScores[r.id] || {};
+          const hasVal = crit.some(function (c) {
+            return row[c.key] !== '' && row[c.key] !== undefined && row[c.key] !== null && !Number.isNaN(Number(row[c.key]));
+          });
+          if (!isRegCheckedIn(r.id)) {
+            if (!firstUncheckedActiveReg) firstUncheckedActiveReg = r;
+            if (hasVal) {
+              openUncheckedModalForReg(r.id);
+              return;
+            }
+            continue;
+          }
           if (hasVal) {
-            openUncheckedModalForReg(r.id);
+            entries.push({ registrationId: r.id, criteria: row });
+          }
+        }
+        if (entries.length === 0) {
+          if (firstUncheckedActiveReg) {
+            openUncheckedModalForReg(firstUncheckedActiveReg.id);
             return;
           }
-          continue;
-        }
-        if (hasVal) {
-          entries.push({ registrationId: r.id, criteria: row });
-        }
-      }
-      if (entries.length === 0) {
-        if (firstUncheckedActiveReg) {
-          openUncheckedModalForReg(firstUncheckedActiveReg.id);
+          showToast('กรุณากรอกคะแนนอย่างน้อย 1 รายการก่อนบันทึก', 'error');
           return;
         }
-        showToast('กรุณากรอกคะแนนอย่างน้อย 1 รายการก่อนบันทึก', 'error');
-        return;
-      }
-      try {
-        const res = await apiCall('save_judge_scores', {
-          entries: entries,
-          round: isTwoRound ? activeRound : undefined,
-        });
-        state.unlockedScoreCards = {};
-        showToast(res.message); renderAll();
-      } catch (err) { showToast(err.message, 'error'); }
-    };
+        try {
+          const res = await apiCall('save_judge_scores', {
+            entries: entries,
+            round: isTwoRound ? activeRound : undefined,
+          });
+          state.unlockedScoreCards = {};
+          showToast(res.message); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
   }
 
   function renderJudgeAbsent(main) {

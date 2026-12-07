@@ -45,10 +45,10 @@ export const APP_COMPETITIONS: AppCompetitionDef[] = [
   { id: 'comp-3', name: 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (ชาย)', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: true },
   { id: 'comp-4', name: 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (หญิง)', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: true },
   { id: 'comp-5', name: 'การวาดภาพลายเส้น', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: false },
-  { id: 'comp-6', name: 'การเขียนเรียงความแก้กระทู้ธรรมชั้นตรี', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: false },
-  { id: 'comp-7', name: 'ตอบปัญหาธรรม', type: 'ทีมละ 2 คน', teamSize: 2, levels: LEVELS_STANDARD, requiresSongs: false },
+  { id: 'comp-6', name: 'การเขียนเรียงความแก้กระทู้ ธรรมศึกษาชั้นตรี', type: 'เดี่ยว', teamSize: 1, levels: LEVELS_STANDARD, requiresSongs: false },
+  { id: 'comp-7', name: 'ตอบปัญหาธรรมะ', type: 'ทีมละ 2 คน', teamSize: 2, levels: LEVELS_STANDARD, requiresSongs: false },
   { id: 'comp-8', name: 'การกล่าวคำอาราธนาและถวายทานในพุทธศาสนพิธี', type: 'ทีมละ 5 คน', teamSize: 5, levels: LEVELS_STANDARD, requiresSongs: false },
-  { id: 'comp-9', name: 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัยทำนองสรภัญญะ (หญิงล้วน)', type: 'ทีมละ 5 คน', teamSize: 5, levels: LEVELS_STANDARD, requiresSongs: false },
+  { id: 'comp-9', name: 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัย  ทำนองสรภัญญะ (หญิงล้วน)', type: 'ทีมละ 5 คน', teamSize: 5, levels: LEVELS_STANDARD, requiresSongs: false },
   { id: 'comp-10', name: 'การจัดโต๊ะหมู่บูชา หมู่ 7', type: 'ทีมละ 10 คน', teamSize: 10, levels: LEVELS_UNLIMITED, requiresSongs: false },
 ];
 
@@ -151,6 +151,11 @@ export interface CheckInRecord {
 
 export function isTwoRoundCompetition(compId: string): boolean {
   return compId === 'comp-3' || compId === 'comp-4';
+}
+
+export function isChairmanJudgePosition(position?: string): boolean {
+  const pos = String(position || '');
+  return pos.includes('ประธาน') && !pos.includes('รองประธาน');
 }
 
 export interface EvalMetaRecord {
@@ -364,7 +369,7 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
   return {
     suthibat: {
       key: 'suthibat',
-      title: '1. สูติบัตร',
+      title: 'สูติบัตร',
       fileUrl: '',
       fileName: '',
       mimeType: '',
@@ -374,7 +379,7 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
     },
     sitemap: {
       key: 'sitemap',
-      title: '2. แผนผังจัดงาน',
+      title: 'แผนผังจัดงาน',
       fileUrl: '',
       fileName: '',
       mimeType: '',
@@ -384,7 +389,7 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
     },
     schedule: {
       key: 'schedule',
-      title: '3. กำหนดการ',
+      title: 'กำหนดการ',
       fileUrl: '',
       fileName: '',
       mimeType: '',
@@ -394,7 +399,7 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
     },
     orders: {
       key: 'orders',
-      title: '4. คำสั่ง',
+      title: 'คำสั่ง',
       fileUrl: '',
       fileName: '',
       mimeType: '',
@@ -404,7 +409,7 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
     },
     invitation: {
       key: 'invitation',
-      title: '5. หนังสือเชิญ',
+      title: 'หนังสือเชิญ',
       fileUrl: '',
       fileName: '',
       mimeType: '',
@@ -414,7 +419,7 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
     },
     manual: {
       key: 'manual',
-      title: '6. คู่มือการใช้ระบบ',
+      title: 'คู่มือการใช้ระบบ',
       fileUrl: '',
       fileName: '',
       mimeType: '',
@@ -2424,23 +2429,57 @@ export function createAppStoreRouter(options: {
     }
 
     const isTwoRound = isTwoRoundCompetition(competitionId);
+    const isDharmaQuiz = competitionId === 'comp-7';
     const reqRound: SingingRound = req.body?.round === 'final' ? 'final' : 'qualifying';
-    const assignedJudgeIds = new Set(
-      appState.judges
-        .filter((j) => j.competitionId === competitionId && j.level === level)
-        .map((j) => j.id)
+    const levelJudges = appState.judges.filter(
+      (j) => j.competitionId === competitionId && String(j.level || '').trim() === level.trim()
+    );
+    const assignedJudgeIds = new Set(levelJudges.map((j) => j.id));
+    const chairmanJudgeIds = new Set(
+      levelJudges.filter((j) => isChairmanJudgePosition(j.position)).map((j) => j.id)
     );
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+
+    if (isDharmaQuiz) {
+      let hasAnyNonBlankInput = false;
+      for (const entry of entries) {
+        const regId = String(entry?.registrationId || '').trim();
+        const reg = appState.registrations.find((r) => r.id === regId);
+        if (!reg || reg.competitionId !== competitionId || String(reg.level || '').trim() !== level.trim()) continue;
+        if (appState.absentRegs[regId]) continue;
+        const judgeScoresInput = entry?.judgeScores && typeof entry.judgeScores === 'object' ? entry.judgeScores : {};
+        for (const [judgeId, rawVal] of Object.entries(judgeScoresInput)) {
+          const isBlank = rawVal === '' || rawVal === null || rawVal === undefined;
+          if (isBlank) continue;
+          hasAnyNonBlankInput = true;
+          if (!chairmanJudgeIds.has(judgeId)) {
+            res.status(403).json({
+              ok: false,
+              error: 'กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น',
+            });
+            return;
+          }
+        }
+      }
+      if (hasAnyNonBlankInput && chairmanJudgeIds.size === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'ยังไม่มีประธานกรรมการตัดสินในระดับชั้นนี้ กรุณาแต่งตั้งประธานกรรมการตัดสินก่อนลงคะแนน',
+        });
+        return;
+      }
+    }
 
     for (const entry of entries) {
       const regId = String(entry?.registrationId || '').trim();
       const reg = appState.registrations.find((r) => r.id === regId);
-      if (!reg || reg.competitionId !== competitionId || reg.level !== level) continue;
+      if (!reg || reg.competitionId !== competitionId || String(reg.level || '').trim() !== level.trim()) continue;
       if (appState.absentRegs[regId]) continue;
 
       const judgeScoresInput = entry?.judgeScores && typeof entry.judgeScores === 'object' ? entry.judgeScores : {};
       for (const [judgeId, rawVal] of Object.entries(judgeScoresInput)) {
         if (!assignedJudgeIds.has(judgeId)) continue;
+        if (isDharmaQuiz && !chairmanJudgeIds.has(judgeId)) continue;
         if (appState.recusedJudges[regId]?.[judgeId]) continue;
 
         const isBlank = rawVal === '' || rawVal === null || rawVal === undefined;
@@ -2480,8 +2519,25 @@ export function createAppStoreRouter(options: {
           const hasFinal = Object.keys(nextRoundScores.final || {}).length > 0;
           const activeRound: SingingRound = hasFinal ? 'final' : 'qualifying';
           appState.scores[regId] = { ...(nextRoundScores[activeRound] || {}) };
+        } else if (isDharmaQuiz) {
+          appState.scores[regId] = { [judgeId]: rounded };
         } else {
           appState.scores[regId] = { ...(appState.scores[regId] || {}), [judgeId]: rounded };
+        }
+      }
+
+      if (isDharmaQuiz && appState.scores[regId]) {
+        const cleanedScores: Record<string, number> = {};
+        Object.entries(appState.scores[regId]).forEach(([jid, val]) => {
+          if (chairmanJudgeIds.has(jid)) cleanedScores[jid] = val;
+        });
+        appState.scores[regId] = cleanedScores;
+        if (appState.scoreCriteriaDetails[regId]) {
+          const cleanedDetails: Record<string, Record<string, number>> = {};
+          Object.entries(appState.scoreCriteriaDetails[regId]).forEach(([jid, val]) => {
+            if (chairmanJudgeIds.has(jid)) cleanedDetails[jid] = val;
+          });
+          appState.scoreCriteriaDetails[regId] = cleanedDetails;
         }
       }
     }
@@ -2511,6 +2567,13 @@ export function createAppStoreRouter(options: {
     const judge = appState.judges.find((j) => j.id === user.judgeId);
     if (!judge) {
       res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
+      return;
+    }
+    if (judge.competitionId === 'comp-7' && !isChairmanJudgePosition(judge.position)) {
+      res.status(403).json({
+        ok: false,
+        error: 'กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น',
+      });
       return;
     }
     const metaKey = `${judge.competitionId}__${judge.level}`;
@@ -2588,6 +2651,9 @@ export function createAppStoreRouter(options: {
           const activeLatestRound: SingingRound = hasFinal ? 'final' : 'qualifying';
           appState.scores[regId] = { ...(nextRoundScores[activeLatestRound] || {}) };
           appState.scoreCriteriaDetails[regId] = { ...(nextRoundDetails[activeLatestRound] || {}) };
+        } else if (judge.competitionId === 'comp-7') {
+          appState.scores[regId] = { [judge.id]: totalRounded };
+          appState.scoreCriteriaDetails[regId] = { [judge.id]: detailOut };
         } else {
           appState.scores[regId] = { ...(appState.scores[regId] || {}), [judge.id]: totalRounded };
           appState.scoreCriteriaDetails[regId] = {

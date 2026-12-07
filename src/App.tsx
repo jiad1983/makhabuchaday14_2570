@@ -291,44 +291,44 @@ const DOCUMENT_META_LIST: Array<{
 }> = [
   {
     key: 'suthibat',
-    title: '1. สูติบัตร',
+    title: 'สูติบัตร',
     subtitle: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และรายชื่อข้อมูลสำคัญประจำงาน'
   },
   {
     key: 'sitemap',
-    title: '2. แผนผังจัดงาน',
+    title: 'แผนผังจัดงาน',
     subtitle: 'แผนผังบริเวณจัดงาน จุดลงทะเบียน อาคารสถานที่ และสนามแข่งขันแต่ละกิจกรรม'
   },
   {
     key: 'schedule',
-    title: '3. กำหนดการ',
+    title: 'กำหนดการ',
     subtitle: 'กำหนดการพิธีเปิด เวลาลงทะเบียนรายงานตัว และลำดับเวลาการแข่งขันทั้งหมด'
   },
   {
     key: 'orders',
-    title: '4. คำสั่ง',
+    title: 'คำสั่ง',
     subtitle: 'คำสั่งแต่งตั้งคณะกรรมการดำเนินงาน คณะกรรมการตัดสิน และผู้เกี่ยวข้องในการแข่งขัน'
   },
   {
     key: 'invitation',
-    title: '5. หนังสือเชิญ',
+    title: 'หนังสือเชิญ',
     subtitle: 'หนังสือเชิญเข้าร่วมโครงการและส่งนักเรียนเข้าร่วมการแข่งขันสำหรับสถานศึกษา'
   },
   {
     key: 'manual',
-    title: '6. คู่มือการใช้ระบบ',
+    title: 'คู่มือการใช้ระบบ',
     subtitle: 'คู่มือแนะนำขั้นตอนการใช้งานระบบสำหรับโรงเรียน กรรมการ และผู้ที่เกี่ยวข้อง'
   }
 ];
 
 function createDefaultDocuments(): Record<DocumentKey, AppDocumentItem> {
   return {
-    suthibat: { key: 'suthibat', title: '1. สูติบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    sitemap: { key: 'sitemap', title: '2. แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    schedule: { key: 'schedule', title: '3. กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    orders: { key: 'orders', title: '4. คำสั่ง', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    invitation: { key: 'invitation', title: '5. หนังสือเชิญ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    manual: { key: 'manual', title: '6. คู่มือการใช้ระบบ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
+    suthibat: { key: 'suthibat', title: 'สูติบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    sitemap: { key: 'sitemap', title: 'แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    schedule: { key: 'schedule', title: 'กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    orders: { key: 'orders', title: 'คำสั่ง', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    invitation: { key: 'invitation', title: 'หนังสือเชิญ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    manual: { key: 'manual', title: 'คู่มือการใช้ระบบ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
   };
 }
 
@@ -569,7 +569,7 @@ const COMPETITIONS: CompetitionItem[] = [
   },
   {
     id: 'comp-6',
-    name: 'การเขียนเรียงความแก้กระทู้ธรรมชั้นตรี',
+    name: 'การเขียนเรียงความแก้กระทู้ ธรรมศึกษาชั้นตรี',
     type: 'เดี่ยว',
     teamSize: 1,
     levels: LEVELS_STANDARD,
@@ -579,7 +579,7 @@ const COMPETITIONS: CompetitionItem[] = [
   },
   {
     id: 'comp-7',
-    name: 'ตอบปัญหาธรรม',
+    name: 'ตอบปัญหาธรรมะ',
     type: 'ทีมละ 2 คน',
     teamSize: 2,
     levels: LEVELS_STANDARD,
@@ -599,7 +599,7 @@ const COMPETITIONS: CompetitionItem[] = [
   },
   {
     id: 'comp-9',
-    name: 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัยทำนองสรภัญญะ (หญิงล้วน)',
+    name: 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัย  ทำนองสรภัญญะ (หญิงล้วน)',
     type: 'ทีมละ 5 คน',
     teamSize: 5,
     levels: LEVELS_STANDARD,
@@ -1079,6 +1079,11 @@ function isTwoRoundCompetition(compId: string): boolean {
   return compId === 'comp-3' || compId === 'comp-4';
 }
 
+function isChairmanJudgePosition(position?: string): boolean {
+  const pos = String(position || '');
+  return pos.includes('ประธาน') && !pos.includes('รองประธาน');
+}
+
 function getRegRoundBreakdown(
   compId: string,
   regId: string,
@@ -1136,15 +1141,31 @@ function buildCompetitionRankedList(
   scoresMap: ScoresMap,
   roundScoresMap: RoundScoresMap,
   absentMap: Record<string, boolean>,
-  recusedJudgesMap?: Record<string, Record<string, boolean>>
+  recusedJudgesMap?: Record<string, Record<string, boolean>>,
+  judgesList?: JudgeItem[]
 ): RankedCompetitionEntry[] {
   const normalizedLevel = String(level || '').trim();
   const levelRegs = registrations.filter(
     (r) => r.competitionId === compId && String(r.level || '').trim() === normalizedLevel
   );
   const isTwoRound = isTwoRoundCompetition(compId);
+  const isDharmaQuiz = compId === 'comp-7';
 
   if (!isTwoRound) {
+    const dharmaChairmanIds =
+      isDharmaQuiz && judgesList
+        ? new Set(
+            judgesList
+              .filter(
+                (j) =>
+                  j.competitionId === compId &&
+                  String(j.level || '').trim() === normalizedLevel &&
+                  isChairmanJudgePosition(j.position)
+              )
+              .map((j) => j.id)
+          )
+        : null;
+
     const sorted = levelRegs
       .map((reg, idx) => {
         const isAbsent = Boolean(absentMap[reg.id]);
@@ -1152,19 +1173,35 @@ function buildCompetitionRankedList(
         const rawJudgeScores = isAbsent ? {} : scoresMap[reg.id] || {};
         const filteredJudgeScores: Record<string, number> = {};
         Object.entries(rawJudgeScores).forEach(([jid, val]) => {
-          if (!recusedForReg?.[jid]) filteredJudgeScores[jid] = val;
+          if (recusedForReg?.[jid]) return;
+          if (dharmaChairmanIds && !dharmaChairmanIds.has(jid)) return;
+          filteredJudgeScores[jid] = val;
         });
-        const calc = isAbsent
-          ? { average100: 0, judgeCount: 0 }
-          : calculateNormalizedScore(filteredJudgeScores, recusedForReg);
-        const hasScore = !isAbsent && calc.judgeCount > 0;
+
+        let entryScore = 0;
+        let hasScore = false;
+        if (!isAbsent) {
+          if (isDharmaQuiz) {
+            const chairmanVals = Object.values(filteredJudgeScores).filter(
+              (v) => typeof v === 'number' && !Number.isNaN(v)
+            );
+            if (chairmanVals.length > 0) {
+              entryScore = Number(chairmanVals[0].toFixed(2));
+              hasScore = true;
+            }
+          } else {
+            const calc = calculateNormalizedScore(filteredJudgeScores, recusedForReg);
+            entryScore = calc.average100;
+            hasScore = calc.judgeCount > 0;
+          }
+        }
         const roundInfo = getRegRoundBreakdown(compId, reg.id, scoresMap, roundScoresMap, recusedJudgesMap);
         return {
           reg,
           idx,
           isAbsent,
           hasScore,
-          score: calc.average100,
+          score: entryScore,
           judgeScores: filteredJudgeScores,
           roundInfo
         };
@@ -1358,7 +1395,8 @@ function buildRankedEntryLookup(
   scoresMap: ScoresMap,
   roundScoresMap: RoundScoresMap,
   absentMap: Record<string, boolean>,
-  recusedJudgesMap?: Record<string, Record<string, boolean>>
+  recusedJudgesMap?: Record<string, Record<string, boolean>>,
+  judgesList?: JudgeItem[]
 ): Record<string, RankedCompetitionEntry> {
   const map: Record<string, RankedCompetitionEntry> = {};
   const seenKeys = new Set<string>();
@@ -1374,7 +1412,8 @@ function buildRankedEntryLookup(
       scoresMap,
       roundScoresMap,
       absentMap,
-      recusedJudgesMap
+      recusedJudgesMap,
+      judgesList
     );
     list.forEach((entry) => {
       map[entry.reg.id] = entry;
@@ -4550,7 +4589,8 @@ export default function App() {
       scores,
       roundScores,
       absentRegs,
-      recusedJudges
+      recusedJudges,
+      judges
     );
 
     const rows = rankedList.map((entry) => {
@@ -4703,7 +4743,8 @@ export default function App() {
           scores,
           roundScores,
           absentRegs,
-          recusedJudges
+          recusedJudges,
+          judges
         );
         const top5 = rankedList.filter(
           (entry) =>
@@ -5226,7 +5267,7 @@ export default function App() {
       if (!sch) return;
 
       const schRegs = registrations.filter((r) => r.schoolId === sch.id);
-      const rankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges);
+      const rankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
       let gold = 0;
       let silver = 0;
       let bronze = 0;
@@ -5319,7 +5360,7 @@ export default function App() {
       return;
     }
 
-    const rankedLookupAll = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges);
+    const rankedLookupAll = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
     const standings = schools
       .map((sch) => {
         let gold = 0;
@@ -6370,6 +6411,10 @@ export default function App() {
       const levelJudges = judges.filter(
         (j) => j.competitionId === comp.id && String(j.level || '').trim() === lvl.trim()
       );
+      const isDharmaQuiz = comp.id === 'comp-7';
+      const scoreJudges = isDharmaQuiz
+        ? levelJudges.filter((j) => isChairmanJudgePosition(j.position))
+        : levelJudges;
       const levelRegs = registrations.filter(
         (r) => r.competitionId === comp.id && String(r.level || '').trim() === lvl.trim()
       );
@@ -6380,7 +6425,8 @@ export default function App() {
         scores,
         roundScores,
         absentRegs,
-        recusedJudges
+        recusedJudges,
+        judges
       );
       const rankByRegId: Record<string, (typeof rankedList)[number]> = {};
       rankedList.forEach((e) => {
@@ -6392,14 +6438,18 @@ export default function App() {
       };
 
       const judgeColsHtml =
-        levelJudges.length > 0
-          ? levelJudges
+        scoreJudges.length > 0
+          ? scoreJudges
               .map(
                 (j, idx) =>
-                  `<th style="padding: 6px 4px; border: 1px solid #94a3b8; min-width: 24mm; text-align: center; font-size: 10.5px;">กรรมการ ${idx + 1}<br/><span style="font-weight: 500; font-size: 9.5px;">${escapeHtml(j.name)}</span></th>`
+                  `<th style="padding: 6px 4px; border: 1px solid #94a3b8; min-width: 24mm; text-align: center; font-size: 10.5px;">${
+                    isDharmaQuiz ? 'ประธานกรรมการตัดสิน' : `กรรมการ ${idx + 1}`
+                  }<br/><span style="font-weight: 500; font-size: 9.5px;">${escapeHtml(j.name)}</span></th>`
               )
               .join('')
-          : `<th style="padding: 6px 4px; border: 1px solid #94a3b8; min-width: 28mm; text-align: center;">ยังไม่มีรายชื่อกรรมการ</th>`;
+          : `<th style="padding: 6px 4px; border: 1px solid #94a3b8; min-width: 28mm; text-align: center;">${
+              isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสิน' : 'ยังไม่มีรายชื่อกรรมการ'
+            }</th>`;
 
       const rowsHtml = levelRegs
         .map((reg, idx) => {
@@ -6410,8 +6460,8 @@ export default function App() {
           const studentList = reg.students.map((s) => escapeHtml(s.name)).join('<br/>');
 
           const judgeCells =
-            levelJudges.length > 0
-              ? levelJudges
+            scoreJudges.length > 0
+              ? scoreJudges
                   .map((j) => {
                     if (isAbsent) {
                       return `<td style="padding: 6px 4px; border: 1px solid #94a3b8; text-align: center; color: #be123c; font-size: 10px;">ไม่เข้าร่วม</td>`;
@@ -6497,14 +6547,14 @@ export default function App() {
                   <th style="padding: 6px 6px; border: 1px solid #94a3b8;">โรงเรียน</th>
                   ${hideCompetitorNames ? '' : '<th style="padding: 6px 6px; border: 1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>'}
                   ${judgeColsHtml}
-                  <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 22mm; text-align: center;">คะแนนเฉลี่ย<br/>(เต็ม ๑๐๐)</th>
+                  <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 22mm; text-align: center;">${isDharmaQuiz ? 'คะแนนรวม<br/>(ไม่ต้องเฉลี่ย)' : 'คะแนนเฉลี่ย<br/>(เต็ม ๑๐๐)'}</th>
                   <th style="padding: 6px 4px; border: 1px solid #94a3b8; width: 28mm; text-align: center;">อันดับ / ผล</th>
                 </tr>
               </thead>
               <tbody>
                 ${
                   rowsHtml ||
-                  `<tr><td colspan="${Math.max(1, levelJudges.length) + (hideCompetitorNames ? 4 : 5)}" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>`
+                  `<tr><td colspan="${Math.max(1, scoreJudges.length) + (hideCompetitorNames ? 4 : 5)}" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>`
                 }
               </tbody>
             </table>
@@ -9242,7 +9292,7 @@ export default function App() {
       (r) => !absentRegs[r.id] && !checkIns[r.id]?.checkedIn
     ).length;
 
-    const certRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges);
+    const certRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
     const certs: CertificateItem[] = [];
     const emittedDirectorSchools = new Set<string>();
     targetRegs.forEach((r) => {
@@ -9619,7 +9669,8 @@ export default function App() {
                     scores,
                     roundScores,
                     absentRegs,
-                    recusedJudges
+                    recusedJudges,
+                    judges
                   );
                   const myRankedEntry = sameLevelRanked.find((item) => item.reg.id === reg.id);
                   const myCalc = isAbsent
@@ -9733,7 +9784,7 @@ export default function App() {
       return 'participant';
     };
 
-    const medalRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges);
+    const medalRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
     const schoolStandings = schools
       .map((sch) => {
         let gold = 0;
@@ -9811,7 +9862,7 @@ export default function App() {
       ? rankedSchoolStandings.find((item) => item.sch.id === focusSchool.id) || null
       : null;
 
-    const focusRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges);
+    const focusRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
     const focusDetails = focusSchool
       ? registrations
           .filter((r) => r.schoolId === focusSchool.id)
@@ -10374,7 +10425,8 @@ export default function App() {
           scores,
           roundScores,
           absentRegs,
-          recusedJudges
+          recusedJudges,
+          judges
         );
 
         const rankedItems: RankedParticipantItem[] = rankedList.map((entry) => {
@@ -12659,7 +12711,8 @@ export default function App() {
                               scores,
                               roundScores,
                               absentRegs,
-                              recusedJudges
+                              recusedJudges,
+                              judges
                             ).find((entry) => entry.reg.id === reg.id);
                             const roundInfo =
                               rankedEntry?.roundInfo ||
@@ -12882,6 +12935,7 @@ export default function App() {
       ? scoreEntryLevel
       : selectedComp.levels[0];
     const isTwoRound = isTwoRoundCompetition(selectedComp.id);
+    const isDharmaQuiz = selectedComp.id === 'comp-7';
     const metaKey = `${selectedComp.id}__${resolvedLevel}`;
     const currentMeta = evalMeta[metaKey] || { status: 'pending', approved: false };
     const isApproved = Boolean(currentMeta.approved);
@@ -12891,6 +12945,9 @@ export default function App() {
         j.competitionId === selectedComp.id &&
         String(j.level || '').trim() === resolvedLevel.trim()
     );
+    const scoreEntryJudges = isDharmaQuiz
+      ? assignedJudges.filter((j) => isChairmanJudgePosition(j.position))
+      : assignedJudges;
     const levelRegs = registrations.filter(
       (r) =>
         r.competitionId === selectedComp.id &&
@@ -12907,7 +12964,8 @@ export default function App() {
           scores,
           roundScores,
           absentRegs,
-          recusedJudges
+          recusedJudges,
+          judges
         )
       : [];
     const qualRankByRegId: Record<string, number> = {};
@@ -12952,9 +13010,18 @@ export default function App() {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถบันทึกหรือแก้ไขคะแนนได้', 'error');
         return;
       }
+      if (scoreEntryJudges.length === 0) {
+        showToast(
+          isDharmaQuiz
+            ? 'ยังไม่มีประธานกรรมการตัดสินในระดับชั้นนี้ กรุณาแต่งตั้งประธานกรรมการตัดสินก่อนบันทึกคะแนน'
+            : 'ยังไม่มีรายชื่อกรรมการตัดสินในระดับชั้นนี้',
+          'error'
+        );
+        return;
+      }
       const entries = targetRegs.map((reg) => {
         const judgeScoresPayload: Record<string, string | number> = {};
-        assignedJudges.forEach((j) => {
+        scoreEntryJudges.forEach((j) => {
           if (recusedJudges[reg.id]?.[j.id]) return;
           const raw = getDraftValue(reg.id, j.id).trim();
           if (raw === '') {
@@ -13048,10 +13115,10 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                disabled={isApproved || assignedJudges.length === 0 || activeRegs.length === 0}
+                disabled={isApproved || scoreEntryJudges.length === 0 || activeRegs.length === 0}
                 onClick={handleSaveAllRows}
                 className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shadow-sm transition ${
-                  isApproved || assignedJudges.length === 0 || activeRegs.length === 0
+                  isApproved || scoreEntryJudges.length === 0 || activeRegs.length === 0
                     ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                     : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white cursor-pointer'
                 }`}
@@ -13175,6 +13242,14 @@ export default function App() {
               </span>
             </div>
           )}
+          {isDharmaQuiz && (
+            <div className="rounded-xl bg-sky-50 border border-sky-200 px-4 py-3 text-xs sm:text-sm font-semibold text-sky-900 flex items-center gap-2">
+              <Gavel className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>
+                กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ): กำหนดให้เฉพาะ <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ <strong>ไม่ต้องเฉลี่ยคะแนน</strong>
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100 space-y-3">
@@ -13186,13 +13261,23 @@ export default function App() {
               )}
             </div>
             <div>
-              กรรมการประจำกิจกรรม/ระดับนี้: <strong>{assignedJudges.length}</strong> ท่าน
+              {isDharmaQuiz ? (
+                <>
+                  ผู้มีสิทธิ์ลงคะแนน (ประธานกรรมการตัดสิน): <strong>{scoreEntryJudges.length}</strong> ท่าน
+                </>
+              ) : (
+                <>
+                  กรรมการประจำกิจกรรม/ระดับนี้: <strong>{assignedJudges.length}</strong> ท่าน
+                </>
+              )}
             </div>
           </div>
 
-          {assignedJudges.length === 0 ? (
+          {scoreEntryJudges.length === 0 ? (
             <div className="rounded-xl bg-amber-50 border border-amber-200 p-6 text-center text-sm text-amber-800 font-semibold">
-              ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู "จัดการระบบ (Admin)" ก่อนบันทึกคะแนน
+              {isDharmaQuiz
+                ? 'ยังไม่มีประธานกรรมการตัดสินในกิจกรรมตอบปัญหาธรรมะระดับชั้นนี้ กรุณาแต่งตั้งกรรมการตำแหน่ง "ประธาน" ที่เมนู "จัดการระบบ (Admin)" ก่อนบันทึกคะแนน'
+                : 'ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู "จัดการระบบ (Admin)" ก่อนบันทึกคะแนน'}
             </div>
           ) : activeRegs.length === 0 ? (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-6 text-center text-sm text-slate-500">
@@ -13205,15 +13290,19 @@ export default function App() {
                   <tr className="bg-slate-50 text-slate-700 border-b border-slate-200">
                     <th className="py-3 px-3 w-12 text-center">ที่</th>
                     <th className="py-3 px-3 min-w-[180px]">โรงเรียน / ผู้เข้าแข่งขัน</th>
-                    {assignedJudges.map((j, jIdx) => (
-                      <th key={j.id} className="py-3 px-2.5 min-w-[125px] text-center">
-                        <div className="font-bold text-slate-800">กรรมการ {jIdx + 1}</div>
-                        <div className="text-[11px] font-medium text-slate-500 truncate max-w-[130px] mx-auto" title={j.name}>
+                    {scoreEntryJudges.map((j, jIdx) => (
+                      <th key={j.id} className="py-3 px-2.5 min-w-[140px] text-center">
+                        <div className="font-bold text-slate-800">
+                          {isDharmaQuiz ? 'ประธานกรรมการตัดสิน' : `กรรมการ ${jIdx + 1}`}
+                        </div>
+                        <div className="text-[11px] font-medium text-slate-500 truncate max-w-[145px] mx-auto" title={j.name}>
                           {j.name}
                         </div>
                       </th>
                     ))}
-                    <th className="py-3 px-3 w-24 text-center">คะแนนเฉลี่ย</th>
+                    <th className="py-3 px-3 w-32 text-center">
+                      {isDharmaQuiz ? 'คะแนนรวม (ไม่ต้องเฉลี่ย)' : 'คะแนนเฉลี่ย'}
+                    </th>
                     <th className="py-3 px-3 w-28 text-right">บันทึก</th>
                   </tr>
                 </thead>
@@ -13224,18 +13313,26 @@ export default function App() {
                     const qRank = qualRankByRegId[reg.id];
                     let validSum = 0;
                     let validCount = 0;
-                    assignedJudges.forEach((j) => {
+                    const validScores: number[] = [];
+                    scoreEntryJudges.forEach((j) => {
                       if (recusedJudges[reg.id]?.[j.id]) return;
                       const vStr = getDraftValue(reg.id, j.id).trim();
                       if (vStr !== '') {
                         const n = Number(vStr);
                         if (Number.isFinite(n)) {
+                          validScores.push(n);
                           validSum += n;
                           validCount += 1;
                         }
                       }
                     });
-                    const avgDisplay = validCount > 0 ? (validSum / validCount).toFixed(2) : '-';
+                    const avgDisplay = isDharmaQuiz
+                      ? validScores.length > 0
+                        ? validScores[0].toFixed(2)
+                        : '-'
+                      : validCount > 0
+                      ? (validSum / validCount).toFixed(2)
+                      : '-';
 
                     return (
                       <tr key={reg.id} className="hover:bg-slate-50/70">
@@ -13258,7 +13355,7 @@ export default function App() {
                             {reg.students.map((st) => st.name).join(', ') || '-'}
                           </div>
                         </td>
-                        {assignedJudges.map((j) => {
+                        {scoreEntryJudges.map((j) => {
                           const isRecused = Boolean(recusedJudges[reg.id]?.[j.id]);
                           return (
                             <td key={j.id} className="py-3 px-2.5 text-center">
@@ -13967,7 +14064,7 @@ export default function App() {
                 <span>อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร" (6 รายการ)</span>
               </h3>
               <p className="text-sm text-slate-500 mt-0.5">
-                1. สูติบัตร • 2. แผนผังจัดงาน • 3. กำหนดการ • 4. คำสั่ง • 5. หนังสือเชิญ • 6. คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)
+                สูติบัตร • แผนผังจัดงาน • กำหนดการ • คำสั่ง • หนังสือเชิญ • คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)
               </p>
             </div>
             <button
@@ -14820,8 +14917,14 @@ export default function App() {
     const metaKey = `${currentJudge.competitionId}__${currentJudge.level}`;
     const isApprovedByAdmin = Boolean(evalMeta[metaKey]?.approved);
     const isJudgeCompleted = Boolean(evalMeta[metaKey]?.judgeCompleted);
-    const isChairman =
-      currentJudge.position.includes('ประธาน') && !currentJudge.position.includes('รองประธาน');
+    const isChairman = isChairmanJudgePosition(currentJudge.position);
+    const isDharmaLockedNonChairman = isDharmaQuiz && !isChairman;
+    const levelChairmanJudges = judges.filter(
+      (j) =>
+        j.competitionId === currentJudge.competitionId &&
+        String(j.level || '').trim() === String(currentJudge.level || '').trim() &&
+        isChairmanJudgePosition(j.position)
+    );
     const criteriaList = isDharmaQuiz
       ? [{ key: 'correctAnswers', label: 'จำนวนข้อสอบที่ตอบถูกต้อง (ลงคะแนนตามข้อที่ตอบถูก)', max: 100, maxLabel: '100 ข้อ/คะแนน' }]
       : getCompetitionCriteria(currentJudge.competitionId, customCriteriaByComp);
@@ -15177,7 +15280,8 @@ export default function App() {
           scores,
           roundScores,
           absentRegs,
-          recusedJudges
+          recusedJudges,
+          judges
         )
       : [];
     const qualRankByRegId: Record<string, number> = {};
@@ -15260,7 +15364,9 @@ export default function App() {
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-sky-100">
               {isDharmaQuiz
-                ? 'ระบบลงคะแนนสำหรับกรรมการตัดสิน (ลงคะแนนตามข้อสอบที่ตอบถูกต้อง)'
+                ? isChairman
+                  ? 'ระบบลงคะแนนสำหรับประธานกรรมการตัดสินคนเดียว (ไม่ต้องเฉลี่ยคะแนน)'
+                  : 'กิจกรรมการตอบปัญหาธรรมะ • ประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น'
                 : isTwoRound
                 ? 'ระบบลงคะแนน 2 รอบ (รอบคัดเลือก & รอบตัดสิน)'
                 : 'ระบบลงคะแนนสำหรับกรรมการตัดสิน (ตามเกณฑ์ใบลงคะแนน 100 คะแนน)'}
@@ -15282,8 +15388,10 @@ export default function App() {
             <p className="text-xs text-sky-200 mt-2">
               {isApprovedByAdmin
                 ? 'ผลการแข่งขันนี้ได้รับการอนุมัติจากผู้ดูแลระบบแล้ว ระบบล็อกการกรอกและแก้ไขคะแนน'
+                : isDharmaLockedNonChairman
+                ? 'ในกิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น และไม่ต้องเฉลี่ยคะแนน'
                 : isDharmaQuiz
-                ? 'กรอกจำนวนข้อสอบที่ผู้เข้าแข่งขันตอบถูกต้อง หรือแจ้งไม่เข้าร่วมแข่งขันหากไม่ปรากฏผู้เข้าแข่งขัน'
+                ? 'ประธานกรรมการตัดสินกรอกจำนวนข้อสอบที่ตอบถูกต้องคนเดียวเท่านั้น (ไม่ต้องเฉลี่ยคะแนน) หรือแจ้งไม่เข้าร่วมแข่งขันหากไม่ปรากฏผู้เข้าแข่งขัน'
                 : isTwoRound
                 ? 'รอบตัดสินคัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก และประกาศผลรวมโดยนำรอบตัดสิน 1–10 ต่อท้ายด้วยรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1–10'
                 : 'กรอกคะแนนแยกตามเกณฑ์ในใบลงคะแนน หรือกดปุ่ม "ไม่ตัดสินลงคะแนน" หากเป็นทีมโรงเรียนของตน'}
@@ -15389,6 +15497,40 @@ export default function App() {
           </div>
         )}
 
+        {isDharmaLockedNonChairman ? (
+          <div className="rounded-2xl bg-amber-50 border border-amber-200 p-6 space-y-3 text-amber-900">
+            <div className="flex items-start gap-3">
+              <ShieldCheck className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
+              <div className="space-y-1.5">
+                <h3 className="text-base font-bold text-amber-950">
+                  สิทธิ์การลงคะแนนกิจกรรมตอบปัญหาธรรมะ ({currentJudge.level})
+                </h3>
+                <p className="text-sm leading-relaxed">
+                  กิจกรรมการแข่งขัน <strong>ตอบปัญหาธรรมะ (ทุกระดับ)</strong> กำหนดให้เฉพาะ{' '}
+                  <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ{' '}
+                  <strong>ไม่ต้องเฉลี่ยคะแนน</strong>
+                </p>
+                <div className="text-xs font-semibold text-amber-800 bg-white/80 border border-amber-200/80 rounded-xl px-3.5 py-2 inline-block">
+                  ประธานกรรมการตัดสินประจำระดับนี้:{' '}
+                  {levelChairmanJudges.length > 0
+                    ? levelChairmanJudges.map((j) => `${j.name} (${j.position})`).join(', ')
+                    : 'ยังไม่มีการแต่งตั้งประธานกรรมการตัดสินในระดับนี้'}
+                </div>
+              </div>
+            </div>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => handleSelectMenu('judge-absent')}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-xs font-bold shadow-xs transition cursor-pointer"
+              >
+                <UserX className="w-4 h-4" />
+                <span>ไปที่เมนูแจ้งไม่เข้าร่วมแข่งขัน</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
         {orderedAssignedRegs.length > 0 && (
           <div className="rounded-2xl bg-white p-4 sm:p-5 border border-sky-200/80 shadow-sm space-y-3">
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -15903,6 +16045,8 @@ export default function App() {
             </div>
           )}
         </form>
+          </>
+        )}
       </div>
     );
   };

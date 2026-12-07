@@ -64,7 +64,7 @@ export const COMPETITIONS: CompetitionDef[] = [
   {
     id: 'dhamma-essay',
     order: 6,
-    name: 'การเขียนเรียงความแก้กระทู้ธรรมชั้นตรี',
+    name: 'การเขียนเรียงความแก้กระทู้ ธรรมศึกษาชั้นตรี',
     typeLabel: 'ประเภทเดี่ยว (๑ คน)',
     teamSize: 1,
     levels: STANDARD_LEVELS,
@@ -74,7 +74,7 @@ export const COMPETITIONS: CompetitionDef[] = [
   {
     id: 'dhamma-quiz',
     order: 7,
-    name: 'ตอบปัญหาธรรม',
+    name: 'ตอบปัญหาธรรมะ',
     typeLabel: 'ประเภททีมละ ๒ คน',
     teamSize: 2,
     levels: STANDARD_LEVELS,
@@ -94,7 +94,7 @@ export const COMPETITIONS: CompetitionDef[] = [
   {
     id: 'saraphanya-chanting',
     order: 9,
-    name: 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัยทำนองสรภัญญะ (หญิงล้วน)',
+    name: 'การสวดมนต์หมู่สรรเสริญพระรัตนตรัย  ทำนองสรภัญญะ (หญิงล้วน)',
     typeLabel: 'ประเภททีมละ ๕ คน',
     teamSize: 5,
     levels: STANDARD_LEVELS,
