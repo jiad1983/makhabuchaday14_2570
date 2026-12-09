@@ -3,7 +3,7 @@ import express, { type Request, type Response, type Router } from 'express';
 import fs from 'fs';
 import path from 'path';
 
-export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds', 'documents'] as const;
+export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds', 'documents', 'announcements'] as const;
 export type UploadCategory = (typeof UPLOAD_CATEGORIES)[number];
 
 export const DOCUMENT_KEYS = ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation', 'manual'] as const;
@@ -171,6 +171,23 @@ export interface AppNewsTicker {
   text: string;
 }
 
+export type AnnouncementMediaType = 'image' | 'video';
+
+export interface AppAnnouncementItem {
+  id: string;
+  title: string;
+  description: string;
+  mediaType: AnnouncementMediaType;
+  mediaUrl: string;
+  visible: boolean;
+  createdAt: string;
+}
+
+export interface AppAnnouncementBoard {
+  enabled: boolean;
+  items: AppAnnouncementItem[];
+}
+
 interface AppStoreState {
   adminCredentials: {
     username: string;
@@ -179,6 +196,7 @@ interface AppStoreState {
   };
   registrationOpen: boolean;
   newsTicker: AppNewsTicker;
+  announcementBoard: AppAnnouncementBoard;
   menuPermissions: Record<string, boolean>;
   backgrounds: AppBackgrounds;
   documents: Record<DocumentKey, AppDocumentRecord>;
@@ -202,6 +220,7 @@ interface AppStoreState {
   evalMeta: Record<string, EvalMetaRecord>;
   absentRegs: Record<string, boolean>;
   recusedJudges: Record<string, Record<string, boolean>>;
+  tieBreakNotes: Record<string, string>;
   customCriteriaByComp: Record<string, CriterionDef[]>;
 }
 
@@ -365,6 +384,47 @@ function detectDocumentFileType(buf: Buffer): { ext: 'pdf' | 'png' | 'jpg' | 'gi
   return { ext: imgExt, mime: mimeMap[imgExt] };
 }
 
+function detectVideoFileType(buf: Buffer): { ext: 'mp4' | 'webm' | 'mov'; mime: string } | null {
+  if (buf.length < 12) return null;
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return { ext: 'webm', mime: 'video/webm' };
+  }
+  // ISO BMFF (MP4 / QuickTime MOV / M4V): bytes 4..7 === 'ftyp'
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand === 'qt  ') {
+      return { ext: 'mov', mime: 'video/quicktime' };
+    }
+    return { ext: 'mp4', mime: 'video/mp4' };
+  }
+  return null;
+}
+
+function sanitizeAnnouncementMediaUrl(rawUrl: unknown, mediaType: AnnouncementMediaType): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (/["'<>`\\]/.test(trimmed) || /^(javascript|data|vbscript|file):/i.test(trimmed)) {
+    return '';
+  }
+  if (mediaType === 'image') {
+    const localImg = trimmed.match(/^\/?(uploads\/announcements\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp))$/i);
+    if (localImg) return `/${localImg[1]}`;
+  } else {
+    const localVid = trimmed.match(/^\/?(uploads\/announcements\/[a-zA-Z0-9_-]+\.(mp4|webm|mov|m4v))$/i);
+    if (localVid) return `/${localVid[1]}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
 function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
   return {
     suthibat: {
@@ -479,6 +539,38 @@ function mergeNewsTicker(raw: unknown): AppNewsTicker {
   };
 }
 
+function getDefaultAnnouncementBoard(): AppAnnouncementBoard {
+  return {
+    enabled: true,
+    items: [],
+  };
+}
+
+function mergeAnnouncementBoard(raw: unknown): AppAnnouncementBoard {
+  const def = getDefaultAnnouncementBoard();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  const obj = raw as Record<string, unknown>;
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : def.enabled;
+  const rawItems = Array.isArray(obj.items) ? obj.items : [];
+  const items: AppAnnouncementItem[] = [];
+  for (const rawItem of rawItems.slice(0, 30)) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const itemObj = rawItem as Record<string, unknown>;
+    const mediaType: AnnouncementMediaType = itemObj.mediaType === 'video' ? 'video' : 'image';
+    const mediaUrl = sanitizeAnnouncementMediaUrl(itemObj.mediaUrl, mediaType);
+    if (!mediaUrl) continue;
+    const id = String(itemObj.id || '').trim() || `ann_${crypto.randomBytes(6).toString('hex')}`;
+    const title = String(itemObj.title || '').trim().slice(0, 180) || 'ประกาศประชาสัมพันธ์';
+    const description = String(itemObj.description || '').trim().slice(0, 600);
+    const visible = typeof itemObj.visible === 'boolean' ? itemObj.visible : true;
+    const createdAt = String(itemObj.createdAt || '').trim() || new Date().toISOString();
+    items.push({ id, title, description, mediaType, mediaUrl, visible, createdAt });
+  }
+  return { enabled, items };
+}
+
 function createInitialAppStore(): AppStoreState {
   const defaultHash = hashSecret('1234');
   const adminDefaultHash = hashSecret(process.env.ADMIN_PASSCODE || 'admin258456');
@@ -495,6 +587,7 @@ function createInitialAppStore(): AppStoreState {
     },
     registrationOpen: true,
     newsTicker: getDefaultNewsTicker(),
+    announcementBoard: getDefaultAnnouncementBoard(),
     menuPermissions: {
       'student-card': true,
       'coach-card': true,
@@ -677,6 +770,7 @@ function createInitialAppStore(): AppStoreState {
     },
     absentRegs: {},
     recusedJudges: {},
+    tieBreakNotes: {},
     customCriteriaByComp: criteriaMap,
     managers: [],
     registrars: [],
@@ -748,6 +842,7 @@ export function createAppStoreRouter(options: {
       adminCredentials: state.adminCredentials,
       registrationOpen: state.registrationOpen,
       newsTicker: state.newsTicker,
+      announcementBoard: state.announcementBoard,
       menuPermissions: state.menuPermissions,
       backgrounds: state.backgrounds,
       documents: state.documents,
@@ -767,6 +862,7 @@ export function createAppStoreRouter(options: {
       evalMeta: state.evalMeta,
       absentRegs: state.absentRegs,
       recusedJudges: state.recusedJudges,
+      tieBreakNotes: state.tieBreakNotes,
     });
     writeAtomicJson(storeFiles.criteria, state.customCriteriaByComp);
   }
@@ -792,6 +888,7 @@ export function createAppStoreRouter(options: {
       adminCredentials: sys.adminCredentials || defaults.adminCredentials,
       registrationOpen: typeof sys.registrationOpen === 'boolean' ? sys.registrationOpen : true,
       newsTicker: mergeNewsTicker(sys.newsTicker),
+      announcementBoard: mergeAnnouncementBoard(sys.announcementBoard),
       menuPermissions: { ...defaults.menuPermissions, ...(sys.menuPermissions || {}) },
       backgrounds: { ...defaults.backgrounds, ...(sys.backgrounds || {}) },
       documents: mergeDocumentsMap(sys.documents),
@@ -809,6 +906,7 @@ export function createAppStoreRouter(options: {
       evalMeta: scoreBundle.evalMeta || {},
       absentRegs: scoreBundle.absentRegs || {},
       recusedJudges: scoreBundle.recusedJudges || {},
+      tieBreakNotes: scoreBundle.tieBreakNotes || {},
       customCriteriaByComp: criteria && Object.keys(criteria).length > 0 ? criteria : defaults.customCriteriaByComp,
     };
   }
@@ -955,7 +1053,7 @@ export function createAppStoreRouter(options: {
   }
 
   function isSafeUploadUrl(url: string): boolean {
-    return /^\/uploads\/(?:(?:students|coaches|judges|backgrounds)\/)?[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp)$/i.test(url.trim());
+    return /^\/uploads\/(?:(?:students|coaches|judges|backgrounds|announcements)\/)?[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|mp4|webm|mov|m4v)$/i.test(url.trim());
   }
 
   function saveImageToUploadFolder(dataUrl: string, category: UploadCategory, prefix: string): string {
@@ -981,6 +1079,21 @@ export function createAppStoreRouter(options: {
     if (!targetPath.startsWith(catDir + path.sep)) return '';
     fs.writeFileSync(targetPath, buffer);
     return `/uploads/${category}/${filename}`;
+  }
+
+  function saveVideoToUploadFolder(buffer: Buffer): string {
+    if (!buffer.length || buffer.length > 50 * 1024 * 1024) {
+      return '';
+    }
+    const detected = detectVideoFileType(buffer);
+    if (!detected) return '';
+    const filename = `ann_${crypto.randomBytes(8).toString('hex')}.${detected.ext}`;
+    const annDir = path.resolve(uploadsDir, 'announcements');
+    fs.mkdirSync(annDir, { recursive: true });
+    const targetPath = path.resolve(annDir, filename);
+    if (!targetPath.startsWith(annDir + path.sep)) return '';
+    fs.writeFileSync(targetPath, buffer);
+    return `/uploads/announcements/${filename}`;
   }
 
   function saveDocumentToUploadFolder(
@@ -1021,12 +1134,13 @@ export function createAppStoreRouter(options: {
 
   function deleteUploadIfUnused(url: string): void {
     const trimmed = String(url || '').trim();
-    const match = trimmed.match(/^\/uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
+    const match = trimmed.match(/^\/uploads\/(?:(students|coaches|judges|backgrounds|documents|announcements)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf|mp4|webm|mov|m4v))$/i);
     if (!match) return;
 
     const serialized = JSON.stringify({
       backgrounds: appState.backgrounds,
       documents: appState.documents,
+      announcements: appState.announcementBoard.items.map((a) => a.mediaUrl),
       judges: appState.judges.map((j) => j.photoUrl),
       registrations: appState.registrations.map((r) => ({
         s: r.students.map((st) => st.photoUrl),
@@ -1047,6 +1161,75 @@ export function createAppStoreRouter(options: {
         // ignore cleanup error
       }
     }
+  }
+
+  function collectActiveUploadSet(): Set<string> {
+    const active = new Set<string>();
+    const add = (val: unknown) => {
+      const s = String(val || '').trim();
+      if (s.startsWith('/uploads/')) active.add(s);
+    };
+    Object.values(appState.backgrounds).forEach(add);
+    Object.values(appState.documents).forEach((d) => add(d?.fileUrl));
+    (appState.announcementBoard?.items || []).forEach((a) => add(a?.mediaUrl));
+    appState.judges.forEach((j) => add(j.photoUrl));
+    appState.registrations.forEach((r) => {
+      r.students.forEach((st) => add(st.photoUrl));
+      r.coaches.forEach((co) => add(co.photoUrl));
+    });
+    return active;
+  }
+
+  function pruneOrphanPersonUploads(graceMs = 30 * 60 * 1000, includeAllCategories = false): number {
+    const active = collectActiveUploadSet();
+    const targetCats: readonly UploadCategory[] = includeAllCategories
+      ? UPLOAD_CATEGORIES
+      : ['students', 'coaches', 'judges'];
+    const now = Date.now();
+    let removedCount = 0;
+
+    for (const cat of targetCats) {
+      const dir = path.resolve(uploadsDir, cat);
+      if (!fs.existsSync(dir)) continue;
+      for (const name of fs.readdirSync(dir)) {
+        const full = path.resolve(dir, name);
+        if (!full.startsWith(dir + path.sep)) continue;
+        let stat: fs.Stats;
+        try {
+          stat = fs.statSync(full);
+        } catch {
+          continue;
+        }
+        if (!stat.isFile()) continue;
+        const urlPath = `/uploads/${cat}/${name}`;
+        if (active.has(urlPath)) continue;
+        if (graceMs > 0 && now - stat.mtimeMs < graceMs) continue;
+        try {
+          fs.unlinkSync(full);
+          removedCount += 1;
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
+    return removedCount;
+  }
+
+  function extractUploadCategoryFromUrl(url: string): UploadCategory | null {
+    const match = String(url || '')
+      .trim()
+      .match(/^\/uploads\/(students|coaches|judges|backgrounds|announcements)\/[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|mp4|webm|mov|m4v)$/i);
+    if (!match) return null;
+    return match[1].toLowerCase() as UploadCategory;
+  }
+
+  function isUserAllowedForImageCategory(user: AppSessionUser, category: UploadCategory): boolean {
+    if (category === 'backgrounds' || category === 'announcements') return user.role === 'admin';
+    if (category === 'judges') return user.role === 'admin' || user.role === 'judge';
+    if (category === 'students' || category === 'coaches') {
+      return user.role === 'admin' || user.role === 'manager' || user.role === 'registrar' || user.role === 'school';
+    }
+    return false;
   }
 
   function getStorageStats() {
@@ -1120,6 +1303,14 @@ export function createAppStoreRouter(options: {
       },
       registrationOpen: appState.registrationOpen,
       newsTicker: mergeNewsTicker(appState.newsTicker),
+      announcementBoard: (() => {
+        const board = mergeAnnouncementBoard(appState.announcementBoard);
+        if (isAdmin) return board;
+        return {
+          enabled: board.enabled,
+          items: board.enabled ? board.items.filter((it) => it.visible !== false) : [],
+        };
+      })(),
       menuPermissions: appState.menuPermissions,
       backgrounds: appState.backgrounds,
       documents: visibleDocuments,
@@ -1170,8 +1361,161 @@ export function createAppStoreRouter(options: {
       evalMeta: appState.evalMeta,
       absentRegs: appState.absentRegs,
       recusedJudges: appState.recusedJudges,
+      tieBreakNotes: appState.tieBreakNotes,
       customCriteriaByComp: appState.customCriteriaByComp,
       storageStats: isAdmin ? getStorageStats() : null,
+    };
+  }
+
+  function calcNormalizedAvg100(
+    scoresObj?: Record<string, number>,
+    recusedMap?: Record<string, boolean>
+  ): { average100: number; judgeCount: number } {
+    if (!scoresObj) return { average100: 0, judgeCount: 0 };
+    const vals = Object.entries(scoresObj)
+      .filter(([jid, v]) => !recusedMap?.[jid] && typeof v === 'number' && !Number.isNaN(v))
+      .map(([, v]) => v);
+    if (vals.length === 0) return { average100: 0, judgeCount: 0 };
+    const rawSum = vals.reduce((acc, cur) => acc + cur, 0);
+    return { average100: Number((rawSum / vals.length).toFixed(2)), judgeCount: vals.length };
+  }
+
+  function computeAppTop5Ties(compId: string, level: string): {
+    hasTop5Tie: boolean;
+    summaryText: string;
+  } {
+    const normalizedLevel = String(level || '').trim();
+    const levelRegs = appState.registrations.filter(
+      (r) => r.competitionId === compId && String(r.level || '').trim() === normalizedLevel
+    );
+    const isTwoRound = isTwoRoundCompetition(compId);
+    const isDharmaQuiz = compId === 'comp-7';
+
+    const scoredEntries: Array<{ reg: AppRegistration; score: number }> = [];
+
+    if (!isTwoRound) {
+      const dharmaChairmanIds = isDharmaQuiz
+        ? new Set(
+            appState.judges
+              .filter(
+                (j) =>
+                  j.competitionId === compId &&
+                  String(j.level || '').trim() === normalizedLevel &&
+                  isChairmanJudgePosition(j.position)
+              )
+              .map((j) => j.id)
+          )
+        : null;
+
+      const items = levelRegs
+        .map((reg, idx) => {
+          if (appState.absentRegs[reg.id]) return null;
+          const recusedForReg = appState.recusedJudges[reg.id];
+          const rawScores = appState.scores[reg.id] || {};
+          const filtered: Record<string, number> = {};
+          Object.entries(rawScores).forEach(([jid, val]) => {
+            if (recusedForReg?.[jid]) return;
+            if (dharmaChairmanIds && !dharmaChairmanIds.has(jid)) return;
+            filtered[jid] = val;
+          });
+          if (isDharmaQuiz) {
+            const vals = Object.values(filtered).filter((v) => typeof v === 'number' && !Number.isNaN(v));
+            if (vals.length === 0) return null;
+            return { reg, idx, score: Number(vals[0].toFixed(2)) };
+          }
+          const calc = calcNormalizedAvg100(filtered, recusedForReg);
+          if (calc.judgeCount === 0) return null;
+          return { reg, idx, score: calc.average100 };
+        })
+        .filter((x): x is { reg: AppRegistration; idx: number; score: number } => Boolean(x))
+        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+
+      items.forEach((it) => scoredEntries.push({ reg: it.reg, score: it.score }));
+    } else {
+      const baseItems = levelRegs.map((reg, idx) => {
+        const isAbsent = Boolean(appState.absentRegs[reg.id]);
+        const recusedForReg = appState.recusedJudges[reg.id];
+        const rs = appState.roundScores[reg.id] || {};
+        const finalScores = isAbsent ? {} : rs.final || {};
+        const hasRoundStore = Boolean(appState.roundScores[reg.id]);
+        const qualScores = isAbsent
+          ? {}
+          : rs.qualifying || (!hasRoundStore || Object.keys(finalScores).length === 0 ? appState.scores[reg.id] || {} : {});
+        const qualCalc = calcNormalizedAvg100(qualScores, recusedForReg);
+        const finalCalc = calcNormalizedAvg100(finalScores, recusedForReg);
+        return { reg, idx, isAbsent, qualCalc, finalCalc };
+      });
+
+      const qualifyingRanked = baseItems
+        .filter((it) => !it.isAbsent && it.qualCalc.judgeCount > 0)
+        .sort((a, b) =>
+          b.qualCalc.average100 !== a.qualCalc.average100
+            ? b.qualCalc.average100 - a.qualCalc.average100
+            : a.idx - b.idx
+        );
+      const qRankMap: Record<string, number> = {};
+      qualifyingRanked.forEach((it, qIdx) => {
+        qRankMap[it.reg.id] = qIdx + 1;
+      });
+      const hasAnyQual = qualifyingRanked.length > 0;
+
+      const finalTop10: Array<{ reg: AppRegistration; idx: number; score: number; qualAvg: number; hasFinal: number }> = [];
+      const qualRest: Array<{ reg: AppRegistration; idx: number; score: number }> = [];
+
+      baseItems.forEach((it) => {
+        if (it.isAbsent) return;
+        const hasQual = it.qualCalc.judgeCount > 0;
+        const hasFinal = it.finalCalc.judgeCount > 0;
+        if (!hasQual && !hasFinal) return;
+        const qRank = qRankMap[it.reg.id] ?? null;
+        const isTop10 = (qRank !== null && qRank <= 10) || (!hasAnyQual && hasFinal);
+        if (isTop10) {
+          finalTop10.push({
+            reg: it.reg,
+            idx: it.idx,
+            score: hasFinal ? it.finalCalc.average100 : it.qualCalc.average100,
+            qualAvg: it.qualCalc.average100,
+            hasFinal: hasFinal ? 1 : 0,
+          });
+        } else {
+          qualRest.push({ reg: it.reg, idx: it.idx, score: it.qualCalc.average100 });
+        }
+      });
+
+      finalTop10.sort((a, b) => {
+        if (b.hasFinal !== a.hasFinal) return b.hasFinal - a.hasFinal;
+        if (b.score !== a.score) return b.score - a.score;
+        if (b.qualAvg !== a.qualAvg) return b.qualAvg - a.qualAvg;
+        return a.idx - b.idx;
+      });
+      qualRest.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+
+      [...finalTop10, ...qualRest].forEach((it) => scoredEntries.push({ reg: it.reg, score: it.score }));
+    }
+
+    const groupsMap = new Map<string, { scoreText: string; firstIdx: number; regIds: string[]; schoolNames: string[] }>();
+    scoredEntries.forEach((entry, idx) => {
+      const scoreText = entry.score.toFixed(2);
+      const schName = appState.schools.find((s) => s.id === entry.reg.schoolId)?.name || 'ไม่ระบุโรงเรียน';
+      const existing = groupsMap.get(scoreText);
+      if (existing) {
+        existing.regIds.push(entry.reg.id);
+        existing.schoolNames.push(schName);
+      } else {
+        groupsMap.set(scoreText, { scoreText, firstIdx: idx, regIds: [entry.reg.id], schoolNames: [schName] });
+      }
+    });
+
+    const tieParts: string[] = [];
+    groupsMap.forEach((grp) => {
+      if (grp.regIds.length >= 2 && grp.firstIdx < 5) {
+        tieParts.push(`คะแนน ${grp.scoreText} (${grp.schoolNames.join(', ')})`);
+      }
+    });
+
+    return {
+      hasTop5Tie: tieParts.length > 0,
+      summaryText: tieParts.join(' / '),
     };
   }
 
@@ -1181,6 +1525,8 @@ export function createAppStoreRouter(options: {
     reg.coaches.forEach((c) => { if (c.photoUrl) list.push(c.photoUrl); });
     return list;
   }
+
+  pruneOrphanPersonUploads(30 * 60 * 1000);
 
   const router = express.Router();
 
@@ -1406,8 +1752,8 @@ export function createAppStoreRouter(options: {
       return;
     }
     const category = normalizeCategory(req.body?.category);
-    if (category === 'backgrounds' && user.role !== 'admin') {
-      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่อัปโหลดภาพพื้นหลังได้' });
+    if ((category === 'backgrounds' || category === 'announcements') && user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่อัปโหลดภาพในหมวดนี้ได้' });
       return;
     }
     if (category === 'judges' && user.role !== 'admin' && user.role !== 'judge') {
@@ -1425,18 +1771,241 @@ export function createAppStoreRouter(options: {
       judges: 'jdg',
       backgrounds: 'bg',
       documents: 'doc',
+      announcements: 'ann',
     };
     const savedUrl = saveImageToUploadFolder(String(req.body?.dataUrl || ''), category, prefixMap[category]);
     if (!savedUrl) {
       res.status(400).json({ ok: false, error: 'ไฟล์รูปภาพไม่ถูกต้อง รองรับ PNG, JPG, GIF, WebP ขนาดไม่เกิน 6 MB' });
       return;
     }
+
+    const replaceUrl = String(req.body?.replaceUrl || '').trim();
+    if (replaceUrl && replaceUrl !== savedUrl && isSafeUploadUrl(replaceUrl)) {
+      const replaceCat = extractUploadCategoryFromUrl(replaceUrl);
+      if (replaceCat === category) {
+        deleteUploadIfUnused(replaceUrl);
+      }
+    }
+
     res.json({
       ok: true,
       url: savedUrl,
       category,
       message: 'อัปโหลดและจัดเก็บไฟล์รูปภาพลงบนเซิร์ฟเวอร์เรียบร้อยแล้ว',
     });
+  });
+
+  router.post(
+    '/admin/announcements/upload-video',
+    express.raw({
+      type: ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream'],
+      limit: '52mb',
+    }),
+    (req: Request, res: Response) => {
+      const user = getSessionFromReq(req, true);
+      if (user.role !== 'admin') {
+        res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่อัปโหลดวีดีโอประกาศได้' });
+        return;
+      }
+      const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!buf.length) {
+        res.status(400).json({ ok: false, error: 'ไม่พบข้อมูลไฟล์วีดีโอที่อัปโหลด' });
+        return;
+      }
+      if (buf.length > 50 * 1024 * 1024) {
+        res.status(400).json({ ok: false, error: 'ไฟล์วีดีโอต้องมีขนาดไม่เกิน 50 MB' });
+        return;
+      }
+      const savedUrl = saveVideoToUploadFolder(buf);
+      if (!savedUrl) {
+        res.status(400).json({
+          ok: false,
+          error: 'รูปแบบไฟล์วีดีโอไม่ถูกต้อง (รองรับ MP4, WebM, MOV ขนาดไม่เกิน 50 MB)',
+        });
+        return;
+      }
+      const replaceUrl = String(req.headers['x-replace-url'] || '').trim();
+      if (replaceUrl && replaceUrl !== savedUrl && isSafeUploadUrl(replaceUrl)) {
+        if (extractUploadCategoryFromUrl(replaceUrl) === 'announcements') {
+          deleteUploadIfUnused(replaceUrl);
+        }
+      }
+      res.json({
+        ok: true,
+        url: savedUrl,
+        category: 'announcements',
+        message: 'อัปโหลดไฟล์วีดีโอประกาศเรียบร้อยแล้ว',
+      });
+    }
+  );
+
+  router.post('/admin/announcements/save', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการกระดานประกาศได้' });
+      return;
+    }
+    const id = typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : null;
+    const title = String(req.body?.title || '').trim().slice(0, 180);
+    const description = String(req.body?.description || '').trim().slice(0, 600);
+    const mediaType: AnnouncementMediaType = req.body?.mediaType === 'video' ? 'video' : 'image';
+    const rawMediaUrl = String(req.body?.mediaUrl || '').trim();
+    const visible = typeof req.body?.visible === 'boolean' ? req.body.visible : true;
+
+    if (!title) {
+      res.status(400).json({ ok: false, error: 'กรุณาระบุหัวข้อประกาศ' });
+      return;
+    }
+    let resolvedMediaUrl = '';
+    if (mediaType === 'image' && /^data:image\/(png|jpeg|jpg|gif|webp);base64,/i.test(rawMediaUrl)) {
+      resolvedMediaUrl = saveImageToUploadFolder(rawMediaUrl, 'announcements', 'ann');
+    } else {
+      resolvedMediaUrl = sanitizeAnnouncementMediaUrl(rawMediaUrl, mediaType);
+    }
+    if (!resolvedMediaUrl) {
+      res.status(400).json({
+        ok: false,
+        error:
+          mediaType === 'image'
+            ? 'กรุณาอัปโหลดรูปภาพหรือระบุลิงก์รูปภาพ (HTTPS) ที่ถูกต้อง'
+            : 'กรุณาอัปโหลดไฟล์วีดีโอ (MP4/WebM/MOV) หรือระบุลิงก์วีดีโอ/YouTube (HTTPS) ที่ถูกต้อง',
+      });
+      return;
+    }
+
+    const board = mergeAnnouncementBoard(appState.announcementBoard);
+    let oldMediaUrl = '';
+    if (id) {
+      const idx = board.items.findIndex((it) => it.id === id);
+      if (idx === -1) {
+        res.status(404).json({ ok: false, error: 'ไม่พบประกาศที่ต้องการแก้ไข' });
+        return;
+      }
+      oldMediaUrl = board.items[idx].mediaUrl;
+      board.items[idx] = {
+        ...board.items[idx],
+        title,
+        description,
+        mediaType,
+        mediaUrl: resolvedMediaUrl,
+        visible,
+      };
+    } else {
+      board.items.unshift({
+        id: `ann-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        title,
+        description,
+        mediaType,
+        mediaUrl: resolvedMediaUrl,
+        visible,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    appState.announcementBoard = board;
+    saveStore(appState);
+    if (oldMediaUrl && oldMediaUrl !== resolvedMediaUrl) {
+      deleteUploadIfUnused(oldMediaUrl);
+    }
+    res.json({
+      ok: true,
+      message: id ? 'แก้ไขประกาศเรียบร้อยแล้ว' : 'เพิ่มประกาศลงกระดานประกาศเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/announcements/delete', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const id = String(req.body?.id || '').trim();
+    const board = mergeAnnouncementBoard(appState.announcementBoard);
+    const target = board.items.find((it) => it.id === id);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'ไม่พบประกาศที่ต้องการลบ' });
+      return;
+    }
+    board.items = board.items.filter((it) => it.id !== id);
+    appState.announcementBoard = board;
+    saveStore(appState);
+    deleteUploadIfUnused(target.mediaUrl);
+    res.json({
+      ok: true,
+      message: 'ลบประกาศเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/announcements/visibility', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const id = String(req.body?.id || '').trim();
+    const board = mergeAnnouncementBoard(appState.announcementBoard);
+    const idx = board.items.findIndex((it) => it.id === id);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'ไม่พบประกาศที่ต้องการปรับสถานะ' });
+      return;
+    }
+    const nextVisible = typeof req.body?.visible === 'boolean' ? req.body.visible : !board.items[idx].visible;
+    board.items[idx].visible = nextVisible;
+    appState.announcementBoard = board;
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: nextVisible ? 'แสดงประกาศบนหน้าแรกแล้ว' : 'ซ่อนประกาศนี้ชั่วคราวแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/announcements/move', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const id = String(req.body?.id || '').trim();
+    const dir = req.body?.direction === 'down' ? 1 : -1;
+    const board = mergeAnnouncementBoard(appState.announcementBoard);
+    const idx = board.items.findIndex((it) => it.id === id);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'ไม่พบประกาศ' });
+      return;
+    }
+    const swapIdx = idx + dir;
+    if (swapIdx >= 0 && swapIdx < board.items.length) {
+      const tmp = board.items[idx];
+      board.items[idx] = board.items[swapIdx];
+      board.items[swapIdx] = tmp;
+      appState.announcementBoard = board;
+      saveStore(appState);
+    }
+    res.json({
+      ok: true,
+      message: 'จัดลำดับประกาศเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/uploads/cleanup-draft', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role === 'guest') {
+      res.status(403).json({ ok: false, error: 'กรุณาเข้าสู่ระบบก่อนดำเนินการ' });
+      return;
+    }
+    const rawUrls = Array.isArray(req.body?.urls) ? req.body.urls.slice(0, 30) : [];
+    for (const raw of rawUrls) {
+      const candidate = String(raw || '').trim();
+      if (!candidate || !isSafeUploadUrl(candidate)) continue;
+      const cat = extractUploadCategoryFromUrl(candidate);
+      if (!cat || !isUserAllowedForImageCategory(user, cat)) continue;
+      deleteUploadIfUnused(candidate);
+    }
+    res.json({ ok: true });
   });
 
   router.get('/documents/:key/file', (req: Request, res: Response) => {
@@ -1550,6 +2119,7 @@ export function createAppStoreRouter(options: {
     }
 
     let removedImages: string[] = [];
+    let existingReg: AppRegistration | null = null;
     let msg = '';
     if (editingId) {
       const idx = appState.registrations.findIndex((r) => r.id === editingId);
@@ -1562,6 +2132,7 @@ export function createAppStoreRouter(options: {
         res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์แก้ไขข้อมูลการสมัครของโรงเรียนอื่น' });
         return;
       }
+      existingReg = existing;
       removedImages = collectRegImages(existing);
       appState.registrations[idx] = {
         id: editingId,
@@ -1589,8 +2160,49 @@ export function createAppStoreRouter(options: {
       msg = 'บันทึกการสมัครแข่งขันเรียบร้อยแล้ว';
     }
 
+    const effectiveSchoolId = existingReg && user.role === 'school' ? existingReg.schoolId : schoolId;
+    const savedId = editingId || appState.registrations[appState.registrations.length - 1]?.id;
+    const oldStudentPhotoSet = new Set((existingReg?.students || []).map((s) => s.photoUrl).filter(Boolean));
+    const oldCoachPhotoSet = new Set((existingReg?.coaches || []).map((c) => c.photoUrl).filter(Boolean));
+
+    const latestStudentByName = new Map<string, string>();
+    students.forEach((st) => {
+      const key = st.name.trim();
+      if (key && st.photoUrl && (!existingReg || !oldStudentPhotoSet.has(st.photoUrl))) {
+        latestStudentByName.set(key, st.photoUrl);
+      }
+    });
+    const latestCoachByName = new Map<string, string>();
+    coaches.forEach((co) => {
+      const key = co.name.trim();
+      if (key && co.photoUrl && (!existingReg || !oldCoachPhotoSet.has(co.photoUrl))) {
+        latestCoachByName.set(key, co.photoUrl);
+      }
+    });
+
+    if (latestStudentByName.size > 0 || latestCoachByName.size > 0) {
+      appState.registrations.forEach((r) => {
+        if (r.id === savedId || r.schoolId !== effectiveSchoolId) return;
+        r.students.forEach((st) => {
+          const nextUrl = latestStudentByName.get(st.name.trim());
+          if (nextUrl && st.photoUrl !== nextUrl) {
+            if (st.photoUrl) removedImages.push(st.photoUrl);
+            st.photoUrl = nextUrl;
+          }
+        });
+        r.coaches.forEach((co) => {
+          const nextUrl = latestCoachByName.get(co.name.trim());
+          if (nextUrl && co.photoUrl !== nextUrl) {
+            if (co.photoUrl) removedImages.push(co.photoUrl);
+            co.photoUrl = nextUrl;
+          }
+        });
+      });
+    }
+
     saveStore(appState);
     removedImages.forEach(deleteUploadIfUnused);
+    pruneOrphanPersonUploads(30 * 60 * 1000);
     res.json({ ok: true, message: msg, state: buildClientState(user) });
   });
 
@@ -1616,6 +2228,7 @@ export function createAppStoreRouter(options: {
     appState.registrations.splice(idx, 1);
     delete appState.absentRegs[id];
     delete appState.recusedJudges[id];
+    delete appState.tieBreakNotes[id];
     delete appState.scores[id];
     delete appState.scoreCriteriaDetails[id];
     delete appState.roundScores[id];
@@ -1924,6 +2537,7 @@ export function createAppStoreRouter(options: {
         delete appState.checkIns[r.id];
         delete appState.absentRegs[r.id];
         delete appState.recusedJudges[r.id];
+        delete appState.tieBreakNotes[r.id];
         return false;
       }
       return true;
@@ -2005,6 +2619,7 @@ export function createAppStoreRouter(options: {
 
     saveStore(appState);
     if (oldPhoto && oldPhoto !== photoUrl) deleteUploadIfUnused(oldPhoto);
+    pruneOrphanPersonUploads(30 * 60 * 1000);
     res.json({ ok: true, message: msg, state: buildClientState(user) });
   });
 
@@ -2205,6 +2820,12 @@ export function createAppStoreRouter(options: {
           : appState.newsTicker.text,
       };
     }
+    if (typeof req.body?.announcementBoardEnabled === 'boolean') {
+      appState.announcementBoard = {
+        ...mergeAnnouncementBoard(appState.announcementBoard),
+        enabled: req.body.announcementBoardEnabled,
+      };
+    }
     if (req.body?.menuPermissions && typeof req.body.menuPermissions === 'object') {
       for (const [k, v] of Object.entries(req.body.menuPermissions)) {
         if (Object.prototype.hasOwnProperty.call(appState.menuPermissions, k)) {
@@ -2394,6 +3015,19 @@ export function createAppStoreRouter(options: {
       res.status(400).json({ ok: false, error: 'ไม่พบรายการที่ต้องการอนุมัติ' });
       return;
     }
+    if (approved) {
+      const splitIdx = metaKey.indexOf('__');
+      const compId = metaKey.slice(0, splitIdx);
+      const lvl = metaKey.slice(splitIdx + 2);
+      const tieCheck = computeAppTop5Ties(compId, lvl);
+      if (tieCheck.hasTop5Tie) {
+        res.status(400).json({
+          ok: false,
+          error: `พบคะแนนลำดับที่ 1–5 เท่ากัน (${tieCheck.summaryText}) กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากันก่อนอนุมัติประกาศผล`,
+        });
+        return;
+      }
+    }
     const prevMeta = appState.evalMeta[metaKey];
     appState.evalMeta[metaKey] = {
       ...(prevMeta || {}),
@@ -2404,6 +3038,55 @@ export function createAppStoreRouter(options: {
     res.json({
       ok: true,
       message: approved ? 'อนุมัติผลการแข่งขันเรียบร้อยแล้ว' : 'ยกเลิกการอนุมัติผลการแข่งขันเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/tie-note', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น' });
+      return;
+    }
+    const regId = String(req.body?.registrationId || '').trim();
+    const reg = appState.registrations.find((r) => r.id === regId);
+    if (!reg) {
+      res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลทีมผู้เข้าแข่งขัน' });
+      return;
+    }
+    const metaKey = `${reg.competitionId}__${reg.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขหมายเหตุได้' });
+      return;
+    }
+    const note = String(req.body?.note ?? '').trim().slice(0, 500);
+    if (note) {
+      appState.tieBreakNotes[regId] = note;
+    } else {
+      delete appState.tieBreakNotes[regId];
+    }
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: note ? 'บันทึกหมายเหตุการตัดสินเรียบร้อยแล้ว' : 'ลบหมายเหตุการตัดสินเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/storage/cleanup', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const removedCount = pruneOrphanPersonUploads(0, true);
+    res.json({
+      ok: true,
+      removedCount,
+      message:
+        removedCount > 0
+          ? `ล้างไฟล์รูปภาพและเอกสารที่ไม่ได้ใช้งานออกเรียบร้อยแล้ว (${removedCount} ไฟล์)`
+          : 'ไม่พบไฟล์รูปภาพเก่าที่ไม่ได้ใช้งานในระบบ',
       state: buildClientState(user),
     });
   });
@@ -2752,6 +3435,16 @@ export function createAppStoreRouter(options: {
       return;
     }
     const completed = Boolean(req.body?.completed);
+    if (completed) {
+      const tieCheck = computeAppTop5Ties(judge.competitionId, judge.level);
+      if (tieCheck.hasTop5Tie) {
+        res.status(400).json({
+          ok: false,
+          error: `พบคะแนนลำดับที่ 1–5 เท่ากัน (${tieCheck.summaryText}) กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันก่อนแจ้งเสร็จสมบูรณ์`,
+        });
+        return;
+      }
+    }
     const prevMeta = appState.evalMeta[metaKey];
     appState.evalMeta[metaKey] = {
       status: prevMeta?.status || 'judging',
@@ -2766,6 +3459,46 @@ export function createAppStoreRouter(options: {
       message: completed
         ? 'แจ้งการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
         : 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/judge/tie-note', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'judge' || !user.judgeId) {
+      res.status(403).json({ ok: false, error: 'สำหรับกรรมการตัดสินที่เข้าสู่ระบบแล้วเท่านั้น' });
+      return;
+    }
+    const judge = appState.judges.find((j) => j.id === user.judgeId);
+    if (!judge) {
+      res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
+      return;
+    }
+    if (!isChairmanJudgePosition(judge.position)) {
+      res.status(403).json({ ok: false, error: 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่บันทึกหมายเหตุการตัดสินได้' });
+      return;
+    }
+    const metaKey = `${judge.competitionId}__${judge.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขหมายเหตุได้' });
+      return;
+    }
+    const regId = String(req.body?.registrationId || '').trim();
+    const reg = appState.registrations.find((r) => r.id === regId);
+    if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) {
+      res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์บันทึกหมายเหตุในรายการนี้' });
+      return;
+    }
+    const note = String(req.body?.note ?? '').trim().slice(0, 500);
+    if (note) {
+      appState.tieBreakNotes[regId] = note;
+    } else {
+      delete appState.tieBreakNotes[regId];
+    }
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: note ? 'บันทึกหมายเหตุการตัดสินเรียบร้อยแล้ว' : 'ลบหมายเหตุการตัดสินเรียบร้อยแล้ว',
       state: buildClientState(user),
     });
   });
@@ -2790,6 +3523,16 @@ export function createAppStoreRouter(options: {
       return;
     }
     const completed = Boolean(req.body?.completed);
+    if (completed) {
+      const tieCheck = computeAppTop5Ties(competitionId, level);
+      if (tieCheck.hasTop5Tie) {
+        res.status(400).json({
+          ok: false,
+          error: `พบคะแนนลำดับที่ 1–5 เท่ากัน (${tieCheck.summaryText}) กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินก่อนแจ้งขออนุมัติ`,
+        });
+        return;
+      }
+    }
     const mgrObj = user.role === 'manager'
       ? appState.managers.find((m) => m.id === user.userId)
       : null;
@@ -2846,6 +3589,7 @@ export function createAppStoreRouter(options: {
       delete appState.roundScoreCriteriaDetails[regId];
       delete appState.checkIns[regId];
       delete appState.recusedJudges[regId];
+      delete appState.tieBreakNotes[regId];
     } else {
       delete appState.absentRegs[regId];
     }
@@ -2865,6 +3609,11 @@ export function createAppStoreRouter(options: {
     });
     Object.values(appState.documents || {}).forEach((doc) => {
       if (doc && typeof doc.fileUrl === 'string' && doc.fileUrl.trim()) urls.add(doc.fileUrl.trim());
+    });
+    (appState.announcementBoard?.items || []).forEach((item) => {
+      if (item && item.mediaType === 'image' && typeof item.mediaUrl === 'string' && item.mediaUrl.trim()) {
+        urls.add(item.mediaUrl.trim());
+      }
     });
     appState.judges.forEach((j) => {
       if (typeof j.photoUrl === 'string' && j.photoUrl.trim()) urls.add(j.photoUrl.trim());
@@ -2890,7 +3639,7 @@ export function createAppStoreRouter(options: {
     const MAX_EMBED_BYTES = 18 * 1024 * 1024;
 
     for (const rawUrl of urls) {
-      const m = rawUrl.match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
+      const m = rawUrl.match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents|announcements)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
       if (!m) continue;
       const sub = m[1] ? m[1].toLowerCase() : '';
       const safeFile = path.basename(m[2]);
@@ -2917,7 +3666,7 @@ export function createAppStoreRouter(options: {
   }
 
   function restoreEmbeddedUploadEntry(rawKey: string, dataUrl: string): void {
-    const m = String(rawKey || '').trim().match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
+    const m = String(rawKey || '').trim().match(/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents|announcements)\/)?([a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i);
     if (!m) return;
     const matchData = String(dataUrl || '').trim().match(/^data:(application\/pdf|image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=]+)$/i);
     if (!matchData) return;
@@ -3158,6 +3907,30 @@ export function createAppStoreRouter(options: {
       registrationOpen:
         typeof rawBackup.registrationOpen === 'boolean' ? rawBackup.registrationOpen : appState.registrationOpen,
       newsTicker: rawBackup.newsTicker ? mergeNewsTicker(rawBackup.newsTicker) : appState.newsTicker,
+      announcementBoard: (() => {
+        if (!rawBackup.announcementBoard || typeof rawBackup.announcementBoard !== 'object') {
+          return appState.announcementBoard;
+        }
+        const rawAnnBoard = rawBackup.announcementBoard as Record<string, any>;
+        const clonedItems = Array.isArray(rawAnnBoard.items)
+          ? rawAnnBoard.items.map((item: any) => {
+              if (
+                item &&
+                typeof item === 'object' &&
+                item.mediaType !== 'video' &&
+                typeof item.mediaUrl === 'string' &&
+                /^data:image\/(png|jpeg|jpg|gif|webp);base64,/i.test(item.mediaUrl.trim())
+              ) {
+                const savedUrl = saveImageToUploadFolder(item.mediaUrl.trim(), 'announcements', 'ann');
+                if (savedUrl) {
+                  return { ...item, mediaUrl: savedUrl };
+                }
+              }
+              return item;
+            })
+          : [];
+        return mergeAnnouncementBoard({ ...rawAnnBoard, items: clonedItems });
+      })(),
       menuPermissions: { ...defaults.menuPermissions, ...asPlainObj(rawBackup.menuPermissions) },
       backgrounds: nextBackgrounds,
       documents: rawBackup.documents ? mergeDocumentsMap(rawBackup.documents) : appState.documents,
@@ -3175,6 +3948,7 @@ export function createAppStoreRouter(options: {
       evalMeta: asPlainObj(rawBackup.evalMeta, {}),
       absentRegs: asPlainObj(rawBackup.absentRegs, {}),
       recusedJudges: asPlainObj(rawBackup.recusedJudges, {}),
+      tieBreakNotes: asPlainObj(rawBackup.tieBreakNotes, {}),
       customCriteriaByComp:
         Object.keys(asPlainObj(rawBackup.customCriteriaByComp)).length > 0
           ? { ...defaults.customCriteriaByComp, ...asPlainObj(rawBackup.customCriteriaByComp) }

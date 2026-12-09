@@ -406,6 +406,8 @@ function startServer() {
     const validPattern =
       category === 'documents'
         ? /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|pdf)$/
+        : category === 'announcements'
+        ? /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp|mp4|webm|mov|m4v)$/
         : /^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|gif|webp)$/;
     if (!safeName || !validPattern.test(safeName)) {
       res.status(404).end();

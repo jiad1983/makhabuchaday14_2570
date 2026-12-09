@@ -59,7 +59,11 @@ import {
   ZoomOut,
   Megaphone,
   Bell,
-  BellRing
+  BellRing,
+  Video,
+  ArrowUp,
+  ArrowDown,
+  Maximize2
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
@@ -253,6 +257,23 @@ interface StorageStats {
     schedules: number;
     scores: number;
   };
+}
+
+type AnnouncementMediaType = 'image' | 'video';
+
+interface AnnouncementItem {
+  id: string;
+  title: string;
+  description: string;
+  mediaType: AnnouncementMediaType;
+  mediaUrl: string;
+  visible: boolean;
+  createdAt: string;
+}
+
+interface AnnouncementBoardState {
+  enabled: boolean;
+  items: AnnouncementItem[];
 }
 
 interface PrintPreviewDocument {
@@ -484,6 +505,66 @@ function safeImageUrl(value: unknown): string {
     return str;
   }
   return '';
+}
+
+function safeMediaUrl(value: unknown): string {
+  const str = String(value ?? '').trim();
+  if (!str) return '';
+  if (/["'<>`\\]/.test(str) || /^(javascript|data|vbscript|file):/i.test(str)) {
+    return '';
+  }
+  const basePath = getAppBasePath();
+  const normalizedBase = basePath.endsWith('/') ? basePath : `${basePath}/`;
+  if (/^(?:\.\/)?uploads\//i.test(str)) {
+    return `${normalizedBase}${str.replace(/^\.\//, '')}`;
+  }
+  if (/^\/uploads\//i.test(str)) {
+    return `${normalizedBase}${str.slice(1)}`;
+  }
+  if (/^https?:\/\/\S+$/i.test(str)) {
+    try {
+      const parsed = new URL(str);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.toString();
+      }
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function parseYouTubeVideoId(rawUrl: string): string | null {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    const allowedHosts = new Set([
+      'youtube.com',
+      'www.youtube.com',
+      'm.youtube.com',
+      'youtu.be',
+      'youtube-nocookie.com',
+      'www.youtube-nocookie.com'
+    ]);
+    if (!allowedHosts.has(host)) return null;
+    let candidate = '';
+    if (host === 'youtu.be') {
+      candidate = parsed.pathname.replace(/^\/+/, '').split('/')[0] || '';
+    } else if (parsed.pathname === '/watch') {
+      candidate = parsed.searchParams.get('v') || '';
+    } else {
+      const m = parsed.pathname.match(/^\/(?:embed|shorts|live|v)\/([a-zA-Z0-9_-]{6,20})/);
+      if (m) candidate = m[1];
+    }
+    if (/^[a-zA-Z0-9_-]{6,20}$/.test(candidate)) {
+      return candidate;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 const EVENT_DATE_TH = 'วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570';
@@ -1390,6 +1471,64 @@ function buildCompetitionRankedList(
   });
 }
 
+interface Top5TieGroup {
+  scoreText: string;
+  ranks: number[];
+  entries: RankedCompetitionEntry[];
+}
+
+interface Top5TieResult {
+  hasTop5Tie: boolean;
+  groups: Top5TieGroup[];
+  tiedByRegId: Record<string, Top5TieGroup>;
+  signature: string;
+}
+
+function detectTop5Ties(rankedList: RankedCompetitionEntry[]): Top5TieResult {
+  const scored = rankedList.filter((e) => !e.isAbsent && e.hasScore);
+  const byScore = new Map<
+    string,
+    { scoreText: string; firstIdx: number; items: Array<{ entry: RankedCompetitionEntry; rank: number }> }
+  >();
+  scored.forEach((entry, idx) => {
+    const scoreText = entry.score.toFixed(2);
+    const rank = entry.rankNum || idx + 1;
+    const grp = byScore.get(scoreText);
+    if (grp) {
+      grp.items.push({ entry, rank });
+    } else {
+      byScore.set(scoreText, { scoreText, firstIdx: idx, items: [{ entry, rank }] });
+    }
+  });
+
+  const groups: Top5TieGroup[] = [];
+  const tiedByRegId: Record<string, Top5TieGroup> = {};
+  byScore.forEach((grp) => {
+    if (grp.items.length >= 2 && grp.firstIdx < 5) {
+      const tieGroup: Top5TieGroup = {
+        scoreText: grp.scoreText,
+        ranks: grp.items.map((x) => x.rank),
+        entries: grp.items.map((x) => x.entry)
+      };
+      groups.push(tieGroup);
+      grp.items.forEach((x) => {
+        tiedByRegId[x.entry.reg.id] = tieGroup;
+      });
+    }
+  });
+
+  const signature = groups
+    .map((g) => `${g.scoreText}:${g.entries.map((e) => e.reg.id).join(',')}`)
+    .join('|');
+
+  return {
+    hasTop5Tie: groups.length > 0,
+    groups,
+    tiedByRegId,
+    signature
+  };
+}
+
 function buildRankedEntryLookup(
   registrations: RegistrationItem[],
   scoresMap: ScoresMap,
@@ -1862,14 +2001,56 @@ export default function App() {
   });
 
   const [activeMenu, setActiveMenu] = useState<string>(() => readStoredActiveMenu());
+  const ADMIN_SUBMENUS: {
+    id:
+      | 'permissions'
+      | 'announcements'
+      | 'backgrounds'
+      | 'documents'
+      | 'schools'
+      | 'judges'
+      | 'managers'
+      | 'registrars'
+      | 'system-settings';
+    label: string;
+    icon: typeof Settings;
+  }[] = [
+    { id: 'permissions', label: 'เปิด-ปิดเมนูการใช้งาน', icon: Settings },
+    { id: 'announcements', label: 'กระดานประกาศหน้าแรก', icon: Megaphone },
+    { id: 'backgrounds', label: 'แบนเนอร์ & พื้นหลังบัตร/เกียรติบัตร', icon: ImageIcon },
+    { id: 'documents', label: 'จัดการเอกสารดาวน์โหลด', icon: FileDown },
+    { id: 'schools', label: 'จัดการข้อมูลโรงเรียน', icon: School },
+    { id: 'judges', label: 'จัดการกรรมการตัดสิน', icon: Gavel },
+    { id: 'managers', label: 'จัดการผู้จัดการแข่งขัน', icon: FileText },
+    { id: 'registrars', label: 'จัดการเจ้าหน้าที่ลงทะเบียน', icon: ClipboardCheck },
+    { id: 'system-settings', label: 'ตั้งค่าพื้นฐานระบบ', icon: SlidersHorizontal }
+  ];
+  const [activeAdminSubmenu, setActiveAdminSubmenu] = useState<
+    | 'permissions'
+    | 'announcements'
+    | 'backgrounds'
+    | 'documents'
+    | 'schools'
+    | 'judges'
+    | 'managers'
+    | 'registrars'
+    | 'system-settings'
+  >('permissions');
+  const [adminMenuExpanded, setAdminMenuExpanded] = useState<boolean>(
+    () => readStoredActiveMenu() === 'admin-manage'
+  );
+  const [isCleaningStorage, setIsCleaningStorage] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(true);
+  const topHeaderRef = useRef<HTMLElement | null>(null);
+  const sidebarRef = useRef<HTMLElement | null>(null);
   const [topLoginMenuOpen, setTopLoginMenuOpen] = useState<boolean>(false);
   const topLoginMenuRef = useRef<HTMLDivElement | null>(null);
   const [adminNotifOpen, setAdminNotifOpen] = useState<boolean>(false);
   const [adminNotifApprovingKey, setAdminNotifApprovingKey] = useState<string | null>(null);
   const adminNotifRef = useRef<HTMLDivElement | null>(null);
   const prevAdminPendingKeysRef = useRef<Set<string> | null>(null);
+  const prevChairmanTieSigRef = useRef<string | null>(null);
   const [postLoginRedirect, setPostLoginRedirect] = useState<string | null>(null);
 
   // ---------------- Print / PDF Preview Modal (Real PDF + Direct Print + HTML Export) ----------------
@@ -2401,6 +2582,28 @@ export default function App() {
   const [newsTickerDraftText, setNewsTickerDraftText] = useState<string>(
     'ขอเชิญชวนสถานศึกษาในเขตอำเภอศีขรภูมิ ส่งนักเรียนเข้าร่วมการแข่งขันทักษะทางพระพุทธศาสนา เนื่องในเทศกาลวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570 ณ วัดจอมพระ • ติดตามตารางการแข่งขัน ดาวน์โหลดเอกสาร และตรวจสอบประกาศผลคะแนนได้ผ่านระบบนี้'
   );
+  const [announcementBoard, setAnnouncementBoard] = useState<AnnouncementBoardState>({
+    enabled: true,
+    items: []
+  });
+  const [announcementForm, setAnnouncementForm] = useState<{
+    id: string | null;
+    title: string;
+    description: string;
+    mediaType: AnnouncementMediaType;
+    mediaUrl: string;
+    visible: boolean;
+  }>({
+    id: null,
+    title: '',
+    description: '',
+    mediaType: 'image',
+    mediaUrl: '',
+    visible: true
+  });
+  const [isUploadingAnnouncementMedia, setIsUploadingAnnouncementMedia] = useState<boolean>(false);
+  const [isSavingAnnouncement, setIsSavingAnnouncement] = useState<boolean>(false);
+  const [announcementLightboxItem, setAnnouncementLightboxItem] = useState<AnnouncementItem | null>(null);
   const [menuPermissions, setMenuPermissions] = useState<Record<string, boolean>>({
     'student-card': true,
     'coach-card': true,
@@ -2417,6 +2620,40 @@ export default function App() {
   const [judgeCardBgUrl, setJudgeCardBgUrl] = useState<string>('');
   const [certBgUrl, setCertBgUrl] = useState<string>('');
 
+  useEffect(() => {
+    const updateSidebarBounds = () => {
+      const asideEl = sidebarRef.current;
+      if (!asideEl) return;
+      if (window.innerWidth < 1024 || !desktopSidebarOpen) {
+        asideEl.style.removeProperty('--sidebar-sticky-top');
+        asideEl.style.removeProperty('--sidebar-offset');
+        return;
+      }
+      const headerHeight = topHeaderRef.current
+        ? Math.ceil(topHeaderRef.current.getBoundingClientRect().height)
+        : 65;
+      const rect = asideEl.getBoundingClientRect();
+      const visibleTop = Math.max(headerHeight, Math.min(window.innerHeight - 160, Math.round(rect.top)));
+      asideEl.style.setProperty('--sidebar-sticky-top', `${headerHeight}px`);
+      asideEl.style.setProperty('--sidebar-offset', `${visibleTop}px`);
+    };
+
+    let rafId = 0;
+    const scheduleUpdate = () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(updateSidebarBounds);
+    };
+
+    updateSidebarBounds();
+    window.addEventListener('scroll', scheduleUpdate, { passive: true });
+    window.addEventListener('resize', scheduleUpdate, { passive: true });
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener('scroll', scheduleUpdate);
+      window.removeEventListener('resize', scheduleUpdate);
+    };
+  }, [desktopSidebarOpen, activeMenu, newsTicker.enabled, newsTicker.text]);
+
   // ---------------- Core Domain Entities ----------------
   const [schools, setSchools] = useState<SchoolItem[]>(INITIAL_SCHOOLS);
   const [judges, setJudges] = useState<JudgeItem[]>(INITIAL_JUDGES);
@@ -2432,6 +2669,9 @@ export default function App() {
   const [evalMeta, setEvalMeta] = useState<EvalMetaMap>(INITIAL_EVAL_META);
   const [absentRegs, setAbsentRegs] = useState<Record<string, boolean>>({});
   const [recusedJudges, setRecusedJudges] = useState<Record<string, Record<string, boolean>>>({});
+  const [tieBreakNotes, setTieBreakNotes] = useState<Record<string, string>>({});
+  const [tieNoteDrafts, setTieNoteDrafts] = useState<Record<string, string>>({});
+  const [savingTieNoteId, setSavingTieNoteId] = useState<string | null>(null);
 
   // ---------------- UI Filters & Modals ----------------
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -2790,6 +3030,24 @@ export default function App() {
         setNewsTickerDraftText(nextTicker.text);
       }
     }
+    if (srv.announcementBoard && typeof srv.announcementBoard === 'object') {
+      const rawItems = Array.isArray(srv.announcementBoard.items) ? srv.announcementBoard.items : [];
+      const sanitizedItems: AnnouncementItem[] = rawItems
+        .filter((it: any) => it && typeof it === 'object' && it.id && it.title && it.mediaUrl)
+        .map((it: any) => ({
+          id: String(it.id),
+          title: String(it.title),
+          description: String(it.description || ''),
+          mediaType: (it.mediaType === 'video' ? 'video' : 'image') as AnnouncementMediaType,
+          mediaUrl: String(it.mediaUrl),
+          visible: typeof it.visible === 'boolean' ? it.visible : true,
+          createdAt: String(it.createdAt || '')
+        }));
+      setAnnouncementBoard({
+        enabled: typeof srv.announcementBoard.enabled === 'boolean' ? srv.announcementBoard.enabled : true,
+        items: sanitizedItems
+      });
+    }
     if (srv.menuPermissions && typeof srv.menuPermissions === 'object') {
       setMenuPermissions((prev) => ({ ...prev, ...srv.menuPermissions }));
     }
@@ -2862,6 +3120,9 @@ export default function App() {
     if (srv.recusedJudges && typeof srv.recusedJudges === 'object') {
       setRecusedJudges(srv.recusedJudges);
     }
+    if (srv.tieBreakNotes && typeof srv.tieBreakNotes === 'object') {
+      setTieBreakNotes(srv.tieBreakNotes);
+    }
     if (srv.customCriteriaByComp && typeof srv.customCriteriaByComp === 'object') {
       setCustomCriteriaByComp(srv.customCriteriaByComp);
     }
@@ -2922,9 +3183,10 @@ export default function App() {
 
   const uploadImageToServer = async (
     file: File,
-    category: 'students' | 'coaches' | 'judges' | 'backgrounds',
+    category: 'students' | 'coaches' | 'judges' | 'backgrounds' | 'announcements',
     maxDim = 600,
-    quality = 0.85
+    quality = 0.85,
+    replaceUrl = ''
   ): Promise<string> => {
     setIsUploadingImage(true);
     try {
@@ -2932,7 +3194,11 @@ export default function App() {
       if (!compressed || !compressed.startsWith('data:image/')) {
         throw new Error('ไฟล์รูปภาพไม่ถูกต้อง รองรับ PNG, JPG, GIF หรือ WebP');
       }
-      const res = await appApiCall<{ url?: string }>('/upload-image', { category, dataUrl: compressed });
+      const res = await appApiCall<{ url?: string }>('/upload-image', {
+        category,
+        dataUrl: compressed,
+        replaceUrl: replaceUrl || undefined
+      });
       const uploadedUrl = safeImageUrl(res.url || '');
       if (!uploadedUrl) {
         throw new Error('ไม่สามารถบันทึกไฟล์รูปภาพบนเซิร์ฟเวอร์ได้');
@@ -2945,6 +3211,69 @@ export default function App() {
       return '';
     } finally {
       setIsUploadingImage(false);
+    }
+  };
+
+  const uploadAnnouncementVideoToServer = async (file: File, replaceUrl = ''): Promise<string> => {
+    if (file.size > 50 * 1024 * 1024) {
+      showToast('ไฟล์วีดีโอต้องมีขนาดไม่เกิน 50 MB', 'error');
+      return '';
+    }
+    const lowerName = file.name.toLowerCase();
+    const isVideoMime =
+      ['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v'].includes(file.type) ||
+      /\.(mp4|webm|mov|m4v)$/.test(lowerName);
+    if (!isVideoMime) {
+      showToast('รองรับเฉพาะไฟล์วีดีโอ MP4, WebM หรือ MOV เท่านั้น', 'error');
+      return '';
+    }
+    setIsUploadingAnnouncementMedia(true);
+    try {
+      const headers: Record<string, string> = {
+        'X-Requested-With': 'XMLHttpRequest',
+        'Content-Type': file.type || 'application/octet-stream'
+      };
+      const activeToken = apiTokenRef.current || readStoredSessionToken();
+      if (activeToken) {
+        headers.Authorization = `Bearer ${activeToken}`;
+        headers['X-App-Token'] = activeToken;
+      }
+      if (replaceUrl && replaceUrl.includes('/uploads/announcements/')) {
+        headers['X-Replace-Url'] = replaceUrl;
+      }
+      const resp = await fetch(getAppApiUrl('/admin/announcements/upload-video'), {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: file
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || data?.ok === false || !data?.url) {
+        throw new Error(data?.error || 'ไม่สามารถอัปโหลดไฟล์วีดีโอได้');
+      }
+      showToast('อัปโหลดไฟล์วีดีโอประกาศลงบนเซิร์ฟเวอร์เรียบร้อยแล้ว');
+      return String(data.url);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดไฟล์วีดีโอได้', 'error');
+      return '';
+    } finally {
+      setIsUploadingAnnouncementMedia(false);
+    }
+  };
+
+  const cleanupDraftUploads = async (urls: (string | undefined | null)[]) => {
+    const clean = Array.from(
+      new Set(
+        urls
+          .map((u) => String(u || '').trim())
+          .filter((u) => u.startsWith('/uploads/'))
+      )
+    );
+    if (clean.length === 0) return;
+    try {
+      await appApiCall('/uploads/cleanup-draft', { urls: clean });
+    } catch {
+      // ignore cleanup error on best-effort draft deletion
     }
   };
 
@@ -3013,8 +3342,16 @@ export default function App() {
     };
   }, [adminNotifOpen]);
 
+  const currentJudge = useMemo(() => {
+    if (authSession.role !== 'judge') return null;
+    return judges.find((j) => j.id === authSession.judgeId) || null;
+  }, [authSession, judges]);
+
   useEffect(() => {
-    if (authSession.role !== 'admin') {
+    const isAdminPoll = authSession.role === 'admin';
+    const isChairmanJudgePoll =
+      authSession.role === 'judge' && isChairmanJudgePosition(currentJudge?.position);
+    if (!isAdminPoll && !isChairmanJudgePoll) {
       setAdminNotifOpen(false);
       return;
     }
@@ -3038,7 +3375,7 @@ export default function App() {
         });
         if (!resp.ok || cancelled) return;
         const data = await resp.json().catch(() => null);
-        if (!cancelled && data?.ok && data?.state && data.state?.authSession?.role === 'admin') {
+        if (!cancelled && data?.ok && data?.state && data.state?.authSession?.role === authSession.role) {
           applyAppServerState(data.state, { silentSync: true });
         }
       } catch {
@@ -3066,7 +3403,7 @@ export default function App() {
       window.removeEventListener('focus', handleFocusOrVis);
       document.removeEventListener('visibilitychange', handleFocusOrVis);
     };
-  }, [authSession.role]);
+  }, [authSession.role, currentJudge?.position]);
 
   const getDocumentEndpoint = (key: DocumentKey, download = false, version = ''): string => {
     const base = getAppApiUrl(`/documents/${key}/file`);
@@ -3443,10 +3780,27 @@ export default function App() {
     });
   }, [currentSchool]);
 
-  const currentJudge = useMemo(() => {
-    if (authSession.role !== 'judge') return null;
-    return judges.find((j) => j.id === authSession.judgeId) || null;
-  }, [authSession, judges]);
+  const chairmanTop5TieSummary = useMemo(() => {
+    if (authSession.role !== 'judge' || !currentJudge || !isChairmanJudgePosition(currentJudge.position)) {
+      return {
+        hasTop5Tie: false,
+        groups: [] as Top5TieGroup[],
+        tiedByRegId: {} as Record<string, Top5TieGroup>,
+        signature: ''
+      };
+    }
+    const ranked = buildCompetitionRankedList(
+      currentJudge.competitionId,
+      currentJudge.level,
+      registrations,
+      scores,
+      roundScores,
+      absentRegs,
+      recusedJudges,
+      judges
+    );
+    return detectTop5Ties(ranked);
+  }, [authSession.role, currentJudge, registrations, scores, roundScores, absentRegs, recusedJudges, judges]);
 
   const adminJudgeNotificationSummary = useMemo(() => {
     const pendingItems: Array<{
@@ -3536,6 +3890,47 @@ export default function App() {
       );
     }
   }, [authSession.role, adminJudgeNotificationSummary.pendingItems]);
+
+  useEffect(() => {
+    if (authSession.role !== 'judge' || !currentJudge || !isChairmanJudgePosition(currentJudge.position)) {
+      prevChairmanTieSigRef.current = null;
+      return;
+    }
+    const sig = chairmanTop5TieSummary.signature;
+    if (!chairmanTop5TieSummary.hasTop5Tie) {
+      prevChairmanTieSigRef.current = '';
+      return;
+    }
+    if (prevChairmanTieSigRef.current !== sig) {
+      prevChairmanTieSigRef.current = sig;
+      const scoresList = chairmanTop5TieSummary.groups.map((g) => g.scoreText).join(', ');
+      showToast(
+        `แจ้งเตือนประธานกรรมการตัดสิน: พบคะแนนลำดับที่ 1–5 เท่ากัน (${scoresList}) กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสิน`,
+        'error'
+      );
+    }
+  }, [authSession.role, currentJudge, chairmanTop5TieSummary]);
+
+  const handleSaveTieNote = async (regId: string, source: 'judge' | 'admin', noteValue?: string) => {
+    const val = (noteValue !== undefined ? noteValue : (tieNoteDrafts[regId] ?? tieBreakNotes[regId] ?? '')).trim();
+    setSavingTieNoteId(regId);
+    try {
+      const res = await appApiCall(source === 'judge' ? '/judge/tie-note' : '/admin/tie-note', {
+        registrationId: regId,
+        note: val
+      });
+      setTieNoteDrafts((prev) => {
+        const next = { ...prev };
+        delete next[regId];
+        return next;
+      });
+      showToast(res.message || (val ? 'บันทึกหมายเหตุการตัดสินเรียบร้อยแล้ว' : 'ลบหมายเหตุการตัดสินเรียบร้อยแล้ว'));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกหมายเหตุการตัดสินได้', 'error');
+    } finally {
+      setSavingTieNoteId(null);
+    }
+  };
 
   const formatAdminNotifTime = (iso?: string): string => {
     if (!iso) return '';
@@ -3634,6 +4029,12 @@ export default function App() {
       });
   }, [authSession.role, registrationOpen, menuPermissions]);
 
+  const scrollPageToTop = () => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const handleSelectMenu = (menuId: string) => {
     const isLoginTarget =
       menuId === 'login' ||
@@ -3647,6 +4048,7 @@ export default function App() {
       setTopLoginMenuOpen(false);
       setActiveMenu('admin-competition-manage');
       setMobileMenuOpen(false);
+      scrollPageToTop();
       return;
     }
 
@@ -3654,6 +4056,7 @@ export default function App() {
       setTopLoginMenuOpen(false);
       setActiveMenu('competition-checkin');
       setMobileMenuOpen(false);
+      scrollPageToTop();
       return;
     }
 
@@ -3707,7 +4110,11 @@ export default function App() {
     }
     setTopLoginMenuOpen(false);
     setActiveMenu(menuId);
+    if (menuId === 'admin-manage') {
+      setAdminMenuExpanded(true);
+    }
     setMobileMenuOpen(false);
+    scrollPageToTop();
     if (menuId === 'judge-scoring' && currentJudge) {
       setUnlockedScoreCards({});
       setDraftCriteriaScores(
@@ -3826,6 +4233,7 @@ export default function App() {
       setPostLoginRedirect(null);
       setLoginModalOpen(false);
       setActiveMenu(dest);
+      scrollPageToTop();
       showToast(res.message || 'เข้าสู่ระบบสำเร็จ');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
@@ -3876,6 +4284,7 @@ export default function App() {
       setPostLoginRedirect(null);
       setLoginModalOpen(false);
       setActiveMenu('register');
+      scrollPageToTop();
       showToast(res.message || `สมัครสมาชิกโรงเรียน "${name}" สำเร็จ และเข้าสู่ระบบแล้ว`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'ไม่สามารถสมัครสมาชิกโรงเรียนได้';
@@ -3908,6 +4317,7 @@ export default function App() {
     });
     setPostLoginRedirect(null);
     setActiveMenu('home');
+    scrollPageToTop();
     showToast('ออกจากระบบเรียบร้อยแล้ว');
   };
 
@@ -3974,7 +4384,8 @@ export default function App() {
 
   const handleStudentPhotoUpload = async (idx: number, file?: File) => {
     if (!file) return;
-    const uploadedUrl = await uploadImageToServer(file, 'students', 600, 0.85);
+    const prevUrl = regForm.studentPhotos[idx] || '';
+    const uploadedUrl = await uploadImageToServer(file, 'students', 600, 0.85, prevUrl);
     if (!uploadedUrl) return;
     setRegForm((prev) => {
       const nextPhotos = [...prev.studentPhotos];
@@ -3985,7 +4396,8 @@ export default function App() {
 
   const handleCoachPhotoUpload = async (idx: number, file?: File) => {
     if (!file) return;
-    const uploadedUrl = await uploadImageToServer(file, 'coaches', 600, 0.85);
+    const prevUrl = regForm.coachPhotos[idx] || '';
+    const uploadedUrl = await uploadImageToServer(file, 'coaches', 600, 0.85, prevUrl);
     if (!uploadedUrl) return;
     setRegForm((prev) => {
       const nextPhotos = [...prev.coachPhotos];
@@ -4132,7 +4544,17 @@ export default function App() {
 
   const handleBySchoolEditPhotoUpload = async (kind: 'student' | 'coach', idx: number, file?: File) => {
     if (!file) return;
-    const uploadedUrl = await uploadImageToServer(file, kind === 'coach' ? 'coaches' : 'students', 600, 0.85);
+    const prevUrl =
+      kind === 'coach'
+        ? bySchoolEditForm?.coachPhotos[idx] || ''
+        : bySchoolEditForm?.studentPhotos[idx] || '';
+    const uploadedUrl = await uploadImageToServer(
+      file,
+      kind === 'coach' ? 'coaches' : 'students',
+      600,
+      0.85,
+      prevUrl
+    );
     if (!uploadedUrl) return;
     setBySchoolEditForm((prev) => {
       if (!prev) return null;
@@ -4667,10 +5089,15 @@ export default function App() {
               }</td>`
             : '';
 
+        const tieNoteText = canViewStaffResults ? (tieBreakNotes[item.reg.id] || '').trim() : '';
+        const tieNoteHtml = tieNoteText
+          ? `<div style="font-size:11px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ${escapeHtml(tieNoteText)}</div>`
+          : '';
+
         return `${groupHeaderHtml}
           <tr>
             <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: center; font-weight: 700;">${escapeHtml(rankLabel)}</td>
-            <td style="padding: 8px; border: 1px solid #cbd5e1;">${escapeHtml(item.studentNames)}${roundTag}</td>
+            <td style="padding: 8px; border: 1px solid #cbd5e1;">${escapeHtml(item.studentNames)}${roundTag}${tieNoteHtml}</td>
             <td style="padding: 8px; border: 1px solid #cbd5e1;">${escapeHtml(item.schoolName)}</td>
             ${judgeBreakdown}
             <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: right; font-weight: 700; color: #b45309;">${item.hasScore ? item.score.toFixed(2) : '-'}</td>
@@ -4763,11 +5190,15 @@ export default function App() {
             const medal = getMedalTier(entry.score, true);
             const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
             const studentNames = entry.reg.students.map((s) => s.name).join(', ') || '-';
+            const tieNoteText = canViewStaffResults ? (tieBreakNotes[entry.reg.id] || '').trim() : '';
+            const tieNoteHtml = tieNoteText
+              ? `<div style="font-size:10.5px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ${escapeHtml(tieNoteText)}</div>`
+              : '';
             return `
               <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#92400e;">${entry.rankNum}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}${tieNoteHtml}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">${entry.score.toFixed(2)}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:${medal.printColor};">${escapeHtml(medal.label)}</td>
@@ -6821,6 +7252,137 @@ export default function App() {
           </div>
         </div>
 
+        {/* Announcement Board (กระดานประกาศ) - วางถัดจากสรุป */}
+        {(() => {
+          const visibleAnnouncements = announcementBoard.items.filter((it) => it.visible !== false);
+          const shouldRenderBoard =
+            announcementBoard.enabled && (visibleAnnouncements.length > 0 || authSession.role === 'admin');
+          if (!shouldRenderBoard) return null;
+
+          return (
+            <section className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-200/80 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Megaphone className="w-5 h-5" />
+                  </span>
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">กระดานประกาศ</h2>
+                    <p className="text-xs text-slate-500">ข่าวสาร ภาพประชาสัมพันธ์ และสื่อวีดีโอสำคัญจากคณะผู้จัดงาน</p>
+                  </div>
+                </div>
+                {authSession.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveAdminSubmenu('announcements');
+                      setAdminMenuExpanded(true);
+                      handleSelectMenu('admin-manage');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3.5 py-2 text-xs font-bold text-amber-800 transition cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>จัดการประกาศ</span>
+                  </button>
+                )}
+              </div>
+
+              {visibleAnnouncements.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-8 text-center space-y-2">
+                  <Megaphone className="w-7 h-7 text-amber-500 mx-auto" />
+                  <div className="text-sm font-semibold text-slate-700">ยังไม่มีประกาศบนกระดานหน้าแรก</div>
+                  <p className="text-xs text-slate-500">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; กระดานประกาศหน้าแรก</p>
+                </div>
+              ) : (
+                <div
+                  className={`grid gap-4 ${
+                    visibleAnnouncements.length === 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'
+                  }`}
+                >
+                  {visibleAnnouncements.map((item) => {
+                    const resolvedUrl = safeMediaUrl(item.mediaUrl);
+                    const ytId = item.mediaType === 'video' ? parseYouTubeVideoId(item.mediaUrl) : null;
+                    const createdLabel = item.createdAt
+                      ? new Date(item.createdAt).toLocaleDateString('th-TH', {
+                          year: 'numeric',
+                          month: 'short',
+                          day: 'numeric'
+                        })
+                      : '';
+
+                    return (
+                      <article
+                        key={item.id}
+                        className="rounded-2xl border border-slate-200/80 bg-slate-50/50 overflow-hidden flex flex-col justify-between transition hover:border-amber-300"
+                      >
+                        <div className="relative aspect-video w-full bg-slate-900/5 overflow-hidden">
+                          {item.mediaType === 'image' ? (
+                            <button
+                              type="button"
+                              onClick={() => setAnnouncementLightboxItem(item)}
+                              aria-label={`ดูภาพประกาศ: ${item.title}`}
+                              className="group relative w-full h-full block cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                            >
+                              <img
+                                src={resolvedUrl}
+                                alt={item.title}
+                                loading="lazy"
+                                className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.02]"
+                              />
+                              <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-slate-900/75 text-white px-2.5 py-1 text-[11px] font-semibold backdrop-blur-xs opacity-90 group-hover:opacity-100">
+                                <Maximize2 className="w-3 h-3" />
+                                <span>ขยายภาพ</span>
+                              </span>
+                            </button>
+                          ) : ytId ? (
+                            <iframe
+                              src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0`}
+                              title={item.title}
+                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                              allowFullScreen
+                              className="w-full h-full border-0 bg-slate-950"
+                            />
+                          ) : (
+                            <video
+                              controls
+                              playsInline
+                              preload="metadata"
+                              src={resolvedUrl}
+                              className="w-full h-full object-contain bg-slate-950"
+                            />
+                          )}
+                        </div>
+
+                        <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
+                              <span className="inline-flex items-center gap-1 text-amber-700">
+                                {item.mediaType === 'video' ? (
+                                  <Video className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ImageIcon className="w-3.5 h-3.5" />
+                                )}
+                                <span>{item.mediaType === 'video' ? 'สื่อวีดีโอประกาศ' : 'ภาพประชาสัมพันธ์'}</span>
+                              </span>
+                              {createdLabel && <span>{createdLabel}</span>}
+                            </div>
+                            <h3 className="text-base font-bold text-slate-900 leading-snug">{item.title}</h3>
+                            {item.description && (
+                              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                                {item.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          );
+        })()}
+
       {/* Quick Navigation Grid */}
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100">
           <h2 className="text-lg font-bold text-slate-800 mb-4 flex items-center gap-2">
@@ -6920,6 +7482,8 @@ export default function App() {
     };
 
     const handleRemoveStudentSlot = (idx: number) => {
+      const removedUrl = regForm.studentPhotos[idx];
+      if (removedUrl) void cleanupDraftUploads([removedUrl]);
       setRegForm((prev) => {
         if (prev.studentNames.length <= 1) return prev;
         return {
@@ -6953,6 +7517,8 @@ export default function App() {
     };
 
     const handleRemoveCoachSlot = (idx: number) => {
+      const removedUrl = regForm.coachPhotos[idx];
+      if (removedUrl) void cleanupDraftUploads([removedUrl]);
       setRegForm((prev) => {
         if (prev.coachNames.length <= 1) return prev;
         return {
@@ -6999,7 +7565,10 @@ export default function App() {
             {regForm.editingId && (
               <button
                 type="button"
-                onClick={() => prepareRegistrationForm(regForm.competitionId, regForm.level, null)}
+                onClick={() => {
+                  void cleanupDraftUploads([...regForm.studentPhotos, ...regForm.coachPhotos]);
+                  prepareRegistrationForm(regForm.competitionId, regForm.level, null);
+                }}
                 className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
               >
                 ยกเลิกการแก้ไข
@@ -7116,13 +7685,15 @@ export default function App() {
                         />
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const oldUrl = regForm.studentPhotos[idx];
+                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
                             setRegForm((prev) => {
                               const nextPhotos = [...prev.studentPhotos];
                               nextPhotos[idx] = '';
                               return { ...prev, studentPhotos: nextPhotos };
-                            })
-                          }
+                            });
+                          }}
                           className="text-rose-600 hover:underline font-semibold cursor-pointer"
                         >
                           ลบรูป
@@ -7210,13 +7781,15 @@ export default function App() {
                         />
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const oldUrl = regForm.coachPhotos[idx];
+                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
                             setRegForm((prev) => {
                               const nextPhotos = [...prev.coachPhotos];
                               nextPhotos[idx] = '';
                               return { ...prev, coachPhotos: nextPhotos };
-                            })
-                          }
+                            });
+                          }}
                           className="text-rose-600 hover:underline font-semibold cursor-pointer"
                         >
                           ลบรูป
@@ -9139,8 +9712,16 @@ export default function App() {
         activityName: activityText,
         levelName: levelText,
         line1Name: j.name,
-        line2Position: activityText ? `เป็น${positionText}  การแข่งขัน${activityText}` : `เป็น${positionText}`,
-        line3Activity: levelText
+        line2Position: isUnlimitedLevel
+          ? `เป็น${positionText}`
+          : activityText
+          ? `เป็น${positionText}  การแข่งขัน${activityText}`
+          : `เป็น${positionText}`,
+        line3Activity: isUnlimitedLevel
+          ? activityText
+            ? `การแข่งขัน${activityText}`
+            : ''
+          : levelText
       };
     });
 
@@ -10403,6 +10984,8 @@ export default function App() {
       judgeCompletedBy?: string;
       totalRegisteredTeams: number;
       scoredTeamsCount: number;
+      hasTop5Tie: boolean;
+      top5TieSummary: string;
       rankedItems: RankedParticipantItem[];
     }
 
@@ -10428,6 +11011,7 @@ export default function App() {
           recusedJudges,
           judges
         );
+        const tieCheck = detectTop5Ties(rankedList);
 
         const rankedItems: RankedParticipantItem[] = rankedList.map((entry) => {
           const sch = schools.find((s) => s.id === entry.reg.schoolId);
@@ -10469,6 +11053,8 @@ export default function App() {
           judgeCompletedBy: meta.judgeCompletedBy,
           totalRegisteredTeams,
           scoredTeamsCount,
+          hasTop5Tie: tieCheck.hasTop5Tie,
+          top5TieSummary: tieCheck.groups.map((g) => `${g.scoreText}`).join(', '),
           rankedItems
         });
       });
@@ -10904,25 +11490,33 @@ export default function App() {
                           )}
                         </td>
                         <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                          {row.isApproved ? (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>อนุมัติประกาศผลแล้ว</span>
-                            </span>
-                          ) : row.judgeCompleted ? (
-                            <span
-                              className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-full border border-teal-200"
-                              title={row.judgeCompletedBy ? `แจ้งโดย ${row.judgeCompletedBy}` : undefined}
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5 text-teal-600" />
-                              <span>ประธานกรรมการแจ้งเสร็จสมบูรณ์ — รออนุมัติ</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 bg-amber-50 px-3 py-1 rounded-full border border-amber-200">
-                              <Clock className="w-3.5 h-3.5" />
-                              <span>รออนุมัติผล</span>
-                            </span>
-                          )}
+                          <div className="inline-flex flex-col items-center gap-1">
+                            {row.isApproved ? (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>อนุมัติประกาศผลแล้ว</span>
+                              </span>
+                            ) : row.judgeCompleted ? (
+                              <span
+                                className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-full border border-teal-200"
+                                title={row.judgeCompletedBy ? `แจ้งโดย ${row.judgeCompletedBy}` : undefined}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5 text-teal-600" />
+                                <span>ประธานกรรมการแจ้งเสร็จสมบูรณ์ — รออนุมัติ</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 bg-amber-50 px-3 py-1 rounded-full border border-amber-200">
+                                <Clock className="w-3.5 h-3.5" />
+                                <span>รออนุมัติผล</span>
+                              </span>
+                            )}
+                            {!row.isApproved && row.hasTop5Tie && (isAdminOrManager || authSession.role === 'judge') && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 bg-rose-50 px-2.5 py-0.5 rounded-full border border-rose-200">
+                                <AlertTriangle className="w-3 h-3" />
+                                <span>คะแนน 1–5 เท่ากัน ({row.top5TieSummary})</span>
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -11146,6 +11740,14 @@ export default function App() {
                   </div>
                 ) : (
                   <>
+                    {!activeModalRow.isApproved && activeModalRow.hasTop5Tie && (
+                      <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-bold text-rose-800 flex items-center gap-2">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                        <span>
+                          พบคะแนนลำดับที่ 1–5 เท่ากัน ({activeModalRow.top5TieSummary}) — กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินก่อนอนุมัติผล
+                        </span>
+                      </div>
+                    )}
                     {/* Modal Filter Bar */}
                     <div className="flex flex-col sm:flex-row gap-2.5">
                       <div className="relative flex-1">
@@ -11275,6 +11877,11 @@ export default function App() {
                                                   : ' • รอคะแนนรอบตัดสิน'
                                               }`
                                             : `รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10 • คัดเลือก #${item.qualifyingRank || '-'} ได้ ${item.roundInfo.qualifyingCalc.average100.toFixed(2)})`}
+                                        </div>
+                                      )}
+                                      {isAdminOrManager && Boolean((tieBreakNotes[item.reg.id] || '').trim()) && (
+                                        <div className="mt-1 inline-block rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                          หมายเหตุการตัดสิน: {tieBreakNotes[item.reg.id]}
                                         </div>
                                       )}
                                     </td>
@@ -11424,11 +12031,16 @@ export default function App() {
       file?: File
     ) => {
       if (!file) return;
+      const prevUrl =
+        kind === 'coach'
+          ? compManageRegForm.coachPhotos[idx] || ''
+          : compManageRegForm.studentPhotos[idx] || '';
       const uploadedUrl = await uploadImageToServer(
         file,
         kind === 'coach' ? 'coaches' : 'students',
         600,
-        0.85
+        0.85,
+        prevUrl
       );
       if (!uploadedUrl) return;
       setCompManageRegForm((prev) => {
@@ -11733,7 +12345,13 @@ export default function App() {
             {compManageRegForm.editingId && (
               <button
                 type="button"
-                onClick={() => resetCompManageRegForm(selectedComp.id, adminCompManageLevel)}
+                onClick={() => {
+                  void cleanupDraftUploads([
+                    ...compManageRegForm.studentPhotos,
+                    ...compManageRegForm.coachPhotos
+                  ]);
+                  resetCompManageRegForm(selectedComp.id, adminCompManageLevel);
+                }}
                 className="self-start rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
               >
                 ยกเลิกการแก้ไข
@@ -11823,7 +12441,7 @@ export default function App() {
                       placeholder={`ชื่อ-นามสกุล นักเรียนคนที่ ${idx + 1}`}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-indigo-500"
                     />
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <label className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-800 cursor-pointer">
                         <Upload className="w-3 h-3" />
                         <span>{compManageRegForm.studentPhotos[idx] ? 'เปลี่ยนรูป' : 'อัปโหลดรูป'}</span>
@@ -11831,19 +12449,42 @@ export default function App() {
                           type="file"
                           accept="image/*"
                           className="hidden"
-                          onChange={(e) => handleCompManagePhotoUpload('student', idx, e.target.files?.[0])}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            void handleCompManagePhotoUpload('student', idx, f);
+                          }}
                         />
                       </label>
+                      {compManageRegForm.studentPhotos[idx] && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const oldUrl = compManageRegForm.studentPhotos[idx];
+                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                            setCompManageRegForm((p) => {
+                              const nextPhotos = [...p.studentPhotos];
+                              nextPhotos[idx] = '';
+                              return { ...p, studentPhotos: nextPhotos };
+                            });
+                          }}
+                          className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          ลบรูป
+                        </button>
+                      )}
                       {compManageRegForm.studentNames.length > 1 && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const oldUrl = compManageRegForm.studentPhotos[idx];
+                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
                             setCompManageRegForm((p) => ({
                               ...p,
                               studentNames: p.studentNames.filter((_, i) => i !== idx),
                               studentPhotos: p.studentPhotos.filter((_, i) => i !== idx)
-                            }))
-                          }
+                            }));
+                          }}
                           className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                         >
                           ลบช่องนี้
@@ -11906,7 +12547,7 @@ export default function App() {
                       placeholder={`ชื่อ-นามสกุล ครูผู้ฝึกสอนท่านที่ ${idx + 1}`}
                       className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-sm outline-none focus:border-indigo-500"
                     />
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <label className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer">
                         <Upload className="w-3 h-3" />
                         <span>{compManageRegForm.coachPhotos[idx] ? 'เปลี่ยนรูป' : 'อัปโหลดรูป'}</span>
@@ -11914,19 +12555,42 @@ export default function App() {
                           type="file"
                           accept="image/*"
                           className="hidden"
-                          onChange={(e) => handleCompManagePhotoUpload('coach', idx, e.target.files?.[0])}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            void handleCompManagePhotoUpload('coach', idx, f);
+                          }}
                         />
                       </label>
+                      {compManageRegForm.coachPhotos[idx] && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const oldUrl = compManageRegForm.coachPhotos[idx];
+                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                            setCompManageRegForm((p) => {
+                              const nextPhotos = [...p.coachPhotos];
+                              nextPhotos[idx] = '';
+                              return { ...p, coachPhotos: nextPhotos };
+                            });
+                          }}
+                          className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          ลบรูป
+                        </button>
+                      )}
                       {compManageRegForm.coachNames.length > 1 && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const oldUrl = compManageRegForm.coachPhotos[idx];
+                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
                             setCompManageRegForm((p) => ({
                               ...p,
                               coachNames: p.coachNames.filter((_, i) => i !== idx),
                               coachPhotos: p.coachPhotos.filter((_, i) => i !== idx)
-                            }))
-                          }
+                            }));
+                          }}
                           className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                         >
                           ลบช่องนี้
@@ -12956,18 +13620,17 @@ export default function App() {
     const activeRegs = levelRegs.filter((r) => !absentRegs[r.id]);
     const absentCount = levelRegs.length - activeRegs.length;
 
-    const rankedList = isTwoRound
-      ? buildCompetitionRankedList(
-          selectedComp.id,
-          resolvedLevel,
-          registrations,
-          scores,
-          roundScores,
-          absentRegs,
-          recusedJudges,
-          judges
-        )
-      : [];
+    const rankedList = buildCompetitionRankedList(
+      selectedComp.id,
+      resolvedLevel,
+      registrations,
+      scores,
+      roundScores,
+      absentRegs,
+      recusedJudges,
+      judges
+    );
+    const scoreEntryTies = detectTop5Ties(rankedList);
     const qualRankByRegId: Record<string, number> = {};
     rankedList.forEach((e) => {
       if (e.qualifyingRank !== null) qualRankByRegId[e.reg.id] = e.qualifyingRank;
@@ -13250,6 +13913,35 @@ export default function App() {
               </span>
             </div>
           )}
+
+          {scoreEntryTies.hasTop5Tie && !isApproved && (
+            <div className="rounded-xl bg-rose-50 border-2 border-rose-200 p-4 space-y-2 text-rose-900">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs sm:text-sm">
+                  <div className="font-extrabold text-rose-950">
+                    พบคะแนนลำดับที่ 1–5 เท่ากัน — กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน
+                  </div>
+                  <p className="text-xs text-rose-800">
+                    ระบบไม่อนุญาตให้แจ้งขออนุมัติหรืออนุมัติผลจนกว่าลำดับที่ 1–5 จะมีคะแนนไม่เท่ากันทุกทีม และสามารถระบุหมายเหตุการตัดสินในแต่ละทีมที่คะแนนเท่ากันได้ด้านล่าง
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pl-7">
+                {scoreEntryTies.groups.map((grp) => (
+                  <div
+                    key={grp.scoreText}
+                    className="rounded-lg bg-white border border-rose-200 px-3 py-1.5 text-xs text-rose-900"
+                  >
+                    <strong>คะแนน {grp.scoreText}</strong> (อันดับที่ {grp.ranks.join(', ')}):{' '}
+                    {grp.entries
+                      .map((e) => schools.find((s) => s.id === e.reg.schoolId)?.name || '-')
+                      .join(' / ')}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100 space-y-3">
@@ -13311,6 +14003,11 @@ export default function App() {
                     const sch = schools.find((s) => s.id === reg.schoolId);
                     const isCheckedIn = Boolean(checkIns[reg.id]?.checkedIn);
                     const qRank = qualRankByRegId[reg.id];
+                    const rowTieGroup = scoreEntryTies.tiedByRegId[reg.id];
+                    const savedTieNote = tieBreakNotes[reg.id] || '';
+                    const draftTieNote = Object.prototype.hasOwnProperty.call(tieNoteDrafts, reg.id)
+                      ? tieNoteDrafts[reg.id]
+                      : savedTieNote;
                     let validSum = 0;
                     let validCount = 0;
                     const validScores: number[] = [];
@@ -13335,7 +14032,7 @@ export default function App() {
                       : '-';
 
                     return (
-                      <tr key={reg.id} className="hover:bg-slate-50/70">
+                      <tr key={reg.id} className={rowTieGroup ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/70'}>
                         <td className="py-3 px-3 text-center font-bold text-slate-700">{idx + 1}</td>
                         <td className="py-3 px-3">
                           <div className="font-bold text-slate-800 flex flex-wrap items-center gap-1.5">
@@ -13350,10 +14047,44 @@ export default function App() {
                                 คัดเลือก #{qRank}
                               </span>
                             )}
+                            {rowTieGroup && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
+                                คะแนน 1–5 เท่ากัน ({rowTieGroup.scoreText})
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-slate-600 mt-0.5">
                             {reg.students.map((st) => st.name).join(', ') || '-'}
                           </div>
+                          {(rowTieGroup || savedTieNote) && (
+                            <div className="mt-2 rounded-xl bg-amber-50/80 border border-amber-200 p-2 space-y-1.5">
+                              <div className="text-[11px] font-bold text-amber-900">หมายเหตุการตัดสิน (กรณีคะแนนเท่ากัน):</div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  maxLength={500}
+                                  disabled={isApproved || savingTieNoteId === reg.id}
+                                  value={draftTieNote}
+                                  onChange={(e) =>
+                                    setTieNoteDrafts((prev) => ({ ...prev, [reg.id]: e.target.value }))
+                                  }
+                                  placeholder="ระบุเหตุผล/ผลการตัดสินชี้ขาด เช่น ประธานตัดสินชนะด้วยความชัดเจน..."
+                                  className="flex-1 min-w-[180px] rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs outline-none focus:border-amber-500 disabled:bg-slate-100"
+                                />
+                                {!isApproved && (
+                                  <button
+                                    type="button"
+                                    disabled={savingTieNoteId === reg.id}
+                                    onClick={() => void handleSaveTieNote(reg.id, 'admin', draftTieNote)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                    <span>บันทึกหมายเหตุ</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </td>
                         {scoreEntryJudges.map((j) => {
                           const isRecused = Boolean(recusedJudges[reg.id]?.[j.id]);
@@ -13508,7 +14239,13 @@ export default function App() {
 
     const handleJudgePhotoAdminUpload = async (file?: File) => {
       if (!file) return;
-      const uploadedUrl = await uploadImageToServer(file, 'judges', 600, 0.85);
+      const uploadedUrl = await uploadImageToServer(
+        file,
+        'judges',
+        600,
+        0.85,
+        adminJudgeForm.photoUrl || ''
+      );
       if (!uploadedUrl) return;
       setAdminJudgeForm((p) => ({ ...p, photoUrl: uploadedUrl }));
     };
@@ -13649,9 +14386,33 @@ export default function App() {
       }
     };
 
+    const activeAdminMeta =
+      ADMIN_SUBMENUS.find((s) => s.id === activeAdminSubmenu) || ADMIN_SUBMENUS[0];
+    const ActiveAdminIcon = activeAdminMeta.icon;
+
     return (
-      <div className="space-y-8">
+      <div className="space-y-6">
+        <div className="rounded-2xl bg-white p-4 sm:p-5 shadow-sm border border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0">
+              <ActiveAdminIcon className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                จัดการระบบ (Admin)
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold text-slate-800 truncate">
+                {activeAdminMeta.label}
+              </h2>
+            </div>
+          </div>
+          <div className="text-xs text-slate-500">
+            เลือกหัวข้อการจัดการได้จากเมนูย่อยด้านซ้าย
+          </div>
+        </div>
+
         {/* 0. ควบคุมสิทธิ์เปิด-ปิดเมนูในระบบโดยผู้ดูแลระบบ */}
+        {activeAdminSubmenu === 'permissions' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -13748,9 +14509,10 @@ export default function App() {
             })}
           </div>
         </div>
+        )}
 
-        {/* 1. เปิด-ปิดรับสมัคร & พื้นหลังบัตร/เกียรติบัตร */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* 1. เปิด-ปิดรับสมัคร & ข่าวสารหน้าแรก (รวมอยู่ใน เปิด-ปิดเมนูการใช้งาน) */}
+        {activeAdminSubmenu === 'permissions' && (
           <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
             <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
               <SlidersHorizontal className="w-5 h-5 text-orange-500" />
@@ -13838,8 +14600,499 @@ export default function App() {
                 </button>
               </div>
             </div>
-          </div>
 
+            {/* เปิด-ปิด กระดานประกาศหน้าแรก */}
+            <div className="pt-4 mt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <Megaphone className="w-4 h-4 text-orange-600 shrink-0" />
+                  <span className="text-sm font-bold text-slate-800">กระดานประกาศหน้าแรก (ภาพ / วีดีโอ)</span>
+                </div>
+                <p className="text-xs text-slate-500">
+                  เปิดหรือปิดการแสดงผลกระดานประกาศถัดจากส่วนสรุปในหน้าแรก (มีประกาศทั้งหมด {announcementBoard.items.length} รายการ)
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveAdminSubmenu('announcements')}
+                  className="px-3 py-1.5 rounded-lg border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-bold text-amber-800 cursor-pointer"
+                >
+                  จัดการประกาศ
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextEnabled = !announcementBoard.enabled;
+                    try {
+                      await appApiCall('/admin/settings', { announcementBoardEnabled: nextEnabled });
+                      showToast(nextEnabled ? 'เปิดแสดงกระดานประกาศหน้าแรกแล้ว' : 'ปิดการแสดงกระดานประกาศหน้าแรกแล้ว');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนสถานะกระดานประกาศได้', 'error');
+                    }
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer ${
+                    announcementBoard.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {announcementBoard.enabled ? 'ปิดกระดานประกาศ' : 'เปิดกระดานประกาศ'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 1.2 จัดการกระดานประกาศหน้าแรก */}
+        {activeAdminSubmenu === 'announcements' && (
+          <div className="space-y-6">
+            <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                  <Megaphone className="w-5 h-5 text-amber-600" />
+                  <span>กระดานประกาศหน้าแรก (ภาพ / วีดีโอ)</span>
+                </h3>
+                <p className="text-sm text-slate-500 mt-0.5">
+                  แสดงผลถัดลงมาจากส่วนสรุปยอดหน้าแรก รองรับการเปิด-ปิดกระดานและการเพิ่มสื่อรูปภาพหรือวีดีโอ
+                </p>
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <span className={`text-xs font-bold ${announcementBoard.enabled ? 'text-emerald-700' : 'text-rose-700'}`}>
+                  สถานะ: {announcementBoard.enabled ? 'เปิดแสดงผล' : 'ปิดชั่วคราว'}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextEnabled = !announcementBoard.enabled;
+                    try {
+                      await appApiCall('/admin/settings', { announcementBoardEnabled: nextEnabled });
+                      showToast(nextEnabled ? 'เปิดแสดงกระดานประกาศหน้าแรกแล้ว' : 'ปิดการแสดงกระดานประกาศหน้าแรกแล้ว');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะได้', 'error');
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm cursor-pointer ${
+                    announcementBoard.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
+                >
+                  {announcementBoard.enabled ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  <span>{announcementBoard.enabled ? 'ปิดกระดานประกาศ' : 'เปิดกระดานประกาศ'}</span>
+                </button>
+              </div>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!announcementForm.title.trim()) {
+                  showToast('กรุณากรอกหัวข้อประกาศ', 'error');
+                  return;
+                }
+                if (!announcementForm.mediaUrl.trim()) {
+                  showToast('กรุณาอัปโหลดไฟล์สื่อหรือระบุลิงก์ URL', 'error');
+                  return;
+                }
+                setIsSavingAnnouncement(true);
+                try {
+                  const res = await appApiCall('/admin/announcements/save', {
+                    id: announcementForm.id,
+                    title: announcementForm.title.trim(),
+                    description: announcementForm.description.trim(),
+                    mediaType: announcementForm.mediaType,
+                    mediaUrl: announcementForm.mediaUrl.trim(),
+                    visible: announcementForm.visible
+                  });
+                  showToast(res.message || 'บันทึกประกาศเรียบร้อยแล้ว');
+                  setAnnouncementForm({
+                    id: null,
+                    title: '',
+                    description: '',
+                    mediaType: 'image',
+                    mediaUrl: '',
+                    visible: true
+                  });
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกประกาศได้', 'error');
+                } finally {
+                  setIsSavingAnnouncement(false);
+                }
+              }}
+              className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                  {announcementForm.id ? <Edit3 className="w-4 h-4 text-amber-600" /> : <Plus className="w-4 h-4 text-emerald-600" />}
+                  <span>{announcementForm.id ? 'แก้ไขรายการประกาศ' : 'เพิ่มประกาศใหม่'}</span>
+                </h4>
+                {announcementForm.id && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAnnouncementForm({
+                        id: null,
+                        title: '',
+                        description: '',
+                        mediaType: 'image',
+                        mediaUrl: '',
+                        visible: true
+                      })
+                    }
+                    className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    ยกเลิกแก้ไข
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">หัวข้อประกาศ *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={180}
+                      value={announcementForm.title}
+                      onChange={(e) => setAnnouncementForm((p) => ({ ...p, title: e.target.value }))}
+                      placeholder="เช่น ประชาสัมพันธ์กำหนดการลงทะเบียนหน้างาน"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">รายละเอียดเพิ่มเติม (ไม่บังคับ)</label>
+                    <textarea
+                      rows={3}
+                      maxLength={600}
+                      value={announcementForm.description}
+                      onChange={(e) => setAnnouncementForm((p) => ({ ...p, description: e.target.value }))}
+                      placeholder="คำอธิบายหรือข้อความประกอบประกาศ..."
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span className="text-xs font-bold text-slate-700">ประเภทสื่อ *</span>
+                    <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAnnouncementForm((p) => ({
+                            ...p,
+                            mediaType: 'image',
+                            mediaUrl: p.mediaType === 'image' ? p.mediaUrl : ''
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer transition ${
+                          announcementForm.mediaType === 'image'
+                            ? 'bg-amber-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>รูปภาพ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAnnouncementForm((p) => ({
+                            ...p,
+                            mediaType: 'video',
+                            mediaUrl: p.mediaType === 'video' ? p.mediaUrl : ''
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer transition ${
+                          announcementForm.mediaType === 'video'
+                            ? 'bg-sky-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        <span>วีดีโอ</span>
+                      </button>
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={announcementForm.visible}
+                      onChange={(e) => setAnnouncementForm((p) => ({ ...p, visible: e.target.checked }))}
+                      className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>แสดงประกาศนี้บนหน้าแรก</span>
+                  </label>
+                </div>
+
+                <div className="space-y-3">
+                  {announcementForm.mediaType === 'image' ? (
+                    <>
+                      <label className="flex items-center justify-center gap-2 p-3.5 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 hover:bg-amber-50 text-xs font-bold text-amber-800 cursor-pointer">
+                        {isUploadingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                        <span>{isUploadingImage ? 'กำลังอัปโหลดภาพ...' : 'อัปโหลดไฟล์รูปภาพ (PNG / JPG / WebP)'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/gif,image/webp"
+                          disabled={isUploadingImage}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            if (!f) return;
+                            const url = await uploadImageToServer(
+                              f,
+                              'announcements',
+                              1400,
+                              0.88,
+                              announcementForm.mediaUrl.includes('/uploads/announcements/') ? announcementForm.mediaUrl : ''
+                            );
+                            if (url) {
+                              setAnnouncementForm((p) => ({ ...p, mediaUrl: url }));
+                            }
+                          }}
+                        />
+                      </label>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">หรือระบุลิงก์ URL รูปภาพ (HTTPS)</label>
+                        <input
+                          type="text"
+                          value={announcementForm.mediaUrl}
+                          onChange={(e) => setAnnouncementForm((p) => ({ ...p, mediaUrl: e.target.value }))}
+                          placeholder="https://example.com/banner.jpg"
+                          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <label className="flex items-center justify-center gap-2 p-3.5 rounded-xl border border-dashed border-sky-300 bg-sky-50/50 hover:bg-sky-50 text-xs font-bold text-sky-800 cursor-pointer">
+                        {isUploadingAnnouncementMedia ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                        <span>
+                          {isUploadingAnnouncementMedia
+                            ? 'กำลังอัปโหลดไฟล์วีดีโอ...'
+                            : 'อัปโหลดไฟล์วีดีโอ (MP4 / WebM / MOV ไม่เกิน 50 MB)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v"
+                          disabled={isUploadingAnnouncementMedia}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            if (!f) return;
+                            const url = await uploadAnnouncementVideoToServer(f, announcementForm.mediaUrl);
+                            if (url) {
+                              setAnnouncementForm((p) => ({ ...p, mediaUrl: url }));
+                            }
+                          }}
+                        />
+                      </label>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-500 mb-1">หรือระบุลิงก์ YouTube / ไฟล์วีดีโอ MP4 (HTTPS)</label>
+                        <input
+                          type="text"
+                          value={announcementForm.mediaUrl}
+                          onChange={(e) => setAnnouncementForm((p) => ({ ...p, mediaUrl: e.target.value }))}
+                          placeholder="https://www.youtube.com/watch?v=... หรือ https://example.com/video.mp4"
+                          className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-400"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {announcementForm.mediaUrl.trim() && (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden aspect-video">
+                      {announcementForm.mediaType === 'image' ? (
+                        <img
+                          src={safeMediaUrl(announcementForm.mediaUrl)}
+                          alt="ตัวอย่างประกาศ"
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (() => {
+                        const ytId = parseYouTubeVideoId(announcementForm.mediaUrl);
+                        return ytId ? (
+                          <iframe
+                            src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0`}
+                            title="ตัวอย่างวีดีโอประกาศ"
+                            allowFullScreen
+                            className="w-full h-full border-0 bg-slate-950"
+                          />
+                        ) : (
+                          <video
+                            controls
+                            playsInline
+                            src={safeMediaUrl(announcementForm.mediaUrl)}
+                            className="w-full h-full object-contain bg-slate-950"
+                          />
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="submit"
+                  disabled={isSavingAnnouncement || isUploadingImage || isUploadingAnnouncementMedia}
+                  className="inline-flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 px-5 py-2.5 text-sm font-bold text-white shadow-sm cursor-pointer"
+                >
+                  {isSavingAnnouncement ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                  <span>{announcementForm.id ? 'บันทึกการแก้ไข' : 'เพิ่มประกาศ'}</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
+              <h4 className="text-base font-bold text-slate-800">
+                รายการประกาศทั้งหมด ({announcementBoard.items.length} รายการ)
+              </h4>
+              {announcementBoard.items.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-sm text-slate-500">
+                  ยังไม่มีประกาศในระบบ — กรอกข้อมูลด้านบนเพื่อเพิ่มประกาศแรก
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {announcementBoard.items.map((item, idx) => {
+                    const resolvedUrl = safeMediaUrl(item.mediaUrl);
+                    const ytId = item.mediaType === 'video' ? parseYouTubeVideoId(item.mediaUrl) : null;
+                    return (
+                      <div
+                        key={item.id}
+                        className={`rounded-xl border p-3.5 flex flex-col sm:flex-row items-start sm:items-center gap-4 ${
+                          item.visible ? 'border-slate-200 bg-slate-50/40' : 'border-rose-200 bg-rose-50/30'
+                        }`}
+                      >
+                        <div className="w-full sm:w-44 aspect-video rounded-lg overflow-hidden bg-slate-900/10 border border-slate-200 shrink-0">
+                          {item.mediaType === 'image' ? (
+                            <img src={resolvedUrl} alt={item.title} className="w-full h-full object-cover" />
+                          ) : ytId ? (
+                            <iframe
+                              src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0`}
+                              title={item.title}
+                              className="w-full h-full border-0 bg-slate-950"
+                            />
+                          ) : (
+                            <video src={resolvedUrl} controls playsInline preload="metadata" className="w-full h-full object-contain bg-slate-950" />
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                            <span className={item.mediaType === 'video' ? 'text-sky-700' : 'text-amber-700'}>
+                              {item.mediaType === 'video' ? 'วีดีโอ' : 'รูปภาพ'}
+                            </span>
+                            <span className="text-slate-300">•</span>
+                            <span className={item.visible ? 'text-emerald-700' : 'text-rose-700'}>
+                              {item.visible ? 'กำลังแสดงหน้าแรก' : 'ซ่อนอยู่'}
+                            </span>
+                          </div>
+                          <div className="text-sm font-bold text-slate-900 truncate">{item.title}</div>
+                          {item.description && (
+                            <p className="text-xs text-slate-600 line-clamp-2">{item.description}</p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            title="เลื่อนขึ้น"
+                            onClick={async () => {
+                              try {
+                                await appApiCall('/admin/announcements/move', { id: item.id, direction: 'up' });
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'จัดลำดับไม่สำเร็จ', 'error');
+                              }
+                            }}
+                            className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-600 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === announcementBoard.items.length - 1}
+                            title="เลื่อนลง"
+                            onClick={async () => {
+                              try {
+                                await appApiCall('/admin/announcements/move', { id: item.id, direction: 'down' });
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'จัดลำดับไม่สำเร็จ', 'error');
+                              }
+                            }}
+                            className="p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-600 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await appApiCall('/admin/announcements/visibility', {
+                                  id: item.id,
+                                  visible: !item.visible
+                                });
+                                showToast(res.message || 'ปรับสถานะการแสดงผลแล้ว');
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'ปรับสถานะไม่สำเร็จ', 'error');
+                              }
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer ${
+                              item.visible ? 'bg-slate-600 hover:bg-slate-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                            }`}
+                          >
+                            {item.visible ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                            <span>{item.visible ? 'ซ่อน' : 'แสดง'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAnnouncementForm({
+                                id: item.id,
+                                title: item.title,
+                                description: item.description,
+                                mediaType: item.mediaType,
+                                mediaUrl: item.mediaUrl,
+                                visible: item.visible
+                              });
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1.5 text-xs font-bold text-amber-800 cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>แก้ไข</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const res = await appApiCall('/admin/announcements/delete', { id: item.id });
+                                if (announcementForm.id === item.id) {
+                                  setAnnouncementForm({
+                                    id: null,
+                                    title: '',
+                                    description: '',
+                                    mediaType: 'image',
+                                    mediaUrl: '',
+                                    visible: true
+                                  });
+                                }
+                                showToast(res.message || 'ลบประกาศเรียบร้อยแล้ว');
+                              } catch (err) {
+                                showToast(err instanceof Error ? err.message : 'ลบประกาศไม่สำเร็จ', 'error');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>ลบ</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeAdminSubmenu === 'backgrounds' && (
           <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
             <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
               <ImageIcon className="w-5 h-5 text-amber-500" />
@@ -14053,9 +15306,10 @@ export default function App() {
               </div>
             </div>
           </div>
-        </div>
+        )}
 
         {/* 1.5 อัปโหลดเอกสารสำหรับดาวน์โหลด */}
+        {activeAdminSubmenu === 'documents' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -14164,8 +15418,10 @@ export default function App() {
             })}
           </div>
         </div>
+        )}
 
         {/* 2. จัดการระบบโรงเรียน (เพิ่ม แก้ไข รหัสผ่าน) */}
+        {activeAdminSubmenu === 'schools' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-5">
           <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
             <School className="w-5 h-5 text-emerald-600" />
@@ -14260,8 +15516,10 @@ export default function App() {
             </table>
           </div>
         </div>
+        )}
 
         {/* 3. จัดการระบบกรรมการแบบเต็มรูปแบบ */}
+        {activeAdminSubmenu === 'judges' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-5">
           <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
             <Gavel className="w-5 h-5 text-sky-600" />
@@ -14351,7 +15609,8 @@ export default function App() {
                 {adminJudgeForm.id && (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      if (adminJudgeForm.photoUrl) void cleanupDraftUploads([adminJudgeForm.photoUrl]);
                       setAdminJudgeForm({
                         id: null,
                         username: '',
@@ -14362,8 +15621,8 @@ export default function App() {
                         level: COMPETITIONS[0].levels[0],
                         schoolId: '',
                         photoUrl: ''
-                      })
-                    }
+                      });
+                    }}
                     className="rounded-xl bg-slate-100 text-slate-600 px-2 text-xs font-bold cursor-pointer"
                   >
                     ยกเลิก
@@ -14398,7 +15657,11 @@ export default function App() {
                   <span className="text-xs font-semibold text-emerald-700">บันทึกรูปแล้ว</span>
                   <button
                     type="button"
-                    onClick={() => setAdminJudgeForm((p) => ({ ...p, photoUrl: '' }))}
+                    onClick={() => {
+                      const oldUrl = adminJudgeForm.photoUrl;
+                      if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                      setAdminJudgeForm((p) => ({ ...p, photoUrl: '' }));
+                    }}
                     className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
                   >
                     ลบรูป
@@ -14474,8 +15737,10 @@ export default function App() {
             </table>
           </div>
         </div>
+        )}
 
         {/* 3.5 จัดการบัญชีผู้จัดการแข่งขัน */}
+        {activeAdminSubmenu === 'managers' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -14591,8 +15856,10 @@ export default function App() {
             </table>
           </div>
         </div>
+        )}
 
         {/* 3.6 จัดการบัญชีเจ้าหน้าที่ลงทะเบียน (เข้าใช้ได้เฉพาะเมนู ลงทะเบียนเข้าร่วมแข่งขัน) */}
+        {activeAdminSubmenu === 'registrars' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
@@ -14708,8 +15975,10 @@ export default function App() {
             </table>
           </div>
         </div>
+        )}
 
-        {/* 4. ตั้งค่าบัญชีผู้ดูแลระบบ (เปลี่ยน Username / รหัสผ่าน Admin) */}
+        {/* 4. ตั้งค่าพื้นฐานระบบ: บัญชีผู้ดูแลระบบ + ระบบจัดเก็บข้อมูล & สำรองข้อมูล */}
+        {activeAdminSubmenu === 'system-settings' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
             <KeyRound className="w-5 h-5 text-amber-600" />
@@ -14807,8 +16076,10 @@ export default function App() {
             </div>
           </form>
         </div>
+        )}
 
-        {/* 5. ระบบจัดเก็บข้อมูลและไฟล์ภาพบนเซิร์ฟเวอร์ + สำรองข้อมูล */}
+        {/* 5. ระบบจัดเก็บข้อมูลและไฟล์ภาพบนเซิร์ฟเวอร์ + สำรองข้อมูล (รวมอยู่ใน ตั้งค่าพื้นฐานระบบ) */}
+        {activeAdminSubmenu === 'system-settings' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -14821,6 +16092,25 @@ export default function App() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={isCleaningStorage}
+                onClick={async () => {
+                  setIsCleaningStorage(true);
+                  try {
+                    const res = await appApiCall<{ removedCount?: number }>('/admin/storage/cleanup', {});
+                    showToast(res.message || 'ตรวจสอบและล้างไฟล์รูปภาพที่ไม่ได้ใช้งานเรียบร้อยแล้ว');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'ไม่สามารถล้างไฟล์รูปภาพที่ไม่ได้ใช้งานได้', 'error');
+                  } finally {
+                    setIsCleaningStorage(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-60 text-rose-700 px-3.5 py-2.5 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+              >
+                {isCleaningStorage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                <span>ล้างไฟล์รูปภาพที่ไม่ได้ใช้</span>
+              </button>
               <input
                 ref={restoreBackupInputRef}
                 type="file"
@@ -14848,7 +16138,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3 text-center">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-center">
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
               <div className="text-xs text-slate-500">ไฟล์ภาพและเอกสาร</div>
               <div className="text-lg font-extrabold text-slate-800 mt-0.5">
@@ -14888,6 +16178,12 @@ export default function App() {
                 {storageStats?.categories?.documents?.files ?? 0}
               </div>
             </div>
+            <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-3">
+              <div className="text-xs text-orange-800">สื่อกระดานประกาศ</div>
+              <div className="text-lg font-extrabold text-orange-900 mt-0.5">
+                {storageStats?.categories?.announcements?.files ?? 0}
+              </div>
+            </div>
             <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-3">
               <div className="text-xs text-teal-800">ชุดข้อมูลในระบบ</div>
               <div className="text-xs font-bold text-teal-900 mt-1 leading-relaxed">
@@ -14896,6 +16192,7 @@ export default function App() {
             </div>
           </div>
         </div>
+        )}
       </div>
     );
   };
@@ -15245,6 +16542,13 @@ export default function App() {
         return;
       }
       const nextCompleted = !isJudgeCompleted;
+      if (nextCompleted && top5Ties.hasTop5Tie) {
+        showToast(
+          'พบคะแนนลำดับที่ 1–5 เท่ากัน กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันก่อนแจ้งเสร็จสมบูรณ์',
+          'error'
+        );
+        return;
+      }
       try {
         const res = await appApiCall('/judge/complete', { completed: nextCompleted });
         showToast(
@@ -15272,18 +16576,18 @@ export default function App() {
         }).length
       : 0;
 
-    const twoRoundRankedEntries = isTwoRound
-      ? buildCompetitionRankedList(
-          currentJudge.competitionId,
-          currentJudge.level,
-          registrations,
-          scores,
-          roundScores,
-          absentRegs,
-          recusedJudges,
-          judges
-        )
-      : [];
+    const allRankedForLevel = buildCompetitionRankedList(
+      currentJudge.competitionId,
+      currentJudge.level,
+      registrations,
+      scores,
+      roundScores,
+      absentRegs,
+      recusedJudges,
+      judges
+    );
+    const top5Ties = detectTop5Ties(allRankedForLevel);
+    const twoRoundRankedEntries = isTwoRound ? allRankedForLevel : [];
     const qualRankByRegId: Record<string, number> = {};
     twoRoundRankedEntries.forEach((e) => {
       if (e.qualifyingRank !== null) qualRankByRegId[e.reg.id] = e.qualifyingRank;
@@ -15436,6 +16740,118 @@ export default function App() {
             <span>
               ประธานกรรมการตัดสินได้แจ้งการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบแล้ว (รอผู้ดูแลระบบตรวจสอบและอนุมัติผลคะแนน)
             </span>
+          </div>
+        )}
+
+        {top5Ties.hasTop5Tie && !isApprovedByAdmin && (
+          <div className="rounded-2xl bg-gradient-to-br from-rose-50 via-amber-50/70 to-white border-2 border-rose-300 p-5 shadow-sm space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-sm sm:text-base font-extrabold text-rose-950">
+                    {isChairman
+                      ? 'แจ้งเตือนประธานกรรมการตัดสิน: พบคะแนนลำดับที่ 1–5 เท่ากัน!'
+                      : 'แจ้งเตือน: พบคะแนนลำดับที่ 1–5 เท่ากัน (รอประธานกรรมการตัดสินจัดลำดับ 1–5)'}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-rose-900 leading-relaxed">
+                    {isChairman
+                      ? 'กรุณาพิจารณาตัดสินและปรับคะแนนให้ลำดับที่ 1–5 มีคะแนนไม่เท่ากันทุกทีม พร้อมระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันด้านล่าง (ระบบจะล็อกปุ่มแจ้งเสร็จสมบูรณ์จนกว่าคะแนนลำดับ 1–5 จะไม่เท่ากัน)'
+                      : 'ขณะนี้มีทีมในลำดับที่ 1–5 ได้คะแนนรวมเท่ากัน ระบบจะแจ้งประธานกรรมการตัดสินเพื่อจัดลำดับ 1–5 ให้คะแนนไม่เท่ากัน และบันทึกหมายเหตุการตัดสิน'}
+                  </p>
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 text-white px-3 py-1 text-xs font-extrabold self-start shrink-0">
+                พบ {top5Ties.groups.length} กลุ่มที่คะแนนเท่ากัน
+              </span>
+            </div>
+
+            <div className="space-y-3">
+              {top5Ties.groups.map((grp) => (
+                <div
+                  key={grp.scoreText}
+                  className="rounded-xl bg-white border border-rose-200 p-3.5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-rose-900 border-b border-rose-100 pb-2">
+                    <span>
+                      คะแนนเท่ากันที่ <span className="text-rose-600 text-sm">{grp.scoreText}</span> คะแนน (อันดับที่ {grp.ranks.join(', ')})
+                    </span>
+                    <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                      จำนวน {grp.entries.length} ทีม
+                    </span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {grp.entries.map((entry) => {
+                      const sch = schools.find((s) => s.id === entry.reg.schoolId);
+                      const savedTieNote = tieBreakNotes[entry.reg.id] || '';
+                      const draftTieNote = Object.prototype.hasOwnProperty.call(tieNoteDrafts, entry.reg.id)
+                        ? tieNoteDrafts[entry.reg.id]
+                        : savedTieNote;
+                      return (
+                        <div
+                          key={entry.reg.id}
+                          className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="text-xs sm:text-sm">
+                              <span className="font-extrabold text-slate-900">{sch?.name || '-'}</span>
+                              <span className="text-slate-500 mx-1.5">•</span>
+                              <span className="text-slate-700">
+                                {entry.reg.students.map((s) => s.name).join(', ') || '-'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (isTwoRound && entry.roundGroup === 'final_top10' && judgeScoringRound !== 'final') {
+                                  handleSwitchJudgeRound('final');
+                                }
+                                setJudgeScoringSchoolFilter(entry.reg.schoolId);
+                                setUnlockedScoreCards((prev) => ({ ...prev, [entry.reg.id]: true }));
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>ไปที่ทีมนี้ / แก้ไขคะแนน</span>
+                            </button>
+                          </div>
+                          {isChairman ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                maxLength={500}
+                                disabled={savingTieNoteId === entry.reg.id}
+                                value={draftTieNote}
+                                onChange={(e) =>
+                                  setTieNoteDrafts((prev) => ({ ...prev, [entry.reg.id]: e.target.value }))
+                                }
+                                placeholder="ระบุหมายเหตุการตัดสินสำหรับทีมนี้ (เช่น ผลตัดสินจากประธานกรรมการ: เด่นด้านอักขระ/ท่วงทำนอง)"
+                                className="flex-1 min-w-[220px] rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-amber-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingTieNoteId === entry.reg.id}
+                                onClick={() => void handleSaveTieNote(entry.reg.id, 'judge', draftTieNote)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white px-3 py-1.5 text-xs font-bold cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                <span>บันทึกหมายเหตุ</span>
+                              </button>
+                            </div>
+                          ) : savedTieNote ? (
+                            <div className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1">
+                              หมายเหตุการตัดสิน: {savedTieNote}
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -15725,6 +17141,11 @@ export default function App() {
                 const isEditingRow = Boolean(unlockedScoreCards[r.id]) && !isApprovedByAdmin;
                 const isInputDisabled =
                   isApprovedByAdmin || isAbsent || isRecused || (hasSavedScore && !isEditingRow);
+                const tiedGroup = top5Ties.tiedByRegId[r.id];
+                const savedTieNote = tieBreakNotes[r.id] || '';
+                const draftTieNote = Object.prototype.hasOwnProperty.call(tieNoteDrafts, r.id)
+                  ? tieNoteDrafts[r.id]
+                  : savedTieNote;
 
                 return (
                   <div
@@ -15734,6 +17155,8 @@ export default function App() {
                         ? 'border-rose-200 bg-rose-50/40'
                         : isRecused
                         ? 'border-amber-300 bg-amber-50/50'
+                        : tiedGroup
+                        ? 'border-rose-300 bg-rose-50/35 ring-1 ring-rose-200'
                         : isOwnSchool
                         ? 'border-emerald-300 bg-emerald-50/25'
                         : isTwoRound && judgeScoringRound === 'final' && qRank !== null && !isTop10Qual
@@ -15754,6 +17177,12 @@ export default function App() {
                               }`}
                             >
                               {isCheckedIn ? 'ลงทะเบียนรายงานตัวแล้ว' : 'ยังไม่รายงานตัว'}
+                            </span>
+                          )}
+                          {tiedGroup && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-600 text-white">
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>คะแนนลำดับ 1–5 เท่ากัน ({tiedGroup.scoreText})</span>
                             </span>
                           )}
                           {isOwnSchool && (
@@ -16023,6 +17452,43 @@ export default function App() {
                         </div>
                       )}
                     </div>
+
+                    {(tiedGroup || savedTieNote) && !isAbsent && (
+                      <div className="rounded-xl bg-amber-50/90 border border-amber-200 p-3 space-y-2">
+                        <div className="text-xs font-extrabold text-amber-950 flex items-center gap-1.5">
+                          <FileText className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                          <span>หมายเหตุการตัดสิน (สำหรับทีมที่คะแนนลำดับที่ 1–5 เท่ากัน)</span>
+                        </div>
+                        {isChairman && !isApprovedByAdmin ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              maxLength={500}
+                              disabled={savingTieNoteId === r.id}
+                              value={draftTieNote}
+                              onChange={(e) =>
+                                setTieNoteDrafts((prev) => ({ ...prev, [r.id]: e.target.value }))
+                              }
+                              placeholder="ระบุเหตุผล/ผลการตัดสินชี้ขาดของประธานกรรมการตัดสิน..."
+                              className="flex-1 min-w-[220px] rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs outline-none focus:border-amber-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingTieNoteId === r.id}
+                              onClick={() => void handleSaveTieNote(r.id, 'judge', draftTieNote)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white px-3 py-1.5 text-xs font-bold cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>บันทึกหมายเหตุ</span>
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="text-xs text-amber-900 font-semibold">
+                            {savedTieNote || 'รอประธานกรรมการตัดสินระบุหมายเหตุและจัดลำดับ 1–5'}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -17333,7 +18799,13 @@ export default function App() {
 
         return (
           <div
-            onClick={() => setBySchoolEditForm(null)}
+            onClick={() => {
+              void cleanupDraftUploads([
+                ...bySchoolEditForm.studentPhotos,
+                ...bySchoolEditForm.coachPhotos
+              ]);
+              setBySchoolEditForm(null);
+            }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
           >
             <div
@@ -17354,7 +18826,13 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setBySchoolEditForm(null)}
+                  onClick={() => {
+                    void cleanupDraftUploads([
+                      ...bySchoolEditForm.studentPhotos,
+                      ...bySchoolEditForm.coachPhotos
+                    ]);
+                    setBySchoolEditForm(null);
+                  }}
                   aria-label="ปิดหน้าต่างแก้ไข"
                   className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white transition cursor-pointer"
                 >
@@ -17469,7 +18947,9 @@ export default function App() {
                           {bySchoolEditForm.studentNames.length > 1 && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                const oldUrl = bySchoolEditForm.studentPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
                                 setBySchoolEditForm((p) =>
                                   p && p.studentNames.length > 1
                                     ? {
@@ -17478,8 +18958,8 @@ export default function App() {
                                         studentPhotos: p.studentPhotos.filter((_, i) => i !== idx)
                                       }
                                     : p
-                                )
-                              }
+                                );
+                              }}
                               className="p-2 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
                               aria-label="ลบผู้เข้าแข่งขัน"
                             >
@@ -17517,14 +18997,16 @@ export default function App() {
                               />
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const oldUrl = bySchoolEditForm.studentPhotos[idx];
+                                  if (oldUrl) void cleanupDraftUploads([oldUrl]);
                                   setBySchoolEditForm((p) => {
                                     if (!p) return null;
                                     const next = [...p.studentPhotos];
                                     next[idx] = '';
                                     return { ...p, studentPhotos: next };
-                                  })
-                                }
+                                  });
+                                }}
                                 className="text-rose-600 hover:underline font-semibold cursor-pointer"
                               >
                                 ลบรูป
@@ -17594,7 +19076,9 @@ export default function App() {
                           {bySchoolEditForm.coachNames.length > 1 && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                const oldUrl = bySchoolEditForm.coachPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
                                 setBySchoolEditForm((p) =>
                                   p && p.coachNames.length > 1
                                     ? {
@@ -17603,8 +19087,8 @@ export default function App() {
                                         coachPhotos: p.coachPhotos.filter((_, i) => i !== idx)
                                       }
                                     : p
-                                )
-                              }
+                                );
+                              }}
                               className="p-2 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
                               aria-label="ลบครูผู้ฝึกสอน"
                             >
@@ -17642,14 +19126,16 @@ export default function App() {
                               />
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  const oldUrl = bySchoolEditForm.coachPhotos[idx];
+                                  if (oldUrl) void cleanupDraftUploads([oldUrl]);
                                   setBySchoolEditForm((p) => {
                                     if (!p) return null;
                                     const next = [...p.coachPhotos];
                                     next[idx] = '';
                                     return { ...p, coachPhotos: next };
-                                  })
-                                }
+                                  });
+                                }}
                                 className="text-rose-600 hover:underline font-semibold cursor-pointer"
                               >
                                 ลบรูป
@@ -17707,7 +19193,13 @@ export default function App() {
                 <div className="flex flex-wrap items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
                   <button
                     type="button"
-                    onClick={() => setBySchoolEditForm(null)}
+                    onClick={() => {
+                      void cleanupDraftUploads([
+                        ...bySchoolEditForm.studentPhotos,
+                        ...bySchoolEditForm.coachPhotos
+                      ]);
+                      setBySchoolEditForm(null);
+                    }}
                     className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2.5 text-sm cursor-pointer"
                   >
                     ยกเลิก
@@ -17799,6 +19291,46 @@ export default function App() {
                 className="w-full h-full border-0 bg-slate-200"
               />
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Announcement Image Lightbox Modal */}
+      {announcementLightboxItem && announcementLightboxItem.mediaType === 'image' && (
+        <div
+          onClick={() => setAnnouncementLightboxItem(null)}
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+          >
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-amber-600 to-orange-600 px-5 py-3.5 text-white shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Megaphone className="w-5 h-5 shrink-0" />
+                <h3 className="text-sm sm:text-base font-bold truncate">{announcementLightboxItem.title}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAnnouncementLightboxItem(null)}
+                aria-label="ปิดหน้าต่างแสดงภาพประกาศ"
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto bg-slate-950 flex items-center justify-center p-3">
+              <img
+                src={safeMediaUrl(announcementLightboxItem.mediaUrl)}
+                alt={announcementLightboxItem.title}
+                className="max-w-full max-h-[75vh] object-contain rounded-lg"
+              />
+            </div>
+            {announcementLightboxItem.description && (
+              <div className="px-5 py-3.5 bg-white border-t border-slate-100 text-xs sm:text-sm text-slate-700 whitespace-pre-line">
+                {announcementLightboxItem.description}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -18155,7 +19687,7 @@ export default function App() {
       </div>
 
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-gradient-to-r from-emerald-600 via-green-600 to-teal-600 text-white backdrop-blur border-b border-emerald-700/80 px-4 sm:px-6 py-3 flex items-center justify-between shadow-sm">
+      <header ref={topHeaderRef} className="sticky top-0 z-30 bg-gradient-to-r from-emerald-600 via-green-600 to-teal-600 text-white backdrop-blur border-b border-emerald-700/80 px-4 sm:px-6 py-3 flex items-center justify-between shadow-sm">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -18412,6 +19944,33 @@ export default function App() {
             </div>
           )}
 
+          {authSession.role === 'judge' &&
+            currentJudge &&
+            isChairmanJudgePosition(currentJudge.position) &&
+            chairmanTop5TieSummary.hasTop5Tie && (
+              <button
+                type="button"
+                onClick={() => {
+                  setJudgeScoringSchoolFilter('all');
+                  handleSelectMenu('judge-scoring');
+                }}
+                title="พบคะแนนลำดับที่ 1–5 เท่ากัน กรุณาจัดลำดับและระบุหมายเหตุ"
+                className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3.5 py-2 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white border-2 border-amber-200 shadow-lg ring-2 ring-amber-300/70 transition cursor-pointer"
+              >
+                <span className="relative flex h-2.5 w-2.5 shrink-0">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-300 opacity-85" />
+                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-300" />
+                </span>
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+                <span className="hidden sm:inline font-extrabold">
+                  คะแนน 1–5 เท่ากัน ({chairmanTop5TieSummary.groups.length} กลุ่ม)
+                </span>
+                <span className="sm:hidden font-extrabold">
+                  1–5 เท่ากัน ({chairmanTop5TieSummary.groups.length})
+                </span>
+              </button>
+            )}
+
           <div className="hidden md:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/15 border border-white/25 text-xs">
             <span className="font-bold text-white">{authSession.displayName}</span>
             <span className="text-emerald-100 uppercase">({authSession.role})</span>
@@ -18509,13 +20068,14 @@ export default function App() {
       <div className="flex-1 flex relative">
         {/* Sidebar (Collapsible Desktop + Mobile Drawer) */}
         <aside
+          ref={sidebarRef}
           className={`${
             mobileMenuOpen ? 'max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:top-[61px] max-lg:z-40 w-72 flex flex-col' : 'hidden'
           } ${
-            desktopSidebarOpen ? 'lg:flex lg:flex-col lg:w-72' : 'lg:hidden'
-          } shrink-0 bg-white border-r border-slate-200/80 p-4 overflow-y-auto`}
+            desktopSidebarOpen ? 'lg:flex lg:flex-col lg:w-72 sidebar-sticky-desktop' : 'lg:hidden'
+          } shrink-0 bg-white border-r border-slate-200/80 overflow-hidden`}
         >
-          <div>
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain sidebar-scroll-area px-4 pt-4 pb-3">
             <div className="flex items-center justify-between gap-2 px-3 mb-2">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 เมนูหลัก ({authSession.role === 'judge' ? 'โหมดกรรมการ' : authSession.role === 'admin' ? 'โหมดผู้ดูแลระบบ' : authSession.role === 'manager' ? 'โหมดผู้จัดการแข่งขัน' : authSession.role === 'registrar' ? 'โหมดเจ้าหน้าที่ลงทะเบียน' : authSession.role === 'school' ? 'โหมดโรงเรียน' : 'ทั่วไป'})
@@ -18537,144 +20097,142 @@ export default function App() {
                 .map((item) => {
                   const IconComp = item.icon;
                   const isActive = activeMenu === item.id;
+                  const isAdminParent = item.id === 'admin-manage';
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => handleSelectMenu(item.id)}
-                      className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition text-left cursor-pointer ${
-                        isActive
-                          ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-sm'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                      }`}
-                    >
-                      <span className="flex items-center gap-3 min-w-0">
-                        <IconComp className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-amber-600'}`} />
-                        <span className="truncate">{item.baseLabel}</span>
-                      </span>
-                      {item.statusMeta && (
-                        <span
-                          className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
-                            item.statusMeta.isOpen
-                              ? isActive
-                                ? 'bg-emerald-500 text-white border-emerald-300'
-                                : 'bg-emerald-100 text-emerald-800 border-emerald-200'
-                              : isActive
-                              ? 'bg-rose-600 text-white border-rose-300'
-                              : 'bg-rose-100 text-rose-800 border-rose-200'
-                          }`}
-                        >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-full ${
-                              isActive
-                                ? 'bg-white'
-                                : item.statusMeta.isOpen
-                                ? 'bg-emerald-600'
-                                : 'bg-rose-600'
-                            }`}
-                          />
-                          <span>{item.statusMeta.statusLabel}</span>
+                    <div key={item.id} className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isAdminParent) {
+                            if (activeMenu === 'admin-manage') {
+                              setAdminMenuExpanded((prev) => !prev);
+                            } else {
+                              setAdminMenuExpanded(true);
+                              handleSelectMenu('admin-manage');
+                            }
+                            return;
+                          }
+                          handleSelectMenu(item.id);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-semibold transition text-left cursor-pointer ${
+                          isActive
+                            ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-white shadow-sm'
+                            : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                        }`}
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <IconComp className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-amber-600'}`} />
+                          <span className="truncate">{item.baseLabel}</span>
                         </span>
+                        {isAdminParent ? (
+                          adminMenuExpanded ? (
+                            <ChevronDown className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+                          ) : (
+                            <ChevronRight className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+                          )
+                        ) : null}
+                        {item.statusMeta && (
+                          <span
+                            className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                              item.statusMeta.isOpen
+                                ? isActive
+                                  ? 'bg-emerald-500 text-white border-emerald-300'
+                                  : 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                                : isActive
+                                ? 'bg-rose-600 text-white border-rose-300'
+                                : 'bg-rose-100 text-rose-800 border-rose-200'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                isActive
+                                  ? 'bg-white'
+                                  : item.statusMeta.isOpen
+                                  ? 'bg-emerald-600'
+                                  : 'bg-rose-600'
+                              }`}
+                            />
+                            <span>{item.statusMeta.statusLabel}</span>
+                          </span>
+                        )}
+                      </button>
+                      {isAdminParent && adminMenuExpanded && (
+                        <div className="ml-4 pl-2.5 border-l-2 border-amber-200 space-y-0.5 py-0.5">
+                          {ADMIN_SUBMENUS.map((sub) => {
+                            const SubIcon = sub.icon;
+                            const isSubActive = isActive && activeAdminSubmenu === sub.id;
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => {
+                                  setActiveAdminSubmenu(sub.id);
+                                  setAdminMenuExpanded(true);
+                                  handleSelectMenu('admin-manage');
+                                }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold transition text-left cursor-pointer ${
+                                  isSubActive
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs'
+                                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
+                                }`}
+                              >
+                                <SubIcon className={`w-3.5 h-3.5 shrink-0 ${isSubActive ? 'text-amber-600' : 'text-slate-400'}`} />
+                                <span className="truncate">{sub.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
             </nav>
 
-            {/* Separated Sidebar Section: เข้าสู่ระบบ */}
-            <div className="mt-4 pt-4 border-t border-slate-200/80">
-              <div className="flex items-center justify-between gap-2 px-1.5 mb-2">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                  เข้าสู่ระบบ
-                </span>
-                <KeyRound className="w-3.5 h-3.5 text-slate-400" />
-              </div>
-              <div className="rounded-2xl bg-slate-50/80 border border-slate-200/80 p-2 space-y-1">
-                {[
-                  {
-                    id: 'login-admin',
-                    roleKey: 'admin',
-                    label: 'ผู้ดูแลระบบ',
-                    icon: ShieldCheck,
-                    activeCls: 'bg-orange-50 text-orange-800 border-orange-200 ring-1 ring-orange-200/70 shadow-2xs',
-                    iconWrapCls: 'bg-orange-100 text-orange-600',
-                    dotCls: 'bg-orange-500'
-                  },
-                  {
-                    id: 'login-manager',
-                    roleKey: 'manager',
-                    label: 'ผู้จัดการแข่งขัน',
-                    icon: FileText,
-                    activeCls: 'bg-violet-50 text-violet-800 border-violet-200 ring-1 ring-violet-200/70 shadow-2xs',
-                    iconWrapCls: 'bg-violet-100 text-violet-600',
-                    dotCls: 'bg-violet-500'
-                  },
-                  {
-                    id: 'login-registrar',
-                    roleKey: 'registrar',
-                    label: 'เจ้าหน้าที่ลงทะเบียน',
-                    icon: ClipboardCheck,
-                    activeCls: 'bg-indigo-50 text-indigo-800 border-indigo-200 ring-1 ring-indigo-200/70 shadow-2xs',
-                    iconWrapCls: 'bg-indigo-100 text-indigo-600',
-                    dotCls: 'bg-indigo-500'
-                  },
-                  {
-                    id: 'login-school',
-                    roleKey: 'school',
-                    label: 'ระบบโรงเรียน',
-                    icon: School,
-                    activeCls: 'bg-emerald-50 text-emerald-800 border-emerald-200 ring-1 ring-emerald-200/70 shadow-2xs',
-                    iconWrapCls: 'bg-emerald-100 text-emerald-600',
-                    dotCls: 'bg-emerald-500'
-                  },
-                  {
-                    id: 'login-judge',
-                    roleKey: 'judge',
-                    label: 'ระบบกรรมการ',
-                    icon: Gavel,
-                    activeCls: 'bg-sky-50 text-sky-800 border-sky-200 ring-1 ring-sky-200/70 shadow-2xs',
-                    iconWrapCls: 'bg-sky-100 text-sky-600',
-                    dotCls: 'bg-sky-500'
-                  }
-                ].map((sub) => {
-                  const SubIcon = sub.icon;
-                  const subActive =
-                    (loginModalOpen && loginModalView === 'role' && loginTab === sub.roleKey) ||
-                    activeMenu === sub.id;
-                  const isCurrentRole = authSession.role === sub.roleKey;
-                  return (
-                    <button
-                      key={sub.id}
-                      type="button"
-                      onClick={() => handleSelectMenu(sub.id)}
-                      className={`group w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl text-xs font-bold transition-all duration-150 text-left cursor-pointer border ${
-                        subActive
-                          ? sub.activeCls
-                          : 'border-transparent bg-white/90 text-slate-600 hover:bg-white hover:text-slate-900 hover:border-slate-200/80 hover:shadow-2xs'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-150 group-hover:scale-105 ${sub.iconWrapCls}`}
-                        >
-                          <SubIcon className="w-3.5 h-3.5" />
-                        </span>
-                        <span className="truncate">{sub.label}</span>
+            {/* Separated Sidebar Section: เข้าสู่ระบบ (Single Button -> Role Chooser Modal) */}
+            {(() => {
+              const roleLabelMap: Record<string, string> = {
+                admin: 'ผู้ดูแลระบบ',
+                manager: 'ผู้จัดการแข่งขัน',
+                registrar: 'เจ้าหน้าที่ลงทะเบียน',
+                school: 'ระบบโรงเรียน',
+                judge: 'ระบบกรรมการ'
+              };
+              const currentRoleLabel = roleLabelMap[authSession.role] || '';
+              const isLoginModalActive =
+                (loginModalOpen && loginModalView === 'hub') || activeMenu === 'login';
+
+              return (
+                <div className="mt-4 pt-4 border-t border-slate-200/80">
+                  <div className="px-3 mb-2 text-xs font-semibold text-slate-400">
+                    เข้าสู่ระบบ
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMenu('login')}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border text-left transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                      isLoginModalActive
+                        ? 'bg-emerald-50/90 border-emerald-300 text-emerald-950 shadow-xs'
+                        : 'bg-slate-50/80 hover:bg-emerald-50/60 border-slate-200/80 hover:border-emerald-300/80 text-slate-800'
+                    }`}
+                  >
+                    <span className="w-8 h-8 rounded-lg bg-gradient-to-br from-emerald-600 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                      <KeyRound className="w-4 h-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] font-bold leading-tight truncate">
+                        เข้าสู่ระบบ
                       </span>
-                      <span className="flex items-center gap-1 shrink-0">
-                        {isCurrentRole && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-white/90 text-[9.5px] font-bold text-slate-600 border border-slate-200/80">
-                            <span className={`w-1.5 h-1.5 rounded-full ${sub.dotCls}`} />
-                            <span>ใช้งาน</span>
-                          </span>
-                        )}
-                        <ChevronRight className="w-3.5 h-3.5 text-slate-400 group-hover:text-slate-600 group-hover:translate-x-0.5 transition-transform" />
+                      <span className="block text-[11px] font-medium text-slate-500 truncate mt-0.5">
+                        {currentRoleLabel
+                          ? `สลับบทบาท · ${currentRoleLabel}`
+                          : 'เลือกประเภทบทบาทเข้าสู่ระบบ'}
                       </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+                    </span>
+                  </button>
+                </div>
+              );
+            })()}
           </div>
 
           {/* Bottom Sidebar: สถานะของผู้ใช้ */}
@@ -18737,7 +20295,7 @@ export default function App() {
             const isSignedIn = authSession.role !== 'guest';
 
             return (
-              <div className="mt-4 pt-4 border-t border-slate-200/80">
+              <div className="shrink-0 px-4 pt-3 pb-4 border-t border-slate-200/80 bg-white">
                 <div className="flex items-center justify-between gap-2 px-1.5 mb-2.5">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     สถานะของผู้ใช้

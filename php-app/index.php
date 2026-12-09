@@ -101,7 +101,7 @@ if ($bootstrapJson === false) {
       <!-- Workspace Body -->
       <div class="workspace">
         <aside id="appSidebar" class="sidebar">
-          <div>
+          <div id="sidebarScrollBody" class="sidebar-scroll-body">
             <div class="sidebar-header">
               <span id="sidebarRoleTitle" class="sidebar-role-title">เมนูหลัก (ทั่วไป)</span>
               <button type="button" id="btnHideSidebarInner" class="sidebar-hide-btn desktop-only">◧ ซ่อน</button>

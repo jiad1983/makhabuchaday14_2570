@@ -25,6 +25,54 @@
     return '';
   }
 
+  function safeMediaUrl(val) {
+    const str = String(val == null ? '' : val).trim();
+    if (!str) return '';
+    if (/["'<>`\\]/.test(str) || /^(javascript|data|vbscript|file):/i.test(str)) {
+      return '';
+    }
+    if (/^(?:\.\/)?uploads\//i.test(str)) {
+      return str.replace(/^\.\//, '');
+    }
+    if (/^\/uploads\//i.test(str)) {
+      return str.slice(1);
+    }
+    if (/^https?:\/\/\S+$/i.test(str)) {
+      try {
+        const parsed = new URL(str);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          return parsed.toString();
+        }
+      } catch (_e) {
+        return '';
+      }
+    }
+    return '';
+  }
+
+  function parseYouTubeVideoId(rawUrl) {
+    const trimmed = String(rawUrl || '').trim();
+    if (!trimmed) return null;
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      const allowed = ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be', 'youtube-nocookie.com', 'www.youtube-nocookie.com'];
+      if (allowed.indexOf(host) === -1) return null;
+      let candidate = '';
+      if (host === 'youtu.be') {
+        candidate = parsed.pathname.replace(/^\/+/, '').split('/')[0] || '';
+      } else if (parsed.pathname === '/watch') {
+        candidate = parsed.searchParams.get('v') || '';
+      } else {
+        const m = parsed.pathname.match(/^\/(?:embed|shorts|live|v)\/([a-zA-Z0-9_-]{6,20})/);
+        if (m) candidate = m[1];
+      }
+      return /^[a-zA-Z0-9_-]{6,20}$/.test(candidate) ? candidate : null;
+    } catch (_e) {
+      return null;
+    }
+  }
+
   function getDocumentBaseHref() {
     try {
       const loc = global.location;
@@ -227,6 +275,8 @@
   global.MakhaPrint = {
     escapeHtml: escapeHtml,
     safeImageUrl: safeImageUrl,
+    safeMediaUrl: safeMediaUrl,
+    parseYouTubeVideoId: parseYouTubeVideoId,
     toThaiDigits: toThaiDigits,
     formatCertNumber: formatCertNumber,
     calculateNormalizedScore: calculateNormalizedScore,

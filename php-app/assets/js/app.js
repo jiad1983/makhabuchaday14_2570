@@ -4,6 +4,8 @@
   const P = window.MakhaPrint;
   const esc = P.escapeHtml;
   const safeImg = P.safeImageUrl;
+  const safeMedia = P.safeMediaUrl;
+  const parseYtId = P.parseYouTubeVideoId;
 
   const bootstrapEl = document.getElementById('initial-bootstrap');
   let initialState = {};
@@ -24,6 +26,15 @@
     adminProfile: initialState.adminProfile || {},
     registrationOpen: Boolean(initialState.registrationOpen),
     newsTicker: initialState.newsTicker || { enabled: true, text: '' },
+    announcementBoard: (initialState.announcementBoard && typeof initialState.announcementBoard === 'object')
+      ? {
+          enabled: initialState.announcementBoard.enabled !== false,
+          items: Array.isArray(initialState.announcementBoard.items) ? initialState.announcementBoard.items : [],
+        }
+      : { enabled: true, items: [] },
+    announcementForm: { id: null, title: '', description: '', mediaType: 'image', mediaUrl: '', visible: true },
+    announcementUploading: false,
+    announcementSaving: false,
     menuPermissions: initialState.menuPermissions || {},
     backgrounds: initialState.backgrounds || {},
     documents: initialState.documents || {},
@@ -41,6 +52,9 @@
     evalMeta: initialState.evalMeta || {},
     absentRegs: initialState.absentRegs || {},
     recusedJudges: initialState.recusedJudges || {},
+    tieBreakNotes: initialState.tieBreakNotes || {},
+    tieNoteDrafts: {},
+    savingTieNoteId: null,
     customCriteriaByComp: initialState.customCriteriaByComp || {},
 
     // UI State
@@ -49,9 +63,10 @@
       : (initialState.authSession && initialState.authSession.role === 'registrar')
       ? 'competition-checkin'
       : 'home',
+    activeAdminSubmenu: 'permissions',
+    adminMenuExpanded: false,
     mobileMenuOpen: false,
     desktopSidebarOpen: true,
-    loginMenuExpanded: true,
     topLoginMenuOpen: false,
     adminNotifOpen: false,
     adminNotifApprovingKey: null,
@@ -172,6 +187,12 @@
     state.adminProfile = s.adminProfile || state.adminProfile;
     state.registrationOpen = Boolean(s.registrationOpen);
     state.newsTicker = s.newsTicker || state.newsTicker || { enabled: true, text: '' };
+    if (s.announcementBoard && typeof s.announcementBoard === 'object') {
+      state.announcementBoard = {
+        enabled: s.announcementBoard.enabled !== false,
+        items: Array.isArray(s.announcementBoard.items) ? s.announcementBoard.items : [],
+      };
+    }
     state.menuPermissions = s.menuPermissions || {};
     state.backgrounds = s.backgrounds || {};
     state.documents = s.documents || state.documents || {};
@@ -189,6 +210,7 @@
     state.evalMeta = s.evalMeta || {};
     state.absentRegs = s.absentRegs || {};
     state.recusedJudges = s.recusedJudges || {};
+    state.tieBreakNotes = s.tieBreakNotes || {};
     state.customCriteriaByComp = s.customCriteriaByComp || {};
     state.storageStats = s.storageStats || null;
   }
@@ -250,7 +272,7 @@
     return new Blob([arr], { type: mime });
   }
 
-  async function uploadImageFile(file, category, maxDim, quality) {
+  async function uploadImageFile(file, category, maxDim, quality, replaceUrl) {
     const dataUrl = await compressImageFile(file, maxDim || 640, quality || 0.85);
     if (!dataUrl) {
       throw new Error('ไม่สามารถประมวลผลไฟล์รูปภาพได้ กรุณาเลือกไฟล์ PNG, JPG หรือ WebP');
@@ -260,6 +282,7 @@
       const ext = blob.type === 'image/png' ? '.png' : (blob.type === 'image/webp' ? '.webp' : '.jpg');
       const fd = new FormData();
       fd.append('category', category || 'students');
+      if (replaceUrl) fd.append('replaceUrl', replaceUrl);
       fd.append('image', blob, (category || 'img') + ext);
       const res = await fetch('api.php?action=upload_image', {
         method: 'POST',
@@ -272,9 +295,104 @@
       }
       return data.url;
     }
-    const fallbackRes = await apiCall('upload_image', { category: category || 'students', dataUrl: dataUrl });
+    const fallbackRes = await apiCall('upload_image', {
+      category: category || 'students',
+      dataUrl: dataUrl,
+      replaceUrl: replaceUrl || undefined,
+    });
     return fallbackRes.url;
   }
+
+  function cleanupDraftUploads(urls) {
+    const clean = Array.from(new Set(
+      (Array.isArray(urls) ? urls : [])
+        .map(function (u) { return String(u || '').trim().replace(/^\/+/, ''); })
+        .filter(function (u) { return u.indexOf('uploads/') === 0; })
+    ));
+    if (clean.length === 0) return;
+    apiCall('cleanup_draft_upload', { urls: clean }).catch(function () {});
+  }
+
+  async function uploadAnnouncementVideoFile(file, replaceUrl) {
+    if (!file) return '';
+    if (file.size <= 0 || file.size > 50 * 1024 * 1024) {
+      throw new Error('ไฟล์วีดีโอต้องมีขนาดไม่เกิน 50 MB');
+    }
+    const fd = new FormData();
+    if (replaceUrl) fd.append('replaceUrl', replaceUrl);
+    fd.append('media', file, file.name || 'announcement.mp4');
+    const res = await fetch('api.php?action=upload_announcement_media', {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': state.csrfToken },
+      body: fd,
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.url) {
+      throw new Error(data.error || 'อัปโหลดไฟล์วีดีโอไม่สำเร็จ');
+    }
+    return data.url;
+  }
+
+  function renderAnnouncementMediaHtml(item, clickableImage) {
+    const url = safeMedia(item.mediaUrl);
+    if (!url) return '';
+    if (item.mediaType === 'video') {
+      const ytId = parseYtId(item.mediaUrl);
+      if (ytId) {
+        return '<iframe src="https://www.youtube-nocookie.com/embed/' + esc(ytId) + '?rel=0" title="' + esc(item.title) + '" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>';
+      }
+      return '<video controls playsinline preload="metadata" src="' + esc(url) + '"></video>';
+    }
+    if (clickableImage) {
+      return '<button type="button" class="ann-img-trigger" data-ann-id="' + esc(item.id) + '" aria-label="ดูภาพประกาศ: ' + esc(item.title) + '">' +
+        '<img src="' + esc(url) + '" alt="' + esc(item.title) + '" loading="lazy" />' +
+        '<span class="ann-zoom-badge">🔍 ขยายภาพ</span>' +
+      '</button>';
+    }
+    return '<img src="' + esc(url) + '" alt="' + esc(item.title) + '" loading="lazy" />';
+  }
+
+  function openAnnouncementLightbox(item) {
+    if (!item || item.mediaType !== 'image') return;
+    const container = document.getElementById('modalContainer');
+    if (!container) return;
+    const imgUrl = safeMedia(item.mediaUrl);
+    if (!imgUrl) return;
+    container.innerHTML =
+      '<div class="modal-backdrop" id="annLightboxBackdrop">' +
+        '<div class="modal-box" style="max-width:900px;max-height:92vh;display:flex;flex-direction:column;">' +
+          '<div class="login-modal-header admin" style="padding:14px 20px;">' +
+            '<div class="login-modal-title-wrap">' +
+              '<div class="login-modal-icon">📢</div>' +
+              '<h3 style="margin:0;font-size:16px;font-weight:800;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(item.title) + '</h3>' +
+            '</div>' +
+            '<button type="button" class="login-modal-close" id="btnCloseAnnLightbox" aria-label="ปิดหน้าต่างแสดงภาพ">✕</button>' +
+          '</div>' +
+          '<div style="background:#020617;padding:14px;display:flex;align-items:center;justify-content:center;overflow:auto;flex:1;">' +
+            '<img src="' + esc(imgUrl) + '" alt="' + esc(item.title) + '" style="max-width:100%;max-height:74vh;object-fit:contain;border-radius:8px;" />' +
+          '</div>' +
+          (item.description ? '<div style="padding:14px 20px;background:#fff;border-top:1px solid #e2e8f0;font-size:13.5px;color:#334155;white-space:pre-line;">' + esc(item.description) + '</div>' : '') +
+        '</div>' +
+      '</div>';
+    document.getElementById('annLightboxBackdrop').onclick = function (e) {
+      if (e.target.id === 'annLightboxBackdrop') container.innerHTML = '';
+    };
+    document.getElementById('btnCloseAnnLightbox').onclick = function () {
+      container.innerHTML = '';
+    };
+  }
+
+  const ADMIN_SUBMENUS = [
+    { id: 'permissions', label: 'เปิด-ปิดเมนูการใช้งาน', icon: '⚙️' },
+    { id: 'announcements', label: 'กระดานประกาศหน้าแรก', icon: '📢' },
+    { id: 'backgrounds', label: 'แบนเนอร์ & พื้นหลังบัตร/เกียรติบัตร', icon: '🖼' },
+    { id: 'documents', label: 'จัดการเอกสารดาวน์โหลด', icon: '📥' },
+    { id: 'schools', label: 'จัดการข้อมูลโรงเรียน', icon: '🏫' },
+    { id: 'judges', label: 'จัดการกรรมการตัดสิน', icon: '⚖' },
+    { id: 'managers', label: 'จัดการผู้จัดการแข่งขัน', icon: '📄' },
+    { id: 'registrars', label: 'จัดการเจ้าหน้าที่ลงทะเบียน', icon: '📋' },
+    { id: 'system-settings', label: 'ตั้งค่าพื้นฐานระบบ', icon: '🔧' },
+  ];
 
   const DOCUMENT_META = [
     { key: 'suthibat', title: 'สูติบัตร', desc: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และข้อมูลสำคัญประจำงาน' },
@@ -847,6 +965,49 @@
     });
   }
 
+  function detectTop5Ties(rankedList) {
+    const scored = (rankedList || []).filter(function (e) { return !e.isAbsent && e.hasScore; });
+    const byScore = {};
+    const scoreOrder = [];
+    scored.forEach(function (entry, idx) {
+      const scoreText = Number(entry.score || 0).toFixed(2);
+      const rank = entry.rankNum || (idx + 1);
+      if (!byScore[scoreText]) {
+        byScore[scoreText] = { scoreText: scoreText, firstIdx: idx, items: [] };
+        scoreOrder.push(scoreText);
+      }
+      byScore[scoreText].items.push({ entry: entry, rank: rank });
+    });
+
+    const groups = [];
+    const tiedByRegId = {};
+    scoreOrder.forEach(function (key) {
+      const grp = byScore[key];
+      if (grp.items.length >= 2 && grp.firstIdx < 5) {
+        const tieGroup = {
+          scoreText: grp.scoreText,
+          ranks: grp.items.map(function (x) { return x.rank; }),
+          entries: grp.items.map(function (x) { return x.entry; }),
+        };
+        groups.push(tieGroup);
+        grp.items.forEach(function (x) {
+          tiedByRegId[x.entry.reg.id] = tieGroup;
+        });
+      }
+    });
+
+    const signature = groups.map(function (g) {
+      return g.scoreText + ':' + g.entries.map(function (e) { return e.reg.id; }).join(',');
+    }).join('|');
+
+    return {
+      hasTop5Tie: groups.length > 0,
+      groups: groups,
+      tiedByRegId: tiedByRegId,
+      signature: signature,
+    };
+  }
+
   function buildRankedEntryLookup() {
     const map = {};
     const seen = {};
@@ -992,6 +1153,10 @@
     };
   }
 
+  function scrollPageToTop() {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function selectMenu(menuId) {
     const isLoginRoute = menuId === 'login' || menuId === 'login-admin' || menuId === 'login-manager' || menuId === 'login-registrar' || menuId === 'login-school' || menuId === 'login-judge';
     if (state.authSession.role === 'manager' && MANAGER_ALLOWED_MENUS.indexOf(menuId) === -1 && !isLoginRoute) {
@@ -999,6 +1164,7 @@
       state.activeMenu = 'admin-competition-manage';
       state.mobileMenuOpen = false;
       renderAll();
+      scrollPageToTop();
       return;
     }
     if (state.authSession.role === 'registrar' && REGISTRAR_ALLOWED_MENUS.indexOf(menuId) === -1 && !isLoginRoute) {
@@ -1006,6 +1172,7 @@
       state.activeMenu = 'competition-checkin';
       state.mobileMenuOpen = false;
       renderAll();
+      scrollPageToTop();
       return;
     }
     if (
@@ -1055,12 +1222,16 @@
     }
     state.topLoginMenuOpen = false;
     state.activeMenu = menuId;
+    if (menuId === 'admin-manage') {
+      state.adminMenuExpanded = true;
+    }
     state.mobileMenuOpen = false;
 
     if (menuId === 'judge-scoring') {
       initJudgeDrafts();
     }
     renderAll();
+    scrollPageToTop();
   }
 
   function initJudgeDrafts(roundOverride) {
@@ -1110,6 +1281,7 @@
       if (document.getElementById('signupForm')) document.getElementById('signupForm').reset();
       showToast(res.message || 'ออกจากระบบเรียบร้อยแล้ว');
       renderAll();
+      scrollPageToTop();
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -1430,9 +1602,13 @@
           '</div>';
         }
       }
+      const tieNoteText = isAdminOrManager ? String(state.tieBreakNotes[item.reg.id] || '').trim() : '';
+      const tieNoteHtml = tieNoteText
+        ? '<div style="font-size:11px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ' + esc(tieNoteText) + '</div>'
+        : '';
       return sectionRow + '<tr>' +
         '<td style="padding:8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;">' + esc(rankLabel) + '</td>' +
-        '<td style="padding:8px;border:1px solid #cbd5e1;">' + esc((item.reg.students || []).map(function (s) { return s.name; }).join(', ')) + '</td>' +
+        '<td style="padding:8px;border:1px solid #cbd5e1;">' + esc((item.reg.students || []).map(function (s) { return s.name; }).join(', ')) + tieNoteHtml + '</td>' +
         '<td style="padding:8px;border:1px solid #cbd5e1;">' + esc(sch ? sch.name : '-') + '</td>' +
         judgeCell +
         '<td style="padding:8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">' + (item.hasScore ? item.score.toFixed(2) : '-') + roundNote + '</td>' +
@@ -1490,10 +1666,14 @@
           const medal = P.getMedalTier(entry.score, true);
           const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
           const studentNames = (entry.reg.students || []).map(function (s) { return s.name; }).join(', ') || '-';
+          const tieNoteText = isAdminOrManager ? String(state.tieBreakNotes[entry.reg.id] || '').trim() : '';
+          const tieNoteHtml = tieNoteText
+            ? '<div style="font-size:10.5px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ' + esc(tieNoteText) + '</div>'
+            : '';
           return '<tr style="background:' + (idx % 2 === 0 ? '#ffffff' : '#fffbeb') + ';">' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#92400e;">' + entry.rankNum + '</td>' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">' + esc(awardLabel) + '</td>' +
-            '<td style="padding:7px 8px;border:1px solid #cbd5e1;">' + esc(studentNames) + '</td>' +
+            '<td style="padding:7px 8px;border:1px solid #cbd5e1;">' + esc(studentNames) + tieNoteHtml + '</td>' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">' + esc(sch ? sch.name : '-') + '</td>' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">' + entry.score.toFixed(2) + '</td>' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:' + medal.printColor + ';">' + esc(medal.label) + '</td>' +
@@ -1787,6 +1967,55 @@
 
   // ---------------- Layout Chrome & Navigation ----------------
   let prevAdminPendingKeys = null;
+  let prevChairmanTieSig = null;
+
+  function getChairmanTop5TieSummary() {
+    if (!state.authSession || state.authSession.role !== 'judge') {
+      return { hasTop5Tie: false, groups: [], tiedByRegId: {}, signature: '' };
+    }
+    const jdg = getCurrentJudge();
+    if (!jdg || !isChairmanJudgePosition(jdg.position)) {
+      return { hasTop5Tie: false, groups: [], tiedByRegId: {}, signature: '' };
+    }
+    const ranked = buildCompetitionRankedList(jdg.competitionId, jdg.level);
+    return detectTop5Ties(ranked);
+  }
+
+  function checkChairmanTop5TieNotification() {
+    const jdg = state.authSession && state.authSession.role === 'judge' ? getCurrentJudge() : null;
+    if (!jdg || !isChairmanJudgePosition(jdg.position)) {
+      prevChairmanTieSig = null;
+      return;
+    }
+    const tieCheck = getChairmanTop5TieSummary();
+    if (!tieCheck.hasTop5Tie) {
+      prevChairmanTieSig = '';
+      return;
+    }
+    if (prevChairmanTieSig !== tieCheck.signature) {
+      prevChairmanTieSig = tieCheck.signature;
+      const scoresList = tieCheck.groups.map(function (g) { return g.scoreText; }).join(', ');
+      showToast(
+        'แจ้งเตือนประธานกรรมการตัดสิน: พบคะแนนลำดับที่ 1–5 เท่ากัน (' + scoresList + ') กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสิน',
+        'error'
+      );
+    }
+  }
+
+  async function saveTieBreakNote(regId, noteValue) {
+    const val = String(noteValue !== undefined ? noteValue : (state.tieNoteDrafts[regId] !== undefined ? state.tieNoteDrafts[regId] : (state.tieBreakNotes[regId] || ''))).trim();
+    state.savingTieNoteId = regId;
+    try {
+      const res = await apiCall('save_tie_note', { registrationId: regId, note: val });
+      delete state.tieNoteDrafts[regId];
+      showToast(res.message || (val ? 'บันทึกหมายเหตุการตัดสินเรียบร้อยแล้ว' : 'ลบหมายเหตุการตัดสินเรียบร้อยแล้ว'));
+      renderAll();
+    } catch (err) {
+      showToast(err.message || 'ไม่สามารถบันทึกหมายเหตุการตัดสินได้', 'error');
+    } finally {
+      state.savingTieNoteId = null;
+    }
+  }
 
   function getAdminJudgeNotificationSummary() {
     const pendingItems = [];
@@ -1879,6 +2108,32 @@
   function renderTopbarAdminNotif() {
     const wrap = document.getElementById('topbarAdminNotifWrap');
     if (!wrap) return;
+    if (state.authSession && state.authSession.role === 'judge') {
+      state.adminNotifOpen = false;
+      const tieCheck = getChairmanTop5TieSummary();
+      if (!tieCheck.hasTop5Tie) {
+        wrap.classList.add('hidden');
+        wrap.innerHTML = '';
+        return;
+      }
+      wrap.classList.remove('hidden');
+      wrap.innerHTML =
+        '<button type="button" id="btnTopChairmanTieAlert" class="topbar-notif-btn has-alerts" style="background:#dc2626;color:#fff;border-color:#fde68a;" title="พบคะแนนลำดับที่ 1–5 เท่ากัน กรุณาจัดลำดับและระบุหมายเหตุ">' +
+          '<span class="topbar-notif-dot" style="background:#fde047;"></span>' +
+          '<span>⚠️</span>' +
+          '<span class="topbar-notif-full">คะแนน 1–5 เท่ากัน</span>' +
+          '<span class="topbar-notif-short">1–5 เท่ากัน</span>' +
+          '<span class="topbar-notif-count" style="background:#fff;color:#b91c1c;">' + tieCheck.groups.length + '</span>' +
+        '</button>';
+      const tBtn = document.getElementById('btnTopChairmanTieAlert');
+      if (tBtn) {
+        tBtn.onclick = function () {
+          state.judgeScoringSchoolFilter = 'all';
+          selectMenu('judge-scoring');
+        };
+      }
+      return;
+    }
     if (!state.authSession || state.authSession.role !== 'admin') {
       state.adminNotifOpen = false;
       wrap.classList.add('hidden');
@@ -2022,6 +2277,7 @@
     document.getElementById('topbarRoleTag').textContent = '(' + role.toUpperCase() + ')';
     document.getElementById('sidebarRoleTitle').textContent = 'เมนูหลัก (' + roleText + ')';
     checkAdminNewCompletedNotifications();
+    checkChairmanTop5TieNotification();
     renderTopbarAdminNotif();
 
     const authActionsEl = document.getElementById('topbarAuthActions');
@@ -2057,6 +2313,8 @@
 
     // Sidebar state
     const sidebarEl = document.getElementById('appSidebar');
+    const sidebarScrollBodyEl = document.getElementById('sidebarScrollBody');
+    const prevSidebarScrollTop = sidebarScrollBodyEl ? sidebarScrollBodyEl.scrollTop : 0;
     const overlayEl = document.getElementById('mobileOverlay');
     const desktopLbl = document.getElementById('desktopSidebarLabel');
     if (state.desktopSidebarOpen) {
@@ -2080,17 +2338,48 @@
       .filter(function (item) { return item.id !== 'login'; })
       .map(function (item) {
         const activeCls = state.activeMenu === item.id ? ' active' : '';
+        const isAdminParent = item.id === 'admin-manage';
         const pill = item.statusMeta
           ? '<span class="status-pill ' + (item.statusMeta.isOpen ? 'open' : 'closed') + '">● ' + esc(item.statusMeta.label) + '</span>'
+          : (isAdminParent ? '<span style="font-size:12px;opacity:0.8;">' + (state.adminMenuExpanded ? '▾' : '▸') + '</span>' : '');
+        const subHtml = (isAdminParent && state.adminMenuExpanded)
+          ? '<div class="nav-sublist">' +
+              ADMIN_SUBMENUS.map(function (sub) {
+                const subAct = state.activeMenu === 'admin-manage' && state.activeAdminSubmenu === sub.id ? ' active' : '';
+                return '<button type="button" class="nav-subbtn' + subAct + '" data-admin-sub="' + esc(sub.id) + '">' +
+                  '<span>' + sub.icon + '</span><span>' + esc(sub.label) + '</span>' +
+                '</button>';
+              }).join('') +
+            '</div>'
           : '';
-        return '<button type="button" class="nav-btn' + activeCls + '" data-menu="' + esc(item.id) + '">' +
+        return '<div><button type="button" class="nav-btn' + activeCls + '" data-menu="' + esc(item.id) + '">' +
           '<span class="nav-btn-left"><span>' + item.icon + '</span><span>' + esc(item.baseLabel) + '</span></span>' +
           pill +
-        '</button>';
+        '</button>' + subHtml + '</div>';
       }).join('');
 
     navEl.querySelectorAll('[data-menu]').forEach(function (btn) {
-      btn.onclick = function () { selectMenu(btn.getAttribute('data-menu')); };
+      btn.onclick = function () {
+        const mId = btn.getAttribute('data-menu');
+        if (mId === 'admin-manage') {
+          if (state.activeMenu === 'admin-manage') {
+            state.adminMenuExpanded = !state.adminMenuExpanded;
+            renderLayoutChrome();
+          } else {
+            state.adminMenuExpanded = true;
+            selectMenu('admin-manage');
+          }
+          return;
+        }
+        selectMenu(mId);
+      };
+    });
+    navEl.querySelectorAll('[data-admin-sub]').forEach(function (btn) {
+      btn.onclick = function () {
+        state.activeAdminSubmenu = btn.getAttribute('data-admin-sub');
+        state.adminMenuExpanded = true;
+        selectMenu('admin-manage');
+      };
     });
 
     // Home News Ticker Bar (shown on Home page under Navbar)
@@ -2116,60 +2405,36 @@
       }
     }
 
-    // Separated Sidebar Login Section: เข้าสู่ระบบ
+    // Separated Sidebar Login Section: เข้าสู่ระบบ (Single Button -> Role Chooser Modal)
     const loginSectionEl = document.getElementById('sidebarLoginSection');
-    const roleItems = [
-      { id: 'login-admin', roleKey: 'admin', label: 'ผู้ดูแลระบบ', icon: '🛡', dot: '#f97316' },
-      { id: 'login-manager', roleKey: 'manager', label: 'ผู้จัดการแข่งขัน', icon: '📄', dot: '#8b5cf6' },
-      { id: 'login-registrar', roleKey: 'registrar', label: 'เจ้าหน้าที่ลงทะเบียน', icon: '📋', dot: '#6366f1' },
-      { id: 'login-school', roleKey: 'school', label: 'ระบบโรงเรียน', icon: '🏫', dot: '#10b981' },
-      { id: 'login-judge', roleKey: 'judge', label: 'ระบบกรรมการ', icon: '⚖', dot: '#0ea5e9' }
-    ];
-
-    const subLoginHtml = state.loginMenuExpanded
-      ? '<div class="acc-login-submenu">' +
-          roleItems.map(function (sub) {
-            const isActiveRoleModal = state.loginModalOpen && state.loginModalView === 'role' && state.loginTab === sub.roleKey;
-            const activeCls = (isActiveRoleModal || state.activeMenu === sub.id) ? ' active-' + sub.roleKey : '';
-            const usingHtml = role === sub.roleKey
-              ? '<span class="acc-role-using"><span class="acc-role-using-dot" style="background:' + sub.dot + ';"></span><span>ใช้งาน</span></span>'
-              : '';
-            return '<button type="button" class="acc-role-btn' + activeCls + '" data-acc-menu="' + sub.id + '">' +
-              '<span class="acc-role-left">' +
-                '<span class="acc-role-icon ' + sub.roleKey + '">' + sub.icon + '</span>' +
-                '<span class="acc-role-label">' + esc(sub.label) + '</span>' +
-              '</span>' +
-              '<span class="acc-role-right">' +
-                usingHtml +
-                '<span class="acc-role-chevron">›</span>' +
-              '</span>' +
-            '</button>';
-          }).join('') +
-        '</div>'
-      : '';
+    const roleLabelMap = {
+      admin: 'ผู้ดูแลระบบ',
+      manager: 'ผู้จัดการแข่งขัน',
+      registrar: 'เจ้าหน้าที่ลงทะเบียน',
+      school: 'ระบบโรงเรียน',
+      judge: 'ระบบกรรมการ'
+    };
+    const currentRoleLabel = roleLabelMap[role] || '';
+    const isLoginModalActive = (state.loginModalOpen && state.loginModalView === 'hub') || state.activeMenu === 'login';
 
     if (loginSectionEl) {
       loginSectionEl.innerHTML =
         '<div class="sidebar-login-header">' +
-          '<span class="sidebar-account-label">เข้าสู่ระบบ</span>' +
-          '<span style="font-size:12px;color:#94a3b8;">🔑</span>' +
+          '<span class="sidebar-login-title">เข้าสู่ระบบ</span>' +
         '</div>' +
-        '<div class="sidebar-login-card">' +
-          '<button type="button" id="btnToggleLoginAccordion" class="account-roles-toggle" aria-expanded="' + (state.loginMenuExpanded ? 'true' : 'false') + '">' +
-            '<span>เลือกบทบาทเข้าสู่ระบบ</span>' +
-            '<span>' + (state.loginMenuExpanded ? '▾' : '▸') + '</span>' +
-          '</button>' +
-          subLoginHtml +
-        '</div>';
+        '<button type="button" id="btnOpenLoginHubModal" class="account-roles-toggle' + (isLoginModalActive ? ' is-open' : '') + '">' +
+          '<span class="account-roles-trigger-left">' +
+            '<span class="account-roles-emblem">🔑</span>' +
+            '<span class="account-roles-text">' +
+              '<span class="account-roles-title">เข้าสู่ระบบ</span>' +
+              '<span class="account-roles-sub">' + esc(currentRoleLabel ? ('สลับบทบาท · ' + currentRoleLabel) : 'เลือกประเภทบทบาทเข้าสู่ระบบ') + '</span>' +
+            '</span>' +
+          '</span>' +
+        '</button>';
 
-      document.getElementById('btnToggleLoginAccordion').onclick = function (e) {
-        e.stopPropagation();
-        state.loginMenuExpanded = !state.loginMenuExpanded;
-        renderLayoutChrome();
+      document.getElementById('btnOpenLoginHubModal').onclick = function () {
+        selectMenu('login');
       };
-      loginSectionEl.querySelectorAll('[data-acc-menu]').forEach(function (btn) {
-        btn.onclick = function () { selectMenu(btn.getAttribute('data-acc-menu')); };
-      });
     }
 
     // Bottom Sidebar Account Card: สถานะของผู้ใช้
@@ -2212,6 +2477,10 @@
     if (document.getElementById('btnAccLogout')) {
       document.getElementById('btnAccLogout').onclick = doLogout;
     }
+    if (sidebarScrollBodyEl) {
+      sidebarScrollBodyEl.scrollTop = prevSidebarScrollTop;
+    }
+    syncSidebarBounds();
   }
 
   // ---------------- Page Renderers ----------------
@@ -2268,6 +2537,53 @@
       '</button>';
     }).join('');
 
+    const board = state.announcementBoard || { enabled: true, items: [] };
+    const visibleAnnouncements = (board.items || []).filter(function (it) { return it && it.visible !== false; });
+    const showBoard = board.enabled !== false && (visibleAnnouncements.length > 0 || state.authSession.role === 'admin');
+    const boardHtml = !showBoard
+      ? ''
+      : '<div class="card">' +
+          '<div class="ann-board-header">' +
+            '<div class="ann-board-title-wrap">' +
+              '<span class="ann-board-icon">📢</span>' +
+              '<div>' +
+                '<h2 style="margin:0;font-size:18px;font-weight:800;color:#0f172a;">กระดานประกาศ</h2>' +
+                '<div style="font-size:12px;color:#64748b;">ข่าวสาร ภาพประชาสัมพันธ์ และสื่อวีดีโอสำคัญจากคณะผู้จัดงาน</div>' +
+              '</div>' +
+            '</div>' +
+            (state.authSession.role === 'admin'
+              ? '<button type="button" class="btn btn-outline btn-xs" id="btnHomeManageAnn" style="border-color:#fde68a;background:#fffbeb;color:#92400e;">✏ จัดการประกาศ</button>'
+              : '') +
+          '</div>' +
+          (visibleAnnouncements.length === 0
+            ? '<div class="card-compact" style="text-align:center;padding:28px 16px;border-style:dashed;border-color:#fcd34d;background:#fffbeb;">' +
+                '<div style="font-size:24px;margin-bottom:6px;">📢</div>' +
+                '<div style="font-size:14px;font-weight:700;color:#334155;">ยังไม่มีประกาศบนกระดานหน้าแรก</div>' +
+                '<div style="font-size:12px;color:#64748b;margin-top:4px;">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; กระดานประกาศหน้าแรก</div>' +
+              '</div>'
+            : '<div class="ann-board-grid ' + (visibleAnnouncements.length > 1 ? 'multi' : '') + '">' +
+                visibleAnnouncements.map(function (it) {
+                  let dateLabel = '';
+                  try {
+                    if (it.createdAt) {
+                      dateLabel = new Date(it.createdAt).toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' });
+                    }
+                  } catch (_e) {}
+                  return '<article class="ann-card">' +
+                    '<div class="ann-media-box">' + renderAnnouncementMediaHtml(it, true) + '</div>' +
+                    '<div class="ann-card-body">' +
+                      '<div class="ann-card-meta">' +
+                        '<span style="color:#b45309;">' + (it.mediaType === 'video' ? '🎬 สื่อวีดีโอประกาศ' : '🖼 ภาพประชาสัมพันธ์') + '</span>' +
+                        (dateLabel ? '<span>' + esc(dateLabel) + '</span>' : '') +
+                      '</div>' +
+                      '<h3 class="ann-card-title">' + esc(it.title) + '</h3>' +
+                      (it.description ? '<p class="ann-card-desc">' + esc(it.description) + '</p>' : '') +
+                    '</div>' +
+                  '</article>';
+                }).join('') +
+              '</div>') +
+        '</div>';
+
     main.innerHTML =
       '<div class="stack">' +
         heroHtml +
@@ -2277,6 +2593,7 @@
           '<div class="kpi-card kpi-modern kpi-sky"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">ผู้เข้าแข่งขันรวม</div><div class="kpi-val">' + totalStudents + ' <span class="kpi-unit">คน</span></div></div><span class="kpi-icon">👥</span></div><div class="kpi-foot kpi-foot-wrap"><span><span class="kpi-dot"></span> ครูผู้ฝึกสอน <strong>' + totalCoaches + '</strong> คน</span><span><span class="kpi-dot kpi-dot-indigo"></span> กรรมการ <strong>' + state.judges.length + '</strong> ท่าน</span></div></div>' +
           '<div class="kpi-card kpi-modern ' + (state.registrationOpen ? 'kpi-violet' : 'kpi-rose') + '"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">สถานะรับสมัคร</div><div class="kpi-val kpi-val-status"><span class="kpi-live-dot"></span>' + (state.registrationOpen ? 'เปิดรับสมัคร' : 'ปิดรับสมัคร') + '</div></div><span class="kpi-icon">' + (state.registrationOpen ? '🔓' : '🔒') + '</span></div><div class="kpi-foot"><span class="kpi-dot"></span><span>ประกาศผลคะแนนแล้ว <strong>' + approvedCount + '</strong> กิจกรรม</span></div></div>' +
         '</div>' +
+        boardHtml +
         '<div class="card">' +
           '<h2 style="margin:0 0 16px;font-size:18px;font-weight:800;">✨ ทางลัดเข้าใช้งานระบบ</h2>' +
           '<div class="grid-3">' + shortcuts + '</div>' +
@@ -2285,6 +2602,20 @@
 
     main.querySelectorAll('[data-go]').forEach(function (el) {
       el.onclick = function () { selectMenu(el.getAttribute('data-go')); };
+    });
+    if (document.getElementById('btnHomeManageAnn')) {
+      document.getElementById('btnHomeManageAnn').onclick = function () {
+        state.activeAdminSubmenu = 'announcements';
+        state.adminMenuExpanded = true;
+        selectMenu('admin-manage');
+      };
+    }
+    main.querySelectorAll('.ann-img-trigger').forEach(function (btn) {
+      btn.onclick = function () {
+        const annId = btn.getAttribute('data-ann-id');
+        const found = (state.announcementBoard.items || []).find(function (x) { return x.id === annId; });
+        if (found) openAnnouncementLightbox(found);
+      };
     });
   }
 
@@ -2405,7 +2736,15 @@
       '</div>';
 
     if (document.getElementById('btnCancelRegEdit')) {
-      document.getElementById('btnCancelRegEdit').onclick = function () { resetRegForm('comp-1'); renderAll(); };
+      document.getElementById('btnCancelRegEdit').onclick = function () {
+        cleanupDraftUploads(
+          (f.students || []).map(function (s) { return s.photoUrl; }).concat(
+            (f.coaches || []).map(function (c) { return c.photoUrl; })
+          )
+        );
+        resetRegForm('comp-1');
+        renderAll();
+      };
     }
     if (document.getElementById('regSchoolSel')) {
       document.getElementById('regSchoolSel').onchange = function (e) { f.schoolId = e.target.value; renderAll(); };
@@ -2432,15 +2771,21 @@
       inp.oninput = function () { f.students[Number(inp.getAttribute('data-idx'))].name = inp.value; };
     });
     main.querySelectorAll('.stu-del').forEach(function (btn) {
-      btn.onclick = function () { f.students.splice(Number(btn.getAttribute('data-idx')), 1); renderAll(); };
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (f.students[idx] && f.students[idx].photoUrl) cleanupDraftUploads([f.students[idx].photoUrl]);
+        f.students.splice(idx, 1);
+        renderAll();
+      };
     });
     main.querySelectorAll('.stu-photo').forEach(function (inp) {
       inp.onchange = async function () {
         const file = inp.files && inp.files[0];
         if (!file) return;
+        const idx = Number(inp.getAttribute('data-idx'));
         try {
-          const uploadedUrl = await uploadImageFile(file, 'students', 600, 0.85);
-          f.students[Number(inp.getAttribute('data-idx'))].photoUrl = uploadedUrl;
+          const uploadedUrl = await uploadImageFile(file, 'students', 600, 0.85, f.students[idx] ? f.students[idx].photoUrl : '');
+          f.students[idx].photoUrl = uploadedUrl;
           showToast('อัปโหลดรูปถ่ายนักเรียนลงเซิร์ฟเวอร์เรียบร้อยแล้ว');
           renderAll();
         } catch (err) {
@@ -2449,21 +2794,32 @@
       };
     });
     main.querySelectorAll('.stu-photo-clear').forEach(function (btn) {
-      btn.onclick = function () { f.students[Number(btn.getAttribute('data-idx'))].photoUrl = ''; renderAll(); };
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (f.students[idx] && f.students[idx].photoUrl) cleanupDraftUploads([f.students[idx].photoUrl]);
+        f.students[idx].photoUrl = '';
+        renderAll();
+      };
     });
     main.querySelectorAll('.coach-name').forEach(function (inp) {
       inp.oninput = function () { f.coaches[Number(inp.getAttribute('data-idx'))].name = inp.value; };
     });
     main.querySelectorAll('.coach-del').forEach(function (btn) {
-      btn.onclick = function () { f.coaches.splice(Number(btn.getAttribute('data-idx')), 1); renderAll(); };
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (f.coaches[idx] && f.coaches[idx].photoUrl) cleanupDraftUploads([f.coaches[idx].photoUrl]);
+        f.coaches.splice(idx, 1);
+        renderAll();
+      };
     });
     main.querySelectorAll('.coach-photo').forEach(function (inp) {
       inp.onchange = async function () {
         const file = inp.files && inp.files[0];
         if (!file) return;
+        const idx = Number(inp.getAttribute('data-idx'));
         try {
-          const uploadedUrl = await uploadImageFile(file, 'coaches', 600, 0.85);
-          f.coaches[Number(inp.getAttribute('data-idx'))].photoUrl = uploadedUrl;
+          const uploadedUrl = await uploadImageFile(file, 'coaches', 600, 0.85, f.coaches[idx] ? f.coaches[idx].photoUrl : '');
+          f.coaches[idx].photoUrl = uploadedUrl;
           showToast('อัปโหลดรูปถ่ายครูผู้ฝึกสอนลงเซิร์ฟเวอร์เรียบร้อยแล้ว');
           renderAll();
         } catch (err) {
@@ -2472,7 +2828,12 @@
       };
     });
     main.querySelectorAll('.coach-photo-clear').forEach(function (btn) {
-      btn.onclick = function () { f.coaches[Number(btn.getAttribute('data-idx'))].photoUrl = ''; renderAll(); };
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (f.coaches[idx] && f.coaches[idx].photoUrl) cleanupDraftUploads([f.coaches[idx].photoUrl]);
+        f.coaches[idx].photoUrl = '';
+        renderAll();
+      };
     });
     if (document.getElementById('regQSong')) {
       document.getElementById('regQSong').oninput = function (e) { f.qualifyingSong = e.target.value; };
@@ -2953,8 +3314,12 @@
       return {
         certNumber: P.formatCertNumber('กต', idx + 1),
         line1Name: jdg.name,
-        line2Position: (actText ? ('เป็น' + posText + '  การแข่งขัน' + actText) : ('เป็น' + posText)).trim(),
-        line3Activity: lvlText,
+        line2Position: (isUnl
+          ? ('เป็น' + posText)
+          : (actText ? ('เป็น' + posText + '  การแข่งขัน' + actText) : ('เป็น' + posText))).trim(),
+        line3Activity: isUnl
+          ? (actText ? ('การแข่งขัน' + actText) : '')
+          : lvlText,
         fitSingleLine: true,
       };
     });
@@ -3229,11 +3594,22 @@
           const key = c.id + '__' + lvl;
           const meta = state.evalMeta[key] || { status: 'pending', approved: false };
           const regs = state.registrations.filter(function (r) { return r.competitionId === c.id && r.level === lvl; });
-          const scored = buildCompetitionRankedList(c.id, lvl).filter(function (x) { return !x.isAbsent && x.hasScore; }).length;
+          const ranked = buildCompetitionRankedList(c.id, lvl);
+          const scored = ranked.filter(function (x) { return !x.isAbsent && x.hasScore; }).length;
+          const tieCheck = detectTop5Ties(ranked);
           if (state.resultsSearch && (c.name + ' ' + lvl).toLowerCase().indexOf(state.resultsSearch.toLowerCase()) === -1) return;
           if (state.resultsApprovalFilter === 'approved' && !meta.approved) return;
           if (state.resultsApprovalFilter === 'pending' && meta.approved) return;
-          pairs.push({ comp: c, level: lvl, key: key, meta: meta, teamsCount: regs.length, scoredCount: scored });
+          pairs.push({
+            comp: c,
+            level: lvl,
+            key: key,
+            meta: meta,
+            teamsCount: regs.length,
+            scoredCount: scored,
+            hasTop5Tie: tieCheck.hasTop5Tie,
+            top5TieSummary: tieCheck.groups.map(function (g) { return g.scoreText; }).join(', '),
+          });
         });
       });
       return pairs.map(function (p) {
@@ -3242,12 +3618,15 @@
           : (p.meta.judgeCompleted
             ? '<span class="badge badge-sky" title="' + esc(p.meta.judgeCompletedBy ? ('แจ้งโดย ' + p.meta.judgeCompletedBy) : '') + '">กรรมการตัดสินครบแล้ว รออนุมัติ</span>'
             : '<span class="badge badge-amber">รอการอนุมัติ</span>');
+        const tieBadge = (!p.meta.approved && p.hasTop5Tie && (isAdminOrManager || state.authSession.role === 'judge'))
+          ? '<div style="margin-top:4px;"><span class="badge badge-rose">⚠️ คะแนน 1–5 เท่ากัน (' + esc(p.top5TieSummary) + ')</span></div>'
+          : '';
         return '<tr>' +
           '<td><strong>' + esc(p.comp.name) + '</strong></td>' +
           '<td>' + esc(p.level) + '</td>' +
           '<td style="text-align:center;">' + p.teamsCount + '</td>' +
           '<td style="text-align:center;">' + p.scoredCount + '</td>' +
-          '<td>' + statusBadge + '</td>' +
+          '<td>' + statusBadge + tieBadge + '</td>' +
           '<td style="white-space:nowrap;">' +
             '<button type="button" class="btn btn-outline btn-xs res-view" data-comp="' + esc(p.comp.id) + '" data-lvl="' + esc(p.level) + '">👁 ดูผลการแข่งขัน</button> ' +
             (isAdmin ? '<button type="button" class="btn ' + (p.meta.approved ? 'btn-rose' : 'btn-primary') + ' btn-xs res-approve" data-key="' + esc(p.key) + '" data-next="' + (!p.meta.approved ? '1' : '0') + '">' + (p.meta.approved ? 'ยกเลิกอนุมัติ' : '✓ อนุมัติผล') + '</button>' : '') +
@@ -3322,7 +3701,9 @@
     }
 
     const isTwoRound = isTwoRoundComp(compId);
-    const list = buildCompetitionRankedList(compId, level).filter(function (x) {
+    const fullRankedList = buildCompetitionRankedList(compId, level);
+    const modalTieCheck = detectTop5Ties(fullRankedList);
+    const list = fullRankedList.filter(function (x) {
       return isAdminOrManager || (!x.isAbsent && x.hasScore);
     });
 
@@ -3356,14 +3737,24 @@
             (x.roundInfo.finalCalc.judgeCount > 0 ? ' • ตัดสิน ' + x.roundInfo.finalCalc.average100.toFixed(2) : '') + '</div>';
         }
       }
+      const tieNoteText = isAdminOrManager ? String(state.tieBreakNotes[x.reg.id] || '').trim() : '';
+      const tieNoteHtml = tieNoteText
+        ? '<div style="margin-top:4px;display:inline-block;background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:600;">หมายเหตุการตัดสิน: ' + esc(tieNoteText) + '</div>'
+        : '';
       return sectionRow + '<tr>' +
         '<td style="text-align:center;white-space:nowrap;">' + rankBadge + '</td>' +
-        '<td>' + esc((x.reg.students || []).map(function (s) { return s.name; }).join(', ')) + '</td>' +
+        '<td><div>' + esc((x.reg.students || []).map(function (s) { return s.name; }).join(', ')) + '</div>' + tieNoteHtml + '</td>' +
         '<td>' + esc(sch ? sch.name : '-') + '</td>' +
         '<td style="text-align:right;"><strong>' + (x.hasScore ? x.score.toFixed(2) : '-') + '</strong>' + roundDetails + '</td>' +
         '<td><span class="badge ' + medal.badgeCls + '">' + esc(medal.label) + '</span></td>' +
       '</tr>';
     }).join('');
+
+    const modalTieAlertHtml = (!meta.approved && modalTieCheck.hasTop5Tie)
+      ? '<div class="card-compact" style="margin-bottom:12px;background:#fff1f2;border-color:#fecdd3;color:#9f1239;font-size:12.5px;font-weight:700;">' +
+          '⚠️ พบคะแนนลำดับที่ 1–5 เท่ากัน (' + esc(modalTieCheck.groups.map(function (g) { return g.scoreText; }).join(', ')) + ') — กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินก่อนอนุมัติผล' +
+        '</div>'
+      : '';
 
     mc.innerHTML =
       '<div class="modal-backdrop z-results" id="resDetailBackdrop">' +
@@ -3376,6 +3767,7 @@
             '</div>' +
           '</div>' +
           '<div class="modal-body">' +
+            modalTieAlertHtml +
             '<div class="table-wrap"><table class="data-table"><thead><tr><th style="text-align:center;">ลำดับที่ / รางวัล</th><th>ผู้เข้าแข่งขัน</th><th>โรงเรียน</th><th style="text-align:right;">คะแนนรวม</th><th>ระดับเหรียญ</th></tr></thead><tbody>' +
               (rows || '<tr><td colspan="5" style="text-align:center;padding:24px;">ยังไม่มีผลคะแนน</td></tr>') +
             '</tbody></table></div>' +
@@ -3413,7 +3805,10 @@
           (rf.students.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-stu-del" data-idx="' + idx + '">ลบ</button>' : '') +
         '</div>' +
         '<div class="row-between" style="font-size:12px;">' +
-          '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (thumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-stu-photo" data-idx="' + idx + '" /></label>' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (thumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-stu-photo" data-idx="' + idx + '" /></label>' +
+            (thumb ? '<button type="button" class="btn btn-rose btn-xs cm-stu-photo-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
+          '</div>' +
           (thumb ? '<img src="' + thumb + '" alt="" style="width:32px;height:32px;border-radius:6px;object-fit:cover;" />' : '') +
         '</div>' +
       '</div>';
@@ -3426,7 +3821,10 @@
           (rf.coaches.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-coach-del" data-idx="' + idx + '">ลบ</button>' : '') +
         '</div>' +
         '<div class="row-between" style="font-size:12px;">' +
-          '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (cThumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-coach-photo" data-idx="' + idx + '" /></label>' +
+          '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (cThumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-coach-photo" data-idx="' + idx + '" /></label>' +
+            (cThumb ? '<button type="button" class="btn btn-rose btn-xs cm-coach-photo-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
+          '</div>' +
           (cThumb ? '<img src="' + cThumb + '" alt="" style="width:32px;height:32px;border-radius:6px;object-fit:cover;" />' : '') +
         '</div>' +
       '</div>';
@@ -3602,7 +4000,15 @@
       };
     }
     if (document.getElementById('btnCancelCmEdit')) {
-      document.getElementById('btnCancelCmEdit').onclick = function () { resetCompManageRegForm(comp.id, state.adminCompManageLevel); renderAll(); };
+      document.getElementById('btnCancelCmEdit').onclick = function () {
+        cleanupDraftUploads(
+          (rf.students || []).map(function (s) { return s.photoUrl; }).concat(
+            (rf.coaches || []).map(function (c) { return c.photoUrl; })
+          )
+        );
+        resetCompManageRegForm(comp.id, state.adminCompManageLevel);
+        renderAll();
+      };
     }
     document.getElementById('cmRegComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.adminCompManageLevel = 'ทั้งหมด'; resetCompManageRegForm(e.target.value, 'ทั้งหมด'); renderAll(); };
     document.getElementById('cmRegFilterLvl').onchange = function (e) { state.adminCompManageLevel = e.target.value; if (!rf.editingId && e.target.value !== 'ทั้งหมด') rf.level = e.target.value; renderAll(); };
@@ -3611,21 +4017,57 @@
     document.getElementById('btnCmAddStu').onclick = function () { rf.students.push({ name: '', photoUrl: '' }); renderAll(); };
     document.getElementById('btnCmAddCoach').onclick = function () { rf.coaches.push({ name: '', photoUrl: '' }); renderAll(); };
     main.querySelectorAll('.cm-stu-name').forEach(function (inp) { inp.oninput = function () { rf.students[Number(inp.getAttribute('data-idx'))].name = inp.value; }; });
-    main.querySelectorAll('.cm-stu-del').forEach(function (btn) { btn.onclick = function () { rf.students.splice(Number(btn.getAttribute('data-idx')), 1); renderAll(); }; });
+    main.querySelectorAll('.cm-stu-del').forEach(function (btn) {
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
+        rf.students.splice(idx, 1);
+        renderAll();
+      };
+    });
     main.querySelectorAll('.cm-stu-photo').forEach(function (inp) {
       inp.onchange = async function () {
         const f0 = inp.files && inp.files[0]; if (!f0) return;
-        try { rf.students[Number(inp.getAttribute('data-idx'))].photoUrl = await uploadImageFile(f0, 'students', 600, 0.85); showToast('อัปโหลดรูปถ่ายนักเรียนแล้ว'); renderAll(); }
-        catch (err) { showToast(err.message, 'error'); }
+        const idx = Number(inp.getAttribute('data-idx'));
+        try {
+          rf.students[idx].photoUrl = await uploadImageFile(f0, 'students', 600, 0.85, rf.students[idx] ? rf.students[idx].photoUrl : '');
+          showToast('อัปโหลดรูปถ่ายนักเรียนแล้ว'); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.cm-stu-photo-clear').forEach(function (btn) {
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
+        rf.students[idx].photoUrl = '';
+        renderAll();
       };
     });
     main.querySelectorAll('.cm-coach-name').forEach(function (inp) { inp.oninput = function () { rf.coaches[Number(inp.getAttribute('data-idx'))].name = inp.value; }; });
-    main.querySelectorAll('.cm-coach-del').forEach(function (btn) { btn.onclick = function () { rf.coaches.splice(Number(btn.getAttribute('data-idx')), 1); renderAll(); }; });
+    main.querySelectorAll('.cm-coach-del').forEach(function (btn) {
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
+        rf.coaches.splice(idx, 1);
+        renderAll();
+      };
+    });
     main.querySelectorAll('.cm-coach-photo').forEach(function (inp) {
       inp.onchange = async function () {
         const f0 = inp.files && inp.files[0]; if (!f0) return;
-        try { rf.coaches[Number(inp.getAttribute('data-idx'))].photoUrl = await uploadImageFile(f0, 'coaches', 600, 0.85); showToast('อัปโหลดรูปถ่ายครูแล้ว'); renderAll(); }
-        catch (err) { showToast(err.message, 'error'); }
+        const idx = Number(inp.getAttribute('data-idx'));
+        try {
+          rf.coaches[idx].photoUrl = await uploadImageFile(f0, 'coaches', 600, 0.85, rf.coaches[idx] ? rf.coaches[idx].photoUrl : '');
+          showToast('อัปโหลดรูปถ่ายครูแล้ว'); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.cm-coach-photo-clear').forEach(function (btn) {
+      btn.onclick = function () {
+        const idx = Number(btn.getAttribute('data-idx'));
+        if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
+        rf.coaches[idx].photoUrl = '';
+        renderAll();
       };
     });
     if (document.getElementById('cmQSong')) {
@@ -3867,7 +4309,8 @@
     const activeRegs = levelRegs.filter(function (r) { return !state.absentRegs[r.id]; });
     const absentCount = levelRegs.length - activeRegs.length;
 
-    const rankedList = isTwoRound ? buildCompetitionRankedList(comp.id, resolvedLevel) : [];
+    const rankedList = buildCompetitionRankedList(comp.id, resolvedLevel);
+    const scoreEntryTies = detectTop5Ties(rankedList);
     const qualRankMap = {};
     rankedList.forEach(function (e) { if (e.qualifyingRank !== null) qualRankMap[e.reg.id] = e.qualifyingRank; });
 
@@ -3916,6 +4359,11 @@
       const sch = getSchool(r.schoolId);
       const isChk = isRegCheckedIn(r.id);
       const qRank = qualRankMap[r.id];
+      const rowTieGroup = scoreEntryTies.tiedByRegId[r.id] || null;
+      const savedTieNote = String(state.tieBreakNotes[r.id] || '');
+      const draftTieNote = Object.prototype.hasOwnProperty.call(state.tieNoteDrafts, r.id)
+        ? state.tieNoteDrafts[r.id]
+        : savedTieNote;
       const judgeInputs = scoreEntryJudges.map(function (j) {
         const isRecused = Boolean(state.recusedJudges[r.id] && state.recusedJudges[r.id][j.id]);
         if (isRecused) {
@@ -3923,18 +4371,42 @@
         }
         return '<td style="text-align:center;"><input type="number" min="0" max="100" step="0.01" class="input se-inp" style="width:96px;text-align:center;font-weight:700;" data-reg="' + esc(r.id) + '" data-jdg="' + esc(j.id) + '" value="' + esc(getCellVal(r.id, j.id)) + '" placeholder="0-100"' + (isApproved ? ' disabled' : '') + ' /></td>';
       }).join('');
-      return '<tr>' +
+      const tieNoteBlock = (rowTieGroup || savedTieNote !== '')
+        ? '<div style="margin-top:8px;padding:8px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;">' +
+            '<div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:4px;">หมายเหตุการตัดสิน (กรณีคะแนนเท่ากัน):</div>' +
+            '<div class="row-wrap" style="gap:6px;">' +
+              '<input type="text" maxlength="500" class="input se-tie-note-inp" data-reg="' + esc(r.id) + '" style="flex:1;min-width:170px;padding:5px 8px;font-size:12px;" value="' + esc(draftTieNote) + '" placeholder="ระบุเหตุผล/ผลการตัดสินชี้ขาด..."' + (isApproved ? ' disabled' : '') + ' />' +
+              (!isApproved ? '<button type="button" class="btn btn-amber btn-xs se-save-tie-note" data-reg="' + esc(r.id) + '">💾 บันทึกหมายเหตุ</button>' : '') +
+            '</div>' +
+          '</div>'
+        : '';
+      return '<tr style="' + (rowTieGroup ? 'background:#fff1f2;' : '') + '">' +
         '<td style="text-align:center;font-weight:700;">' + (idx + 1) + '</td>' +
         '<td><strong>' + esc(sch ? sch.name : '-') + '</strong> ' +
           (isChk ? '<span class="badge badge-emerald">รายงานตัวแล้ว</span>' : '<span class="badge badge-slate">ยังไม่รายงานตัว</span>') +
           (isTwoRound && qRank ? ' <span class="badge badge-amber">คัดเลือก #' + qRank + '</span>' : '') +
+          (rowTieGroup ? ' <span class="badge badge-rose">⚠️ คะแนน 1–5 เท่ากัน (' + esc(rowTieGroup.scoreText) + ')</span>' : '') +
           '<div style="font-size:12px;color:#475569;margin-top:2px;">' + esc((r.students || []).map(function (s) { return s.name; }).join(', ') || '-') + '</div>' +
+          tieNoteBlock +
         '</td>' +
         judgeInputs +
         '<td style="text-align:center;font-weight:800;color:#047857;" id="seAvg_' + esc(r.id) + '">' + calcRowAvg(r.id) + '</td>' +
         '<td style="text-align:right;"><button type="button" class="btn btn-primary btn-xs se-save-one" data-reg="' + esc(r.id) + '"' + (isApproved ? ' disabled' : '') + '>💾 บันทึก</button></td>' +
       '</tr>';
     }).join('');
+
+    const seTieAlertHtml = (scoreEntryTies.hasTop5Tie && !isApproved)
+      ? '<div class="card-compact stack-sm" style="background:#fff1f2;border-color:#fda4af;color:#881337;">' +
+          '<div style="font-size:13.5px;font-weight:800;">⚠️ พบคะแนนลำดับที่ 1–5 เท่ากัน — กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน</div>' +
+          '<div style="font-size:12px;">ระบบไม่อนุญาตให้แจ้งขออนุมัติหรืออนุมัติผลจนกว่าลำดับที่ 1–5 จะมีคะแนนไม่เท่ากันทุกทีม และสามารถระบุหมายเหตุการตัดสินในแต่ละทีมที่คะแนนเท่ากันได้ด้านล่าง</div>' +
+          '<div class="row-wrap">' +
+            scoreEntryTies.groups.map(function (grp) {
+              return '<span class="badge badge-rose" style="background:#fff;color:#9f1239;border:1px solid #fecdd3;">คะแนน ' + esc(grp.scoreText) + ' (อันดับ ' + esc(grp.ranks.join(', ')) + '): ' +
+                esc(grp.entries.map(function (e) { const s = getSchool(e.reg.schoolId); return s ? s.name : '-'; }).join(' / ')) + '</span>';
+            }).join('') +
+          '</div>' +
+        '</div>'
+      : '';
 
     main.innerHTML =
       '<div class="stack">' +
@@ -3966,6 +4438,7 @@
             : '') +
           (isApproved ? '<div class="card-compact" style="background:#ecfdf5;border-color:#a7f3d0;color:#065f46;font-weight:700;">🔒 ผู้ดูแลระบบอนุมัติผลการแข่งขันรายการนี้แล้ว ระบบล็อกการบันทึกและแก้ไขคะแนน</div>' : '') +
           ((currentMeta.judgeCompleted && !isApproved) ? '<div class="card-compact" style="background:#f0fdfa;border-color:#99f6e4;color:#0f766e;font-weight:700;">✓ แจ้งผลการตัดสิน/บันทึกคะแนนเสร็จสมบูรณ์แล้ว' + (currentMeta.judgeCompletedBy ? ' (โดย ' + esc(currentMeta.judgeCompletedBy) + ')' : '') + ' — รอผู้ดูแลระบบอนุมัติประกาศผล</div>' : '') +
+          seTieAlertHtml +
         '</div>' +
         '<div class="card stack">' +
           '<div class="row-between" style="font-size:13px;color:#475569;">' +
@@ -4005,6 +4478,17 @@
         state.scoreEntryDrafts[regId][jdgId] = inp.value;
         const avgEl = document.getElementById('seAvg_' + regId);
         if (avgEl) avgEl.textContent = calcRowAvg(regId);
+      };
+    });
+    main.querySelectorAll('.se-tie-note-inp').forEach(function (inp) {
+      inp.oninput = function () {
+        state.tieNoteDrafts[inp.getAttribute('data-reg')] = inp.value;
+      };
+    });
+    main.querySelectorAll('.se-save-tie-note').forEach(function (btn) {
+      btn.onclick = function () {
+        const regId = btn.getAttribute('data-reg');
+        void saveTieBreakNote(regId);
       };
     });
     async function saveScoreRows(targetRegs) {
@@ -4094,19 +4578,38 @@
     const editRegUser = state.editingRegistrarId ? getRegistrar(state.editingRegistrarId) : null;
     const jdgComp = getComp(editJdg ? editJdg.competitionId : 'comp-1') || state.competitions[0];
 
-    main.innerHTML =
-      '<div class="stack">' +
-        '<div class="card stack">' +
-          '<h2 style="margin:0;">🛡 จัดการระบบและสิทธิ์การเข้าถึง (Admin)</h2>' +
-          '<div class="row-between card-compact" style="background:#f8fafc;">' +
-            '<div><strong>สถานะระบบสมัครแข่งขัน</strong><div style="font-size:12px;color:#64748b;">' + (state.registrationOpen ? 'กำลังเปิดรับสมัคร' : 'ปิดรับสมัครแล้ว') + '</div></div>' +
-            '<button type="button" class="btn ' + (state.registrationOpen ? 'btn-rose' : 'btn-primary') + '" id="btnToggleRegOpen">' + (state.registrationOpen ? '🔒 ปิดรับสมัคร' : '🔓 เปิดรับสมัคร') + '</button>' +
+    const subId = state.activeAdminSubmenu || 'permissions';
+    const activeSubMeta = ADMIN_SUBMENUS.find(function (s) { return s.id === subId; }) || ADMIN_SUBMENUS[0];
+
+    const headerBannerHtml =
+      '<div class="card row-between" style="padding:16px 20px;">' +
+        '<div style="display:flex;align-items:center;gap:12px;min-width:0;">' +
+          '<div style="width:40px;height:40px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">' + activeSubMeta.icon + '</div>' +
+          '<div style="min-width:0;">' +
+            '<div style="font-size:11px;font-weight:800;color:#b45309;text-transform:uppercase;letter-spacing:0.04em;">จัดการระบบ (Admin)</div>' +
+            '<h2 style="margin:2px 0 0;font-size:18px;font-weight:800;">' + esc(activeSubMeta.label) + '</h2>' +
           '</div>' +
+        '</div>' +
+        '<div style="font-size:12px;color:#64748b;">เลือกหัวข้อการจัดการได้จากเมนูย่อยด้านซ้าย</div>' +
+      '</div>';
+
+    let sectionHtml = '';
+    if (subId === 'permissions') {
+      sectionHtml =
+        '<div class="card stack">' +
+          '<h3 style="margin:0;">⚙️ กำหนดเปิด-ปิดเมนูการใช้งาน (สิทธิ์ผู้ดูแลระบบ)</h3>' +
           '<div class="grid-3">' +
             Object.keys(permLabels).map(function (k) {
               const open = Boolean(state.menuPermissions[k]);
               return '<div class="card-compact row-between"><span style="font-size:13px;font-weight:700;">' + esc(permLabels[k]) + '</span><button type="button" class="btn btn-xs perm-toggle ' + (open ? 'btn-primary' : 'btn-rose') + '" data-key="' + esc(k) + '">' + (open ? 'เปิด' : 'ปิด') + '</button></div>';
             }).join('') +
+          '</div>' +
+        '</div>' +
+        '<div class="card stack">' +
+          '<h3 style="margin:0;">🎛 สถานะรับสมัคร &amp; แถบข่าวสารหน้าแรก</h3>' +
+          '<div class="row-between card-compact" style="background:#f8fafc;">' +
+            '<div><strong>สถานะระบบสมัครแข่งขัน</strong><div style="font-size:12px;color:#64748b;">' + (state.registrationOpen ? 'กำลังเปิดรับสมัคร' : 'ปิดรับสมัครแล้ว') + '</div></div>' +
+            '<button type="button" class="btn ' + (state.registrationOpen ? 'btn-rose' : 'btn-primary') + '" id="btnToggleRegOpen">' + (state.registrationOpen ? '🔒 ปิดรับสมัคร' : '🔓 เปิดรับสมัคร') + '</button>' +
           '</div>' +
           '<div class="card-compact stack-sm" style="background:#fffbeb;border-color:#fde68a;">' +
             '<div class="row-between">' +
@@ -4119,8 +4622,94 @@
               '<button type="button" class="btn btn-amber btn-xs" id="btnSaveNewsTicker">บันทึกข่าวสาร</button>' +
             '</div>' +
           '</div>' +
+          '<div class="card-compact row-between" style="background:#fff7ed;border-color:#fed7aa;">' +
+            '<div><strong>📢 กระดานประกาศหน้าแรก (ภาพ / วีดีโอ)</strong><div style="font-size:12px;color:#64748b;">' + (state.announcementBoard && state.announcementBoard.enabled !== false ? 'เปิดแสดงผลหน้าแรก' : 'ปิดการแสดงผลชั่วคราว') + ' • มีประกาศ ' + ((state.announcementBoard && state.announcementBoard.items) ? state.announcementBoard.items.length : 0) + ' รายการ</div></div>' +
+            '<div class="row-wrap">' +
+              '<button type="button" class="btn btn-outline btn-xs" id="btnPermGoAnnouncements">จัดการประกาศ</button>' +
+              '<button type="button" class="btn btn-xs ' + (state.announcementBoard && state.announcementBoard.enabled !== false ? 'btn-rose' : 'btn-primary') + '" id="btnToggleAnnBoardPerm">' + (state.announcementBoard && state.announcementBoard.enabled !== false ? 'ปิดกระดานประกาศ' : 'เปิดกระดานประกาศ') + '</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+    } else if (subId === 'announcements') {
+      const board = state.announcementBoard || { enabled: true, items: [] };
+      const af = state.announcementForm || { id: null, title: '', description: '', mediaType: 'image', mediaUrl: '', visible: true };
+      const previewMedia = af.mediaUrl && safeMedia(af.mediaUrl)
+        ? '<div class="ann-media-box" style="border-radius:12px;border:1px solid #cbd5e1;margin-top:8px;">' + renderAnnouncementMediaHtml({ id: 'preview', title: af.title || 'ตัวอย่างประกาศ', mediaType: af.mediaType, mediaUrl: af.mediaUrl }, false) + '</div>'
+        : '';
+      sectionHtml =
+        '<div class="card row-between">' +
+          '<div><h3 style="margin:0;">📢 กระดานประกาศหน้าแรก (ภาพ / วีดีโอ)</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">แสดงผลถัดลงมาจากส่วนสรุปยอดหน้าแรก รองรับการเปิด-ปิดกระดานและการเพิ่มสื่อรูปภาพหรือวีดีโอ</p></div>' +
+          '<div class="row-wrap">' +
+            '<span style="font-size:12px;font-weight:700;color:' + (board.enabled !== false ? '#047857' : '#be123c') + ';">สถานะ: ' + (board.enabled !== false ? 'เปิดแสดงผล' : 'ปิดชั่วคราว') + '</span>' +
+            '<button type="button" class="btn ' + (board.enabled !== false ? 'btn-rose' : 'btn-primary') + ' btn-sm" id="btnToggleAnnBoard">' + (board.enabled !== false ? '🙈 ปิดกระดานประกาศ' : '👁 เปิดกระดานประกาศ') + '</button>' +
+          '</div>' +
         '</div>' +
-
+        '<form class="card stack" id="admAnnForm">' +
+          '<div class="row-between">' +
+            '<h4 style="margin:0;">' + (af.id ? '✏ แก้ไขรายการประกาศ' : '➕ เพิ่มประกาศใหม่') + '</h4>' +
+            (af.id ? '<button type="button" class="btn btn-outline btn-xs" id="btnCancelAnnEdit">ยกเลิกแก้ไข</button>' : '') +
+          '</div>' +
+          '<div class="grid-2">' +
+            '<div class="stack-sm">' +
+              '<div><label class="field-label">หัวข้อประกาศ *</label><input type="text" class="input" id="admAnnTitle" maxlength="180" required value="' + esc(af.title) + '" placeholder="เช่น ประชาสัมพันธ์กำหนดการลงทะเบียนหน้างาน" /></div>' +
+              '<div><label class="field-label">รายละเอียดเพิ่มเติม (ไม่บังคับ)</label><textarea class="input" id="admAnnDesc" rows="3" maxlength="600" placeholder="คำอธิบายหรือข้อความประกอบประกาศ...">' + esc(af.description) + '</textarea></div>' +
+              '<div class="row-between"><span class="field-label" style="margin:0;">ประเภทสื่อ *</span><div class="row-wrap">' +
+                '<button type="button" class="btn btn-xs ' + (af.mediaType === 'image' ? 'btn-amber' : 'btn-outline') + '" id="btnAnnTypeImg">🖼 รูปภาพ</button>' +
+                '<button type="button" class="btn btn-xs ' + (af.mediaType === 'video' ? 'btn-sky' : 'btn-outline') + '" id="btnAnnTypeVid">🎬 วีดีโอ</button>' +
+              '</div></div>' +
+              '<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;cursor:pointer;">' +
+                '<input type="checkbox" id="admAnnVisible" ' + (af.visible !== false ? 'checked' : '') + ' />' +
+                '<span>แสดงประกาศนี้บนหน้าแรก</span>' +
+              '</label>' +
+            '</div>' +
+            '<div class="stack-sm">' +
+              (af.mediaType === 'image'
+                ? '<label class="btn btn-outline" style="justify-content:center;cursor:pointer;border-style:dashed;border-color:#f59e0b;background:#fffbeb;color:#92400e;">' +
+                    (state.announcementUploading ? '⏳ กำลังอัปโหลดภาพ...' : '⬆ อัปโหลดไฟล์รูปภาพ (PNG / JPG / WebP)') +
+                    '<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden" id="admAnnImgUpload" />' +
+                  '</label>' +
+                  '<div><label class="field-label">หรือระบุลิงก์ URL รูปภาพ (HTTPS)</label><input type="text" class="input" id="admAnnUrlInput" value="' + esc(af.mediaUrl) + '" placeholder="https://example.com/banner.jpg" /></div>'
+                : '<label class="btn btn-outline" style="justify-content:center;cursor:pointer;border-style:dashed;border-color:#0284c7;background:#f0f9ff;color:#0369a1;">' +
+                    (state.announcementUploading ? '⏳ กำลังอัปโหลดวีดีโอ...' : '⬆ อัปโหลดไฟล์วีดีโอ (MP4 / WebM / MOV ไม่เกิน 50 MB)') +
+                    '<input type="file" accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v" class="hidden" id="admAnnVidUpload" />' +
+                  '</label>' +
+                  '<div><label class="field-label">หรือระบุลิงก์ YouTube / ไฟล์วีดีโอ MP4 (HTTPS)</label><input type="text" class="input" id="admAnnUrlInput" value="' + esc(af.mediaUrl) + '" placeholder="https://www.youtube.com/watch?v=... หรือ https://example.com/video.mp4" /></div>') +
+              previewMedia +
+            '</div>' +
+          '</div>' +
+          '<div style="display:flex;justify-content:flex-end;">' +
+            '<button type="submit" class="btn btn-amber" id="btnSaveAnn" ' + (state.announcementSaving || state.announcementUploading ? 'disabled' : '') + '>' + (af.id ? '✓ บันทึกการแก้ไข' : '✓ เพิ่มประกาศ') + '</button>' +
+          '</div>' +
+        '</form>' +
+        '<div class="card stack">' +
+          '<h4 style="margin:0;">รายการประกาศทั้งหมด (' + board.items.length + ' รายการ)</h4>' +
+          (board.items.length === 0
+            ? '<div style="text-align:center;padding:24px;color:#94a3b8;border:1px dashed #cbd5e1;border-radius:12px;">ยังไม่มีประกาศในระบบ — กรอกข้อมูลด้านบนเพื่อเพิ่มประกาศแรก</div>'
+            : '<div class="stack-sm">' +
+                board.items.map(function (item, idx) {
+                  return '<div class="ann-admin-row ' + (item.visible !== false ? '' : 'hidden-item') + '">' +
+                    '<div class="ann-admin-thumb">' + renderAnnouncementMediaHtml(item, false) + '</div>' +
+                    '<div style="flex:1;min-width:0;">' +
+                      '<div style="font-size:11.5px;font-weight:700;margin-bottom:4px;">' +
+                        '<span style="color:' + (item.mediaType === 'video' ? '#0369a1' : '#b45309') + ';">' + (item.mediaType === 'video' ? 'วีดีโอ' : 'รูปภาพ') + '</span> • ' +
+                        '<span style="color:' + (item.visible !== false ? '#047857' : '#be123c') + ';">' + (item.visible !== false ? 'กำลังแสดงหน้าแรก' : 'ซ่อนอยู่') + '</span>' +
+                      '</div>' +
+                      '<div style="font-size:14px;font-weight:800;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(item.title) + '</div>' +
+                      (item.description ? '<div style="font-size:12px;color:#475569;margin-top:3px;">' + esc(item.description) + '</div>' : '') +
+                    '</div>' +
+                    '<div class="row-wrap" style="flex-shrink:0;">' +
+                      '<button type="button" class="btn btn-outline btn-xs ann-move-btn" data-id="' + esc(item.id) + '" data-dir="up" ' + (idx === 0 ? 'disabled' : '') + '>▲</button>' +
+                      '<button type="button" class="btn btn-outline btn-xs ann-move-btn" data-id="' + esc(item.id) + '" data-dir="down" ' + (idx === board.items.length - 1 ? 'disabled' : '') + '>▼</button>' +
+                      '<button type="button" class="btn btn-xs ' + (item.visible !== false ? 'btn-dark' : 'btn-primary') + ' ann-vis-btn" data-id="' + esc(item.id) + '" data-visible="' + (item.visible !== false ? '1' : '0') + '">' + (item.visible !== false ? 'ซ่อน' : 'แสดง') + '</button>' +
+                      '<button type="button" class="btn btn-amber btn-xs ann-edit-btn" data-id="' + esc(item.id) + '">แก้ไข</button>' +
+                      '<button type="button" class="btn btn-rose btn-xs ann-del-btn" data-id="' + esc(item.id) + '">ลบ</button>' +
+                    '</div>' +
+                  '</div>';
+                }).join('') +
+              '</div>') +
+        '</div>';
+    } else if (subId === 'backgrounds') {
+      sectionHtml =
         '<div class="card stack">' +
           '<h3 style="margin:0;">🖼 อัปโหลดตราสัญลักษณ์หัวบัตร รูปพื้นหลังเอกสาร และแบนเนอร์</h3>' +
           '<div class="grid-3">' +
@@ -4135,8 +4724,9 @@
                 (url ? '<button type="button" class="btn btn-rose btn-xs bg-clear" data-key="' + esc(b.key) + '">ลบ</button>' : '') + '</div></div>';
             }).join('') +
           '</div>' +
-        '</div>' +
-
+        '</div>';
+    } else if (subId === 'documents') {
+      sectionHtml =
         '<div class="card stack">' +
           '<div class="row-between">' +
             '<div><h3 style="margin:0;">📥 อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร"</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">สูติบัตร • แผนผังจัดงาน • กำหนดการ • คำสั่ง • หนังสือเชิญ • คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)</p></div>' +
@@ -4159,8 +4749,9 @@
               '</div>';
             }).join('') +
           '</div>' +
-        '</div>' +
-
+        '</div>';
+    } else if (subId === 'schools') {
+      sectionHtml =
         '<div class="card stack">' +
           '<h3 style="margin:0;">🏫 จัดการข้อมูลโรงเรียน (' + state.schools.length + ' แห่ง)</h3>' +
           '<form id="admSchForm" class="grid-3">' +
@@ -4176,8 +4767,9 @@
               return '<tr><td>' + esc(s.schoolCode) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.director) + '</td><td><button type="button" class="btn btn-outline btn-xs adm-sch-edit" data-id="' + esc(s.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-sch-del" data-id="' + esc(s.id) + '">ลบ</button></td></tr>';
             }).join('') +
           '</tbody></table></div>' +
-        '</div>' +
-
+        '</div>';
+    } else if (subId === 'judges') {
+      sectionHtml =
         '<div class="card stack">' +
           '<h3 style="margin:0;">⚖ จัดการข้อมูลกรรมการตัดสิน (' + state.judges.length + ' ท่าน)</h3>' +
           '<form id="admJdgForm" class="grid-3">' +
@@ -4208,8 +4800,9 @@
               return '<tr><td>' + esc(j.username) + '</td><td><strong>' + esc(j.name) + '</strong><div style="font-size:11.5px;color:#64748b;">' + esc(j.position || 'กรรมการตัดสิน') + '</div></td><td>' + esc(jc ? jc.name : '-') + ' • ' + esc(j.level) + (js ? '<div style="font-size:11.5px;color:#0369a1;">สังกัด: ' + esc(js.name) + '</div>' : '') + '</td><td><button type="button" class="btn btn-outline btn-xs adm-jdg-edit" data-id="' + esc(j.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-jdg-del" data-id="' + esc(j.id) + '">ลบ</button></td></tr>';
             }).join('') +
           '</tbody></table></div>' +
-        '</div>' +
-
+        '</div>';
+    } else if (subId === 'managers') {
+      sectionHtml =
         '<div class="card stack">' +
           '<div><h3 style="margin:0;">📄 จัดการบัญชีผู้จัดการแข่งขัน (' + state.managers.length + ' ท่าน)</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">ผู้จัดการแข่งขันสามารถจัดการเอกสาร เกณฑ์การตัดสิน ลงทะเบียนเข้าร่วม และบันทึกผลคะแนนได้</p></div>' +
           '<form id="admMgrForm" class="grid-3">' +
@@ -4224,8 +4817,9 @@
               return '<tr><td>' + esc(m.username) + '</td><td><strong>' + esc(m.name) + '</strong></td><td>' + esc(m.phone || '-') + '</td><td><span class="badge badge-sky">การจัดการแข่งขัน &amp; กรอกคะแนน</span></td><td><button type="button" class="btn btn-outline btn-xs adm-mgr-edit" data-id="' + esc(m.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-mgr-del" data-id="' + esc(m.id) + '">ลบ</button></td></tr>';
             }).join('') || '<tr><td colspan="5" style="text-align:center;padding:18px;color:#94a3b8;">ยังไม่มีผู้จัดการแข่งขันในระบบ</td></tr>') +
           '</tbody></table></div>' +
-        '</div>' +
-
+        '</div>';
+    } else if (subId === 'registrars') {
+      sectionHtml =
         '<div class="card stack">' +
           '<div><h3 style="margin:0;">📋 จัดการบัญชีเจ้าหน้าที่ลงทะเบียน (' + state.registrars.length + ' ท่าน)</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">เจ้าหน้าที่ลงทะเบียนสามารถเข้าใช้งานเมนูลงทะเบียนเข้าร่วมแข่งขัน (รายงานตัว) สมัครแข่งขัน และดูตาราง/ผลคะแนนได้</p></div>' +
           '<form id="admRegUserForm" class="grid-3">' +
@@ -4240,8 +4834,9 @@
               return '<tr><td>' + esc(ru.username) + '</td><td><strong>' + esc(ru.name) + '</strong></td><td>' + esc(ru.phone || '-') + '</td><td><span class="badge badge-emerald">เฉพาะ ลงทะเบียนเข้าร่วมแข่งขัน</span></td><td><button type="button" class="btn btn-outline btn-xs adm-regu-edit" data-id="' + esc(ru.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-regu-del" data-id="' + esc(ru.id) + '">ลบ</button></td></tr>';
             }).join('') || '<tr><td colspan="5" style="text-align:center;padding:18px;color:#94a3b8;">ยังไม่มีเจ้าหน้าที่ลงทะเบียนในระบบ</td></tr>') +
           '</tbody></table></div>' +
-        '</div>' +
-
+        '</div>';
+    } else {
+      sectionHtml =
         '<div class="card stack">' +
           '<h3 style="margin:0;">🔐 เปลี่ยนรหัสผ่านผู้ดูแลระบบ (Admin)</h3>' +
           '<form id="admCredForm" class="grid-2">' +
@@ -4252,11 +4847,11 @@
             '<div><button type="submit" class="btn btn-dark">บันทึกบัญชีผู้ดูแลระบบ</button></div>' +
           '</form>' +
         '</div>' +
-
         '<div class="card stack">' +
           '<div class="row-between">' +
             '<div><h3 style="margin:0;">💾 ระบบจัดเก็บข้อมูลและไฟล์ภาพบนเซิร์ฟเวอร์</h3><p style="margin:4px 0 0;font-size:13px;color:#64748b;">จัดเก็บแยกหมวดหมู่ใน data/*.json และ uploads/{students,coaches,judges,backgrounds}/</p></div>' +
             '<div class="row-wrap">' +
+              '<button type="button" class="btn btn-rose btn-sm" id="btnCleanupUnusedUploads">🧹 ล้างไฟล์รูปภาพที่ไม่ได้ใช้</button>' +
               '<input type="file" id="admRestoreBackupFile" accept=".json,application/json" style="display:none;" />' +
               '<button type="button" class="btn btn-primary btn-sm" id="btnRestoreBackup">⬆ นำเข้าไฟล์สำรอง (.json)</button>' +
               '<a href="api.php?action=export_backup" class="btn btn-amber btn-sm" download>⬇ สำรองข้อมูลระบบ (.json)</a>' +
@@ -4267,16 +4862,20 @@
                 '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ภาพนักเรียน (uploads/students)</div><div class="kpi-val">' + ((state.storageStats.categories && state.storageStats.categories.students && state.storageStats.categories.students.files) || 0) + ' ไฟล์</div></div>' +
                 '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ภาพครูผู้ฝึกสอน (uploads/coaches)</div><div class="kpi-val">' + ((state.storageStats.categories && state.storageStats.categories.coaches && state.storageStats.categories.coaches.files) || 0) + ' ไฟล์</div></div>' +
                 '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ภาพกรรมการ & เอกสารดาวน์โหลด</div><div class="kpi-val">' + (((state.storageStats.categories && state.storageStats.categories.judges && state.storageStats.categories.judges.files) || 0) + ((state.storageStats.categories && state.storageStats.categories.documents && state.storageStats.categories.documents.files) || 0)) + ' ไฟล์</div></div>' +
-                '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">พื้นหลัง & แบนเนอร์</div><div class="kpi-val">' + ((state.storageStats.categories && state.storageStats.categories.backgrounds && state.storageStats.categories.backgrounds.files) || 0) + ' ไฟล์</div></div>' +
+                '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">พื้นหลัง &amp; สื่อกระดานประกาศ</div><div class="kpi-val">' + (((state.storageStats.categories && state.storageStats.categories.backgrounds && state.storageStats.categories.backgrounds.files) || 0) + ((state.storageStats.categories && state.storageStats.categories.announcements && state.storageStats.categories.announcements.files) || 0)) + ' ไฟล์</div></div>' +
               '</div>'
             : '') +
-        '</div>' +
-      '</div>';
+        '</div>';
+    }
 
-    document.getElementById('btnToggleRegOpen').onclick = async function () {
-      try { const res = await apiCall('save_admin_settings', { registrationOpen: !state.registrationOpen }); showToast(res.message); renderAll(); }
-      catch (err) { showToast(err.message, 'error'); }
-    };
+    main.innerHTML = '<div class="stack">' + headerBannerHtml + sectionHtml + '</div>';
+
+    if (document.getElementById('btnToggleRegOpen')) {
+      document.getElementById('btnToggleRegOpen').onclick = async function () {
+        try { const res = await apiCall('save_admin_settings', { registrationOpen: !state.registrationOpen }); showToast(res.message); renderAll(); }
+        catch (err) { showToast(err.message, 'error'); }
+      };
+    }
     if (document.getElementById('btnToggleNewsTicker')) {
       document.getElementById('btnToggleNewsTicker').onclick = async function () {
         const cur = state.newsTicker || { enabled: true, text: '' };
@@ -4303,6 +4902,184 @@
         } catch (err) { showToast(err.message, 'error'); }
       };
     }
+    if (document.getElementById('btnPermGoAnnouncements')) {
+      document.getElementById('btnPermGoAnnouncements').onclick = function () {
+        state.activeAdminSubmenu = 'announcements';
+        renderAll();
+      };
+    }
+    if (document.getElementById('btnToggleAnnBoardPerm')) {
+      document.getElementById('btnToggleAnnBoardPerm').onclick = async function () {
+        const nextEnabled = !(state.announcementBoard && state.announcementBoard.enabled !== false);
+        try {
+          await apiCall('save_admin_settings', { announcementBoardEnabled: nextEnabled });
+          showToast(nextEnabled ? 'เปิดแสดงกระดานประกาศหน้าแรกแล้ว' : 'ปิดการแสดงกระดานประกาศหน้าแรกแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+    if (document.getElementById('btnToggleAnnBoard')) {
+      document.getElementById('btnToggleAnnBoard').onclick = async function () {
+        const nextEnabled = !(state.announcementBoard && state.announcementBoard.enabled !== false);
+        try {
+          await apiCall('save_admin_settings', { announcementBoardEnabled: nextEnabled });
+          showToast(nextEnabled ? 'เปิดแสดงกระดานประกาศหน้าแรกแล้ว' : 'ปิดการแสดงกระดานประกาศหน้าแรกแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+    if (document.getElementById('admAnnTitle')) {
+      document.getElementById('admAnnTitle').oninput = function (e) { state.announcementForm.title = e.target.value; };
+    }
+    if (document.getElementById('admAnnDesc')) {
+      document.getElementById('admAnnDesc').oninput = function (e) { state.announcementForm.description = e.target.value; };
+    }
+    if (document.getElementById('admAnnVisible')) {
+      document.getElementById('admAnnVisible').onchange = function (e) { state.announcementForm.visible = Boolean(e.target.checked); };
+    }
+    if (document.getElementById('admAnnUrlInput')) {
+      document.getElementById('admAnnUrlInput').oninput = function (e) { state.announcementForm.mediaUrl = e.target.value; };
+      document.getElementById('admAnnUrlInput').onchange = function () { renderAll(); };
+    }
+    if (document.getElementById('btnAnnTypeImg')) {
+      document.getElementById('btnAnnTypeImg').onclick = function () {
+        if (state.announcementForm.mediaType !== 'image') {
+          state.announcementForm.mediaType = 'image';
+          state.announcementForm.mediaUrl = '';
+          renderAll();
+        }
+      };
+    }
+    if (document.getElementById('btnAnnTypeVid')) {
+      document.getElementById('btnAnnTypeVid').onclick = function () {
+        if (state.announcementForm.mediaType !== 'video') {
+          state.announcementForm.mediaType = 'video';
+          state.announcementForm.mediaUrl = '';
+          renderAll();
+        }
+      };
+    }
+    if (document.getElementById('btnCancelAnnEdit')) {
+      document.getElementById('btnCancelAnnEdit').onclick = function () {
+        state.announcementForm = { id: null, title: '', description: '', mediaType: 'image', mediaUrl: '', visible: true };
+        renderAll();
+      };
+    }
+    if (document.getElementById('admAnnImgUpload')) {
+      document.getElementById('admAnnImgUpload').onchange = async function (e) {
+        const f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!f) return;
+        state.announcementUploading = true;
+        renderAll();
+        try {
+          const url = await uploadImageFile(f, 'announcements', 1400, 0.88, state.announcementForm.mediaUrl || '');
+          state.announcementForm.mediaUrl = url;
+          showToast('อัปโหลดไฟล์รูปภาพประกาศเรียบร้อยแล้ว');
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          state.announcementUploading = false;
+          renderAll();
+        }
+      };
+    }
+    if (document.getElementById('admAnnVidUpload')) {
+      document.getElementById('admAnnVidUpload').onchange = async function (e) {
+        const f = e.target.files && e.target.files[0];
+        e.target.value = '';
+        if (!f) return;
+        state.announcementUploading = true;
+        renderAll();
+        try {
+          const url = await uploadAnnouncementVideoFile(f, state.announcementForm.mediaUrl || '');
+          state.announcementForm.mediaUrl = url;
+          showToast('อัปโหลดไฟล์วีดีโอประกาศเรียบร้อยแล้ว');
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          state.announcementUploading = false;
+          renderAll();
+        }
+      };
+    }
+    if (document.getElementById('admAnnForm')) {
+      document.getElementById('admAnnForm').onsubmit = async function (e) {
+        e.preventDefault();
+        const f = state.announcementForm;
+        if (!String(f.title || '').trim()) { showToast('กรุณากรอกหัวข้อประกาศ', 'error'); return; }
+        if (!String(f.mediaUrl || '').trim()) { showToast('กรุณาอัปโหลดไฟล์สื่อหรือระบุลิงก์ URL', 'error'); return; }
+        state.announcementSaving = true;
+        renderAll();
+        try {
+          const res = await apiCall('save_announcement', {
+            id: f.id,
+            title: String(f.title).trim(),
+            description: String(f.description || '').trim(),
+            mediaType: f.mediaType,
+            mediaUrl: String(f.mediaUrl).trim(),
+            visible: Boolean(f.visible),
+          });
+          state.announcementForm = { id: null, title: '', description: '', mediaType: 'image', mediaUrl: '', visible: true };
+          showToast(res.message);
+        } catch (err) {
+          showToast(err.message, 'error');
+        } finally {
+          state.announcementSaving = false;
+          renderAll();
+        }
+      };
+    }
+    main.querySelectorAll('.ann-move-btn').forEach(function (btn) {
+      btn.onclick = async function () {
+        try {
+          await apiCall('move_announcement', { id: btn.getAttribute('data-id'), direction: btn.getAttribute('data-dir') });
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.ann-vis-btn').forEach(function (btn) {
+      btn.onclick = async function () {
+        const nextVis = btn.getAttribute('data-visible') !== '1';
+        try {
+          const res = await apiCall('toggle_announcement_visibility', { id: btn.getAttribute('data-id'), visible: nextVis });
+          showToast(res.message);
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    });
+    main.querySelectorAll('.ann-edit-btn').forEach(function (btn) {
+      btn.onclick = function () {
+        const id = btn.getAttribute('data-id');
+        const found = (state.announcementBoard.items || []).find(function (x) { return x.id === id; });
+        if (!found) return;
+        state.announcementForm = {
+          id: found.id,
+          title: found.title,
+          description: found.description || '',
+          mediaType: found.mediaType === 'video' ? 'video' : 'image',
+          mediaUrl: found.mediaUrl,
+          visible: found.visible !== false,
+        };
+        renderAll();
+        scrollPageToTop();
+      };
+    });
+    main.querySelectorAll('.ann-del-btn').forEach(function (btn) {
+      btn.onclick = function () {
+        const id = btn.getAttribute('data-id');
+        openConfirmModal('ยืนยันลบประกาศ', 'ต้องการลบประกาศรายการนี้ออกจากกระดานประกาศใช่หรือไม่?', async function () {
+          try {
+            const res = await apiCall('delete_announcement', { id: id });
+            if (state.announcementForm.id === id) {
+              state.announcementForm = { id: null, title: '', description: '', mediaType: 'image', mediaUrl: '', visible: true };
+            }
+            showToast(res.message);
+            renderAll();
+          } catch (err) { showToast(err.message, 'error'); }
+        });
+      };
+    });
     main.querySelectorAll('.perm-toggle').forEach(function (btn) {
       btn.onclick = async function () {
         const k = btn.getAttribute('data-key');
@@ -4318,7 +5095,8 @@
         const bgKey = inp.getAttribute('data-key');
         const maxDim = bgKey === 'bannerBgUrl' ? 1920 : (bgKey === 'cardLogoUrl' ? 600 : 1600);
         try {
-          const uploadedUrl = await uploadImageFile(file, 'backgrounds', maxDim, 0.85);
+          const prevBgUrl = state.backgrounds[bgKey] || '';
+          const uploadedUrl = await uploadImageFile(file, 'backgrounds', maxDim, 0.85, prevBgUrl);
           const res = await apiCall('save_background', { key: bgKey, dataUrl: uploadedUrl });
           showToast(res.message); renderAll();
         } catch (err) { showToast(err.message, 'error'); }
@@ -4369,20 +5147,22 @@
       };
     });
 
-    document.getElementById('admSchForm').onsubmit = async function (e) {
-      e.preventDefault();
-      try {
-        const res = await apiCall('save_admin_school', {
-          id: state.editingSchoolId,
-          schoolCode: document.getElementById('admSchCode').value,
-          name: document.getElementById('admSchName').value,
-          director: document.getElementById('admSchDir').value,
-          phone: document.getElementById('admSchPhone').value,
-          password: document.getElementById('admSchPass').value,
-        });
-        state.editingSchoolId = null; showToast(res.message); renderAll();
-      } catch (err) { showToast(err.message, 'error'); }
-    };
+    if (document.getElementById('admSchForm')) {
+      document.getElementById('admSchForm').onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          const res = await apiCall('save_admin_school', {
+            id: state.editingSchoolId,
+            schoolCode: document.getElementById('admSchCode').value,
+            name: document.getElementById('admSchName').value,
+            director: document.getElementById('admSchDir').value,
+            phone: document.getElementById('admSchPhone').value,
+            password: document.getElementById('admSchPass').value,
+          });
+          state.editingSchoolId = null; showToast(res.message); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
     if (document.getElementById('btnCancelSchEdit')) document.getElementById('btnCancelSchEdit').onclick = function () { state.editingSchoolId = null; renderAll(); };
     main.querySelectorAll('.adm-sch-edit').forEach(function (b) { b.onclick = function () { state.editingSchoolId = b.getAttribute('data-id'); renderAll(); }; });
     main.querySelectorAll('.adm-sch-del').forEach(function (b) {
@@ -4395,48 +5175,68 @@
       };
     });
 
-    document.getElementById('admJdgComp').onchange = function (e) {
-      const c = getComp(e.target.value) || state.competitions[0];
-      document.getElementById('admJdgLvl').innerHTML = c.levels.map(function (l) { return '<option value="' + esc(l) + '">' + esc(l) + '</option>'; }).join('');
-    };
-    document.getElementById('admJdgPhotoFile').onchange = async function (e) {
-      const file = e.target.files && e.target.files[0];
-      if (!file) return;
-      try {
-        state.editingJudgePhotoDraft = await uploadImageFile(file, 'judges', 600, 0.85);
-        showToast('อัปโหลดรูปถ่ายกรรมการลงเซิร์ฟเวอร์เรียบร้อยแล้ว');
-        renderAll();
-      } catch (err) {
-        showToast(err.message, 'error');
-      }
-    };
-    if (document.getElementById('btnClearJdgPhoto')) {
-      document.getElementById('btnClearJdgPhoto').onclick = function () { state.editingJudgePhotoDraft = ''; renderAll(); };
+    if (document.getElementById('admJdgComp')) {
+      document.getElementById('admJdgComp').onchange = function (e) {
+        const c = getComp(e.target.value) || state.competitions[0];
+        document.getElementById('admJdgLvl').innerHTML = c.levels.map(function (l) { return '<option value="' + esc(l) + '">' + esc(l) + '</option>'; }).join('');
+      };
     }
-    document.getElementById('admJdgSchool').onchange = function (e) {
-      state.editingJudgeSchoolId = e.target.value;
-    };
-    document.getElementById('admJdgForm').onsubmit = async function (e) {
-      e.preventDefault();
-      try {
-        const res = await apiCall('save_admin_judge', {
-          id: state.editingJudgeId,
-          username: document.getElementById('admJdgUser').value,
-          password: document.getElementById('admJdgPass').value,
-          name: document.getElementById('admJdgName').value,
-          position: document.getElementById('admJdgPos').value,
-          competitionId: document.getElementById('admJdgComp').value,
-          level: document.getElementById('admJdgLvl').value,
-          schoolId: document.getElementById('admJdgSchool').value || '',
-          photoUrl: state.editingJudgePhotoDraft || '',
-        });
+    if (document.getElementById('admJdgPhotoFile')) {
+      document.getElementById('admJdgPhotoFile').onchange = async function (e) {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        try {
+          state.editingJudgePhotoDraft = await uploadImageFile(file, 'judges', 600, 0.85, state.editingJudgePhotoDraft || '');
+          showToast('อัปโหลดรูปถ่ายกรรมการลงเซิร์ฟเวอร์เรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      };
+    }
+    if (document.getElementById('btnClearJdgPhoto')) {
+      document.getElementById('btnClearJdgPhoto').onclick = function () {
+        if (state.editingJudgePhotoDraft) cleanupDraftUploads([state.editingJudgePhotoDraft]);
+        state.editingJudgePhotoDraft = '';
+        renderAll();
+      };
+    }
+    if (document.getElementById('admJdgSchool')) {
+      document.getElementById('admJdgSchool').onchange = function (e) {
+        state.editingJudgeSchoolId = e.target.value;
+      };
+    }
+    if (document.getElementById('admJdgForm')) {
+      document.getElementById('admJdgForm').onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          const res = await apiCall('save_admin_judge', {
+            id: state.editingJudgeId,
+            username: document.getElementById('admJdgUser').value,
+            password: document.getElementById('admJdgPass').value,
+            name: document.getElementById('admJdgName').value,
+            position: document.getElementById('admJdgPos').value,
+            competitionId: document.getElementById('admJdgComp').value,
+            level: document.getElementById('admJdgLvl').value,
+            schoolId: document.getElementById('admJdgSchool').value || '',
+            photoUrl: state.editingJudgePhotoDraft || '',
+          });
+          state.editingJudgeId = null;
+          state.editingJudgePhotoDraft = '';
+          state.editingJudgeSchoolId = '';
+          showToast(res.message); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+    if (document.getElementById('btnCancelJdgEdit')) {
+      document.getElementById('btnCancelJdgEdit').onclick = function () {
+        if (state.editingJudgePhotoDraft) cleanupDraftUploads([state.editingJudgePhotoDraft]);
         state.editingJudgeId = null;
         state.editingJudgePhotoDraft = '';
         state.editingJudgeSchoolId = '';
-        showToast(res.message); renderAll();
-      } catch (err) { showToast(err.message, 'error'); }
-    };
-    if (document.getElementById('btnCancelJdgEdit')) document.getElementById('btnCancelJdgEdit').onclick = function () { state.editingJudgeId = null; state.editingJudgePhotoDraft = ''; state.editingJudgeSchoolId = ''; renderAll(); };
+        renderAll();
+      };
+    }
     main.querySelectorAll('.adm-jdg-edit').forEach(function (b) {
       b.onclick = function () {
         const jId = b.getAttribute('data-id');
@@ -4457,20 +5257,22 @@
       };
     });
 
-    document.getElementById('admMgrForm').onsubmit = async function (e) {
-      e.preventDefault();
-      try {
-        const res = await apiCall('save_admin_manager', {
-          id: state.editingManagerId,
-          username: document.getElementById('admMgrUser').value,
-          password: document.getElementById('admMgrPass').value,
-          name: document.getElementById('admMgrName').value,
-          phone: document.getElementById('admMgrPhone').value,
-        });
-        state.editingManagerId = null;
-        showToast(res.message); renderAll();
-      } catch (err) { showToast(err.message, 'error'); }
-    };
+    if (document.getElementById('admMgrForm')) {
+      document.getElementById('admMgrForm').onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          const res = await apiCall('save_admin_manager', {
+            id: state.editingManagerId,
+            username: document.getElementById('admMgrUser').value,
+            password: document.getElementById('admMgrPass').value,
+            name: document.getElementById('admMgrName').value,
+            phone: document.getElementById('admMgrPhone').value,
+          });
+          state.editingManagerId = null;
+          showToast(res.message); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
     if (document.getElementById('btnCancelMgrEdit')) document.getElementById('btnCancelMgrEdit').onclick = function () { state.editingManagerId = null; renderAll(); };
     main.querySelectorAll('.adm-mgr-edit').forEach(function (b) {
       b.onclick = function () { state.editingManagerId = b.getAttribute('data-id'); renderAll(); };
@@ -4485,20 +5287,22 @@
       };
     });
 
-    document.getElementById('admRegUserForm').onsubmit = async function (e) {
-      e.preventDefault();
-      try {
-        const res = await apiCall('save_admin_registrar', {
-          id: state.editingRegistrarId,
-          username: document.getElementById('admRegUser').value,
-          password: document.getElementById('admRegPass').value,
-          name: document.getElementById('admRegName').value,
-          phone: document.getElementById('admRegPhone').value,
-        });
-        state.editingRegistrarId = null;
-        showToast(res.message); renderAll();
-      } catch (err) { showToast(err.message, 'error'); }
-    };
+    if (document.getElementById('admRegUserForm')) {
+      document.getElementById('admRegUserForm').onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          const res = await apiCall('save_admin_registrar', {
+            id: state.editingRegistrarId,
+            username: document.getElementById('admRegUser').value,
+            password: document.getElementById('admRegPass').value,
+            name: document.getElementById('admRegName').value,
+            phone: document.getElementById('admRegPhone').value,
+          });
+          state.editingRegistrarId = null;
+          showToast(res.message); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
     if (document.getElementById('btnCancelRegUserEdit')) document.getElementById('btnCancelRegUserEdit').onclick = function () { state.editingRegistrarId = null; renderAll(); };
     main.querySelectorAll('.adm-regu-edit').forEach(function (b) {
       b.onclick = function () { state.editingRegistrarId = b.getAttribute('data-id'); renderAll(); };
@@ -4513,20 +5317,32 @@
       };
     });
 
-    document.getElementById('admCredForm').onsubmit = async function (e) {
-      e.preventDefault();
-      try {
-        const res = await apiCall('save_admin_settings', {
-          adminCredentials: {
-            currentPass: document.getElementById('admCurPass').value,
-            newUsername: document.getElementById('admNewUser').value,
-            newDisplayName: document.getElementById('admNewDisplay').value,
-            newPass: document.getElementById('admNewPass').value,
-          },
-        });
-        showToast(res.message); renderAll();
-      } catch (err) { showToast(err.message, 'error'); }
-    };
+    if (document.getElementById('admCredForm')) {
+      document.getElementById('admCredForm').onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          const res = await apiCall('save_admin_settings', {
+            adminCredentials: {
+              currentPass: document.getElementById('admCurPass').value,
+              newUsername: document.getElementById('admNewUser').value,
+              newDisplayName: document.getElementById('admNewDisplay').value,
+              newPass: document.getElementById('admNewPass').value,
+            },
+          });
+          showToast(res.message); renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+
+    if (document.getElementById('btnCleanupUnusedUploads')) {
+      document.getElementById('btnCleanupUnusedUploads').onclick = async function () {
+        try {
+          const res = await apiCall('cleanup_unused_uploads', {});
+          showToast(res.message);
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
 
     const restoreBtn = document.getElementById('btnRestoreBackup');
     const restoreFileInp = document.getElementById('admRestoreBackupFile');
@@ -4591,7 +5407,9 @@
     const ownSchool = jdg.schoolId ? getSchool(jdg.schoolId) : null;
 
     const baseRegs = state.registrations.filter(function (r) { return r.competitionId === jdg.competitionId && r.level === jdg.level; });
-    const rankedList = isTwoRound ? buildCompetitionRankedList(jdg.competitionId, jdg.level) : [];
+    const allRankedForLevel = buildCompetitionRankedList(jdg.competitionId, jdg.level);
+    const top5Ties = detectTop5Ties(allRankedForLevel);
+    const rankedList = isTwoRound ? allRankedForLevel : [];
     const qualRankMap = {};
     rankedList.forEach(function (e) {
       if (e.qualifyingRank !== null) qualRankMap[e.reg.id] = e.qualifyingRank;
@@ -4703,9 +5521,27 @@
             : '<span class="badge badge-slate">คัดเลือกอันดับที่ ' + qRank + ' (ไม่เข้าเกณฑ์ 1–10)</span> ')
         : '';
 
+      const tiedGroup = top5Ties.tiedByRegId[reg.id] || null;
+      const savedTieNote = String(state.tieBreakNotes[reg.id] || '');
+      const draftTieNote = Object.prototype.hasOwnProperty.call(state.tieNoteDrafts, reg.id)
+        ? state.tieNoteDrafts[reg.id]
+        : savedTieNote;
+
       const cardBgStyle = isAbsent
         ? 'opacity:0.65;background:#fff1f2;'
-        : (isRecused ? 'background:#fffbeb;border-color:#fde68a;' : '');
+        : (isRecused ? 'background:#fffbeb;border-color:#fde68a;' : (tiedGroup ? 'background:#fff1f2;border-color:#fda4af;' : ''));
+
+      const cardTieNoteHtml = (!isAbsent && (tiedGroup || savedTieNote !== ''))
+        ? '<div style="margin-top:8px;padding:10px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;" class="stack-sm">' +
+            '<div style="font-size:12px;font-weight:800;color:#78350f;">📝 หมายเหตุการตัดสิน (สำหรับทีมที่คะแนนลำดับที่ 1–5 เท่ากัน)</div>' +
+            (isChairman && !isApproved
+              ? '<div class="row-wrap" style="gap:8px;">' +
+                  '<input type="text" maxlength="500" class="input jdg-tie-note-inp" data-reg="' + esc(reg.id) + '" style="flex:1;min-width:200px;" value="' + esc(draftTieNote) + '" placeholder="ระบุเหตุผล/ผลการตัดสินชี้ขาดของประธานกรรมการตัดสิน..." />' +
+                  '<button type="button" class="btn btn-amber btn-xs jdg-save-tie-note" data-reg="' + esc(reg.id) + '">💾 บันทึกหมายเหตุ</button>' +
+                '</div>'
+              : '<div style="font-size:12.5px;font-weight:600;color:#78350f;">' + esc(savedTieNote || 'รอประธานกรรมการตัดสินระบุหมายเหตุและจัดลำดับ 1–5') + '</div>') +
+          '</div>'
+        : '';
 
       return '<div class="card stack-sm" style="' + cardBgStyle + '">' +
         '<div class="row-between">' +
@@ -4715,6 +5551,7 @@
                 ? '<span class="badge badge-emerald">ลงทะเบียนรายงานตัวแล้ว</span> '
                 : '<span class="badge badge-slate">ยังไม่รายงานตัว</span> ')
             : '') +
+          (tiedGroup ? '<span class="badge badge-rose">⚠️ คะแนนลำดับ 1–5 เท่ากัน (' + esc(tiedGroup.scoreText) + ')</span> ' : '') +
           (isTwoRound ? '<span class="badge badge-amber">' + esc(activeRoundLabel) + '</span> ' : '') +
           qualRankBadge +
           (isOwnSchool ? '<span class="badge badge-amber">🏫 ทีมโรงเรียนของตน</span> ' : '') +
@@ -4736,8 +5573,53 @@
           '</div>' +
         '</div>' +
         inputsHtml +
+        cardTieNoteHtml +
       '</div>';
     }).join('');
+
+    const tieAlertPanelHtml = (top5Ties.hasTop5Tie && !isApproved)
+      ? '<div class="card stack-sm" style="background:#fff1f2;border:2px solid #fda4af;color:#881337;">' +
+          '<div class="row-between">' +
+            '<div>' +
+              '<h3 style="margin:0;color:#881337;">⚠️ ' + (isChairman ? 'แจ้งเตือนประธานกรรมการตัดสิน: พบคะแนนลำดับที่ 1–5 เท่ากัน!' : 'แจ้งเตือน: พบคะแนนลำดับที่ 1–5 เท่ากัน (รอประธานกรรมการตัดสินจัดลำดับ 1–5)') + '</h3>' +
+              '<p style="margin:4px 0 0;font-size:12.5px;line-height:1.5;color:#9f1239;">' +
+                (isChairman
+                  ? 'กรุณาพิจารณาตัดสินและปรับคะแนนให้ลำดับที่ 1–5 มีคะแนนไม่เท่ากันทุกทีม พร้อมระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันด้านล่าง (ระบบจะไม่อนุญาตให้แจ้งเสร็จสมบูรณ์จนกว่าคะแนนลำดับ 1–5 จะไม่เท่ากัน)'
+                  : 'ขณะนี้มีทีมในลำดับที่ 1–5 ได้คะแนนรวมเท่ากัน ระบบได้แจ้งประธานกรรมการตัดสินเพื่อจัดลำดับ 1–5 ให้คะแนนไม่เท่ากันและบันทึกหมายเหตุการตัดสินแล้ว') +
+              '</p>' +
+            '</div>' +
+            '<span class="badge badge-rose">พบ ' + top5Ties.groups.length + ' กลุ่มที่คะแนนเท่ากัน</span>' +
+          '</div>' +
+          top5Ties.groups.map(function (grp) {
+            return '<div class="card-compact stack-sm" style="background:#fff;border-color:#fecdd3;">' +
+              '<div class="row-between" style="font-size:12.5px;font-weight:800;color:#881337;border-bottom:1px solid #ffe4e6;padding-bottom:6px;">' +
+                '<span>คะแนนเท่ากันที่ <strong style="color:#e11d48;">' + esc(grp.scoreText) + '</strong> คะแนน (อันดับที่ ' + esc(grp.ranks.join(', ')) + ')</span>' +
+                '<span class="badge badge-amber">จำนวน ' + grp.entries.length + ' ทีม</span>' +
+              '</div>' +
+              grp.entries.map(function (entry) {
+                const sch = getSchool(entry.reg.schoolId);
+                const savedTieNote = String(state.tieBreakNotes[entry.reg.id] || '');
+                const draftTieNote = Object.prototype.hasOwnProperty.call(state.tieNoteDrafts, entry.reg.id)
+                  ? state.tieNoteDrafts[entry.reg.id]
+                  : savedTieNote;
+                const roundAttr = (isTwoRound && entry.roundGroup === 'final_top10') ? 'final' : '';
+                return '<div style="padding:8px 10px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;" class="stack-sm">' +
+                  '<div class="row-between">' +
+                    '<div style="font-size:12.5px;"><strong>' + esc(sch ? sch.name : '-') + '</strong> • ' + esc((entry.reg.students || []).map(function (s) { return s.name; }).join(', ') || '-') + '</div>' +
+                    '<button type="button" class="btn btn-sky btn-xs jdg-jump-tie-team" data-school="' + esc(entry.reg.schoolId) + '" data-reg="' + esc(entry.reg.id) + '" data-round="' + esc(roundAttr) + '">✏ ไปที่ทีมนี้ / แก้ไขคะแนน</button>' +
+                  '</div>' +
+                  (isChairman
+                    ? '<div class="row-wrap" style="gap:6px;">' +
+                        '<input type="text" maxlength="500" class="input jdg-tie-note-inp" data-reg="' + esc(entry.reg.id) + '" style="flex:1;min-width:200px;" value="' + esc(draftTieNote) + '" placeholder="ระบุหมายเหตุการตัดสินสำหรับทีมนี้..." />' +
+                        '<button type="button" class="btn btn-amber btn-xs jdg-save-tie-note" data-reg="' + esc(entry.reg.id) + '">💾 บันทึกหมายเหตุ</button>' +
+                      '</div>'
+                    : (savedTieNote ? '<div style="font-size:12px;color:#92400e;font-weight:600;">หมายเหตุการตัดสิน: ' + esc(savedTieNote) + '</div>' : '')) +
+                '</div>';
+              }).join('') +
+            '</div>';
+          }).join('') +
+        '</div>'
+      : '';
 
     const statusBannersHtml =
       (isApproved
@@ -4745,7 +5627,8 @@
         : '') +
       (!isApproved && isJudgeCompleted
         ? '<div class="card" style="border-color:#a7f3d0;background:#ecfdf5;color:#065f46;"><strong>✓ ประธานกรรมการตัดสินได้แจ้งการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบแล้ว</strong> (รอผู้ดูแลระบบตรวจสอบและอนุมัติผลคะแนน)</div>'
-        : '');
+        : '') +
+      tieAlertPanelHtml;
 
     const roundSwitcherHtml = isTwoRound
       ? '<div class="card row-between" style="border-color:#fde68a;background:#fffbeb;">' +
@@ -4898,12 +5781,45 @@
 
     if (isChairman && document.getElementById('btnToggleChairmanComplete')) {
       document.getElementById('btnToggleChairmanComplete').onclick = async function () {
+        const nextCompleted = !isJudgeCompleted;
+        if (nextCompleted && top5Ties.hasTop5Tie) {
+          showToast('พบคะแนนลำดับที่ 1–5 เท่ากัน กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันก่อนแจ้งเสร็จสมบูรณ์', 'error');
+          return;
+        }
         try {
-          const res = await apiCall('toggle_judge_complete', { completed: !isJudgeCompleted });
+          const res = await apiCall('toggle_judge_complete', { completed: nextCompleted });
           showToast(res.message); renderAll();
         } catch (err) { showToast(err.message, 'error'); }
       };
     }
+
+    main.querySelectorAll('.jdg-jump-tie-team').forEach(function (btn) {
+      btn.onclick = function () {
+        const targetRound = btn.getAttribute('data-round');
+        const schId = btn.getAttribute('data-school') || 'all';
+        const rId = btn.getAttribute('data-reg');
+        if (isTwoRound && targetRound === 'final' && state.judgeScoringRound !== 'final') {
+          state.judgeScoringRound = 'final';
+          initJudgeDrafts('final');
+        }
+        state.judgeScoringSchoolFilter = schId;
+        if (rId) state.unlockedScoreCards[rId] = true;
+        renderAll();
+      };
+    });
+
+    main.querySelectorAll('.jdg-tie-note-inp').forEach(function (inp) {
+      inp.oninput = function () {
+        state.tieNoteDrafts[inp.getAttribute('data-reg')] = inp.value;
+      };
+    });
+
+    main.querySelectorAll('.jdg-save-tie-note').forEach(function (btn) {
+      btn.onclick = function () {
+        const rId = btn.getAttribute('data-reg');
+        void saveTieBreakNote(rId);
+      };
+    });
 
     function openUncheckedModalForReg(regId) {
       const target = regs.find(function (x) { return x.id === regId; });
@@ -5367,6 +6283,7 @@
           if (state.activeMenu === 'judge-scoring') initJudgeDrafts();
           if (isModal) closeLoginModal();
           renderAll();
+          scrollPageToTop();
         } catch (err) {
           state.loginModalError = err.message || 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง';
           showToast(state.loginModalError, 'error');
@@ -5411,6 +6328,7 @@
           state.activeMenu = 'register';
           if (isModal) closeLoginModal();
           renderAll();
+          scrollPageToTop();
         } catch (err) {
           state.loginModalError = err.message || 'ไม่สามารถสมัครสมาชิกโรงเรียนได้';
           showToast(state.loginModalError, 'error');
@@ -5644,6 +6562,30 @@
       }
     }
   });
+  function syncSidebarBounds() {
+    const sidebarEl = document.getElementById('appSidebar');
+    if (!sidebarEl) return;
+    if (window.innerWidth < 1024 || !state.desktopSidebarOpen) {
+      sidebarEl.style.removeProperty('--sidebar-sticky-top');
+      sidebarEl.style.removeProperty('--sidebar-offset');
+      return;
+    }
+    const topbarEl = document.querySelector('.topbar');
+    const headerHeight = topbarEl ? Math.ceil(topbarEl.getBoundingClientRect().height) : 65;
+    const rect = sidebarEl.getBoundingClientRect();
+    const visibleTop = Math.max(headerHeight, Math.min(window.innerHeight - 160, Math.round(rect.top)));
+    sidebarEl.style.setProperty('--sidebar-sticky-top', headerHeight + 'px');
+    sidebarEl.style.setProperty('--sidebar-offset', visibleTop + 'px');
+  }
+
+  let sidebarSyncRafId = 0;
+  function scheduleSidebarBoundsSync() {
+    if (sidebarSyncRafId) cancelAnimationFrame(sidebarSyncRafId);
+    sidebarSyncRafId = requestAnimationFrame(syncSidebarBounds);
+  }
+  window.addEventListener('scroll', scheduleSidebarBoundsSync, { passive: true });
+  window.addEventListener('resize', scheduleSidebarBoundsSync, { passive: true });
+
   document.getElementById('btnMobileMenu').onclick = function () { state.mobileMenuOpen = !state.mobileMenuOpen; renderLayoutChrome(); };
   document.getElementById('mobileOverlay').onclick = function () { state.mobileMenuOpen = false; renderLayoutChrome(); };
   document.getElementById('btnDesktopSidebar').onclick = function () { state.desktopSidebarOpen = !state.desktopSidebarOpen; renderLayoutChrome(); };
@@ -5763,7 +6705,11 @@
 
   let lastAdminPollAt = 0;
   async function pollAdminNotifications() {
-    if (!state.authSession || state.authSession.role !== 'admin') return;
+    if (!state.authSession) return;
+    const isAdminPoll = state.authSession.role === 'admin';
+    const curJdg = state.authSession.role === 'judge' ? getCurrentJudge() : null;
+    const isChairmanJudgePoll = Boolean(curJdg && isChairmanJudgePosition(curJdg.position));
+    if (!isAdminPoll && !isChairmanJudgePoll) return;
     if (document.visibilityState !== 'visible') return;
     const now = Date.now();
     if (now - lastAdminPollAt < 4000) return;
@@ -5775,9 +6721,10 @@
       });
       if (!resp.ok) return;
       const data = await resp.json();
-      if (data && data.ok && data.state && data.state.authSession && data.state.authSession.role === 'admin') {
+      if (data && data.ok && data.state && data.state.authSession && data.state.authSession.role === state.authSession.role) {
         applyServerState(data.state);
         checkAdminNewCompletedNotifications();
+        checkChairmanTop5TieNotification();
         renderTopbarAdminNotif();
       }
     } catch (_err) {

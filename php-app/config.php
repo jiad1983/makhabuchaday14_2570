@@ -10,7 +10,7 @@ define('EVENT_DATE_TH', 'วันพุธที่ 17 กุมภาพัน
 define('EVENT_TITLE_TH', 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570');
 define('EVENT_VENUE_TH', 'วัดหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
 
-define('UPLOAD_CATEGORIES', ['students', 'coaches', 'judges', 'backgrounds', 'documents']);
+define('UPLOAD_CATEGORIES', ['students', 'coaches', 'judges', 'backgrounds', 'documents', 'announcements']);
 define('DOCUMENT_KEYS', ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation', 'manual']);
 
 function getDefaultDocuments(): array
@@ -126,6 +126,80 @@ function mergeNewsTicker($raw): array
     return [
         'enabled' => $enabled,
         'text' => $text,
+    ];
+}
+
+function sanitizePhpAnnouncementUrl($rawUrl, string $mediaType): string
+{
+    $trimmed = trim((string)($rawUrl ?? ''));
+    if ($trimmed === '') {
+        return '';
+    }
+    if (preg_match('/["\'<>`\\\\]/', $trimmed) || preg_match('/^(javascript|data|vbscript|file):/i', $trimmed)) {
+        return '';
+    }
+    if ($mediaType === 'image') {
+        if (preg_match('/^\/?(uploads\/announcements\/[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp))$/i', $trimmed, $m)) {
+            return $m[1];
+        }
+    } else {
+        if (preg_match('/^\/?(uploads\/announcements\/[a-zA-Z0-9_\-]+\.(mp4|webm|mov|m4v))$/i', $trimmed, $m)) {
+            return $m[1];
+        }
+    }
+    if (preg_match('/^https?:\/\/\S+$/i', $trimmed)) {
+        $parts = @parse_url($trimmed);
+        if (is_array($parts) && !empty($parts['scheme']) && in_array(strtolower((string)$parts['scheme']), ['http', 'https'], true) && !empty($parts['host'])) {
+            return $trimmed;
+        }
+    }
+    return '';
+}
+
+function getDefaultAnnouncementBoard(): array
+{
+    return [
+        'enabled' => true,
+        'items' => [],
+    ];
+}
+
+function mergeAnnouncementBoard($raw): array
+{
+    $def = getDefaultAnnouncementBoard();
+    if (!is_array($raw)) {
+        return $def;
+    }
+    $enabled = array_key_exists('enabled', $raw) ? (bool)$raw['enabled'] : true;
+    $rawItems = is_array($raw['items'] ?? null) ? $raw['items'] : [];
+    $items = [];
+    foreach ($rawItems as $it) {
+        if (!is_array($it)) {
+            continue;
+        }
+        $id = trim((string)($it['id'] ?? ''));
+        $titleRaw = trim((string)($it['title'] ?? ''));
+        $title = function_exists('mb_substr') ? mb_substr($titleRaw, 0, 180, 'UTF-8') : substr($titleRaw, 0, 180);
+        $descRaw = trim((string)($it['description'] ?? ''));
+        $description = function_exists('mb_substr') ? mb_substr($descRaw, 0, 600, 'UTF-8') : substr($descRaw, 0, 600);
+        $mediaType = (($it['mediaType'] ?? '') === 'video') ? 'video' : 'image';
+        $mediaUrl = sanitizePhpAnnouncementUrl($it['mediaUrl'] ?? '', $mediaType);
+        if ($id === '' || $title === '' || $mediaUrl === '') {
+            continue;
+        }
+        $items[] = [
+            'id' => $id,
+            'title' => $title,
+            'description' => $description,
+            'mediaType' => $mediaType,
+            'mediaUrl' => $mediaUrl,
+            'visible' => array_key_exists('visible', $it) ? (bool)$it['visible'] : true,
+            'createdAt' => trim((string)($it['createdAt'] ?? '')) ?: gmdate('c'),
+        ];
+    }
+    return [
+        'enabled' => $enabled,
+        'items' => $items,
     ];
 }
 
@@ -404,6 +478,7 @@ function getDbDefaults(): array
         ],
         'registrationOpen' => true,
         'newsTicker' => getDefaultNewsTicker(),
+        'announcementBoard' => getDefaultAnnouncementBoard(),
         'menuPermissions' => [
             'student-card' => true,
             'coach-card' => true,
@@ -436,6 +511,7 @@ function getDbDefaults(): array
         'evalMeta' => [],
         'absentRegs' => [],
         'recusedJudges' => [],
+        'tieBreakNotes' => [],
         'customCriteriaByComp' => $criteriaMap,
     ];
 }
@@ -466,6 +542,7 @@ function createInitialDb(): array
         ],
         'registrationOpen' => true,
         'newsTicker' => getDefaultNewsTicker(),
+        'announcementBoard' => getDefaultAnnouncementBoard(),
         'menuPermissions' => [
             'student-card' => true,
             'coach-card' => true,
@@ -658,6 +735,7 @@ function createInitialDb(): array
         ],
         'absentRegs' => new stdClass(),
         'recusedJudges' => new stdClass(),
+        'tieBreakNotes' => new stdClass(),
         'customCriteriaByComp' => $criteriaMap,
         'managers' => [],
         'registrars' => [],
@@ -707,6 +785,7 @@ function hydrateDbShape(array $decoded): array
     $decoded['backgrounds'] = array_merge($defaults['backgrounds'], is_array($decoded['backgrounds'] ?? null) ? $decoded['backgrounds'] : []);
     $decoded['documents'] = mergeDocumentsMap(is_array($decoded['documents'] ?? null) ? $decoded['documents'] : []);
     $decoded['newsTicker'] = mergeNewsTicker($decoded['newsTicker'] ?? null);
+    $decoded['announcementBoard'] = mergeAnnouncementBoard($decoded['announcementBoard'] ?? null);
     if (!isset($decoded['registrationOpen'])) {
         $decoded['registrationOpen'] = true;
     } else {
@@ -717,7 +796,7 @@ function hydrateDbShape(array $decoded): array
             $decoded[$arrKey] = $defaults[$arrKey];
         }
     }
-    foreach (['scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'customCriteriaByComp'] as $objKey) {
+    foreach (['scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'customCriteriaByComp'] as $objKey) {
         if (!isset($decoded[$objKey]) || !is_array($decoded[$objKey])) {
             $decoded[$objKey] = $defaults[$objKey];
         }
@@ -753,6 +832,7 @@ function loadDb(): array
             'adminCredentials' => $sys['adminCredentials'] ?? null,
             'registrationOpen' => $sys['registrationOpen'] ?? true,
             'newsTicker' => $sys['newsTicker'] ?? null,
+            'announcementBoard' => $sys['announcementBoard'] ?? null,
             'menuPermissions' => $sys['menuPermissions'] ?? [],
             'backgrounds' => $sys['backgrounds'] ?? [],
             'documents' => $sys['documents'] ?? [],
@@ -770,6 +850,7 @@ function loadDb(): array
             'evalMeta' => is_array($scoreBundle['evalMeta'] ?? null) ? $scoreBundle['evalMeta'] : [],
             'absentRegs' => is_array($scoreBundle['absentRegs'] ?? null) ? $scoreBundle['absentRegs'] : [],
             'recusedJudges' => is_array($scoreBundle['recusedJudges'] ?? null) ? $scoreBundle['recusedJudges'] : [],
+            'tieBreakNotes' => is_array($scoreBundle['tieBreakNotes'] ?? null) ? $scoreBundle['tieBreakNotes'] : [],
             'customCriteriaByComp' => is_array($criteria) ? $criteria : [],
         ];
         return hydrateDbShape($combined);
@@ -793,7 +874,7 @@ function loadDb(): array
 
 function normalizeJsonMaps(array $db): array
 {
-    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'documents', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'customCriteriaByComp'];
+    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'documents', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'customCriteriaByComp'];
     foreach ($mapKeys as $k) {
         if (!isset($db[$k]) || (is_array($db[$k]) && count($db[$k]) === 0)) {
             $db[$k] = new stdClass();
@@ -815,6 +896,7 @@ function saveDb(array $db): bool
         'adminCredentials' => $normalized['adminCredentials'] ?? [],
         'registrationOpen' => (bool)($normalized['registrationOpen'] ?? true),
         'newsTicker' => mergeNewsTicker($normalized['newsTicker'] ?? null),
+        'announcementBoard' => mergeAnnouncementBoard($normalized['announcementBoard'] ?? null),
         'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
         'backgrounds' => $asObj($normalized['backgrounds'] ?? []),
         'documents' => $asObj($normalized['documents'] ?? getDefaultDocuments()),
@@ -828,6 +910,7 @@ function saveDb(array $db): bool
         'evalMeta' => $asObj($normalized['evalMeta'] ?? []),
         'absentRegs' => $asObj($normalized['absentRegs'] ?? []),
         'recusedJudges' => $asObj($normalized['recusedJudges'] ?? []),
+        'tieBreakNotes' => $asObj($normalized['tieBreakNotes'] ?? []),
     ];
 
     $ok = writeJsonFileAtomic($store['system'], $systemDoc)
@@ -1135,6 +1218,25 @@ function buildClientPayload(array $db, array $auth): array
         ],
         'registrationOpen' => (bool)($db['registrationOpen'] ?? true),
         'newsTicker' => mergeNewsTicker($db['newsTicker'] ?? null),
+        'announcementBoard' => (static function () use ($db, $role) {
+            $board = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+            if ($role === 'admin') {
+                return $board;
+            }
+            if (empty($board['enabled'])) {
+                return ['enabled' => false, 'items' => []];
+            }
+            $visibleItems = [];
+            foreach ($board['items'] as $it) {
+                if (!empty($it['visible'])) {
+                    $visibleItems[] = $it;
+                }
+            }
+            return [
+                'enabled' => true,
+                'items' => $visibleItems,
+            ];
+        })(),
         'menuPermissions' => $asObj($db['menuPermissions'] ?? []),
         'backgrounds' => $asObj($db['backgrounds'] ?? []),
         'documents' => (static function () use ($db, $role) {
@@ -1172,6 +1274,7 @@ function buildClientPayload(array $db, array $auth): array
         'evalMeta' => $asObj($db['evalMeta'] ?? []),
         'absentRegs' => $asObj($db['absentRegs'] ?? []),
         'recusedJudges' => $asObj($db['recusedJudges'] ?? []),
+        'tieBreakNotes' => $asObj($db['tieBreakNotes'] ?? []),
         'customCriteriaByComp' => $asObj($db['customCriteriaByComp'] ?? []),
         'storageStats' => $role === 'admin' ? getStorageStats($db) : null,
     ];

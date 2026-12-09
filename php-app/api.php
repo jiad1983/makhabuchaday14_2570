@@ -62,6 +62,229 @@ function isChairmanJudgePosition(string $position): bool
     return strpos($position, 'ประธาน') !== false && strpos($position, 'รองประธาน') === false;
 }
 
+function calcPhpNormalizedAvg100($scoresObj, $recusedMap): array
+{
+    if (!is_array($scoresObj) || count($scoresObj) === 0) {
+        return ['average100' => 0.0, 'judgeCount' => 0];
+    }
+    $vals = [];
+    foreach ($scoresObj as $jid => $v) {
+        if (!empty($recusedMap[(string)$jid])) {
+            continue;
+        }
+        if (is_numeric($v) && !is_nan((float)$v)) {
+            $vals[] = (float)$v;
+        }
+    }
+    if (count($vals) === 0) {
+        return ['average100' => 0.0, 'judgeCount' => 0];
+    }
+    $avg = round(array_sum($vals) / count($vals), 2);
+    return ['average100' => $avg, 'judgeCount' => count($vals)];
+}
+
+function computePhpTop5Ties(array $db, string $compId, string $level): array
+{
+    $normLevel = trim($level);
+    $levelRegs = [];
+    foreach (($db['registrations'] ?? []) as $r) {
+        if (($r['competitionId'] ?? '') === $compId && trim((string)($r['level'] ?? '')) === $normLevel) {
+            $levelRegs[] = $r;
+        }
+    }
+    $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
+    $isDharmaQuiz = ($compId === 'comp-7');
+    $scoredEntries = [];
+
+    if (!$isTwoRound) {
+        $dharmaChairmanIds = [];
+        if ($isDharmaQuiz) {
+            foreach (($db['judges'] ?? []) as $j) {
+                if (($j['competitionId'] ?? '') === $compId
+                    && trim((string)($j['level'] ?? '')) === $normLevel
+                    && isChairmanJudgePosition((string)($j['position'] ?? ''))
+                ) {
+                    $dharmaChairmanIds[(string)$j['id']] = true;
+                }
+            }
+        }
+        $items = [];
+        foreach ($levelRegs as $idx => $reg) {
+            $regId = (string)($reg['id'] ?? '');
+            if (!empty($db['absentRegs'][$regId])) {
+                continue;
+            }
+            $recusedForReg = is_array($db['recusedJudges'][$regId] ?? null) ? $db['recusedJudges'][$regId] : [];
+            $rawScores = is_array($db['scores'][$regId] ?? null) ? $db['scores'][$regId] : [];
+            $filtered = [];
+            foreach ($rawScores as $jid => $val) {
+                $jidStr = (string)$jid;
+                if (!empty($recusedForReg[$jidStr])) {
+                    continue;
+                }
+                if ($isDharmaQuiz && !isset($dharmaChairmanIds[$jidStr])) {
+                    continue;
+                }
+                $filtered[$jidStr] = $val;
+            }
+            if ($isDharmaQuiz) {
+                $firstVal = null;
+                foreach ($filtered as $v) {
+                    if (is_numeric($v) && !is_nan((float)$v)) {
+                        $firstVal = round((float)$v, 2);
+                        break;
+                    }
+                }
+                if ($firstVal === null) {
+                    continue;
+                }
+                $items[] = ['reg' => $reg, 'idx' => $idx, 'score' => $firstVal];
+            } else {
+                $calc = calcPhpNormalizedAvg100($filtered, $recusedForReg);
+                if ($calc['judgeCount'] === 0) {
+                    continue;
+                }
+                $items[] = ['reg' => $reg, 'idx' => $idx, 'score' => $calc['average100']];
+            }
+        }
+        usort($items, static function ($a, $b) {
+            if ($b['score'] !== $a['score']) {
+                return ($b['score'] > $a['score']) ? 1 : -1;
+            }
+            return $a['idx'] <=> $b['idx'];
+        });
+        foreach ($items as $it) {
+            $scoredEntries[] = ['reg' => $it['reg'], 'score' => $it['score']];
+        }
+    } else {
+        $baseItems = [];
+        foreach ($levelRegs as $idx => $reg) {
+            $regId = (string)($reg['id'] ?? '');
+            $isAbsent = !empty($db['absentRegs'][$regId]);
+            $recusedForReg = is_array($db['recusedJudges'][$regId] ?? null) ? $db['recusedJudges'][$regId] : [];
+            $rs = is_array($db['roundScores'][$regId] ?? null) ? $db['roundScores'][$regId] : [];
+            $finalScores = $isAbsent ? [] : (is_array($rs['final'] ?? null) ? $rs['final'] : []);
+            $hasRoundStore = isset($db['roundScores'][$regId]) && is_array($db['roundScores'][$regId]);
+            if ($isAbsent) {
+                $qualScores = [];
+            } elseif (isset($rs['qualifying']) && is_array($rs['qualifying'])) {
+                $qualScores = $rs['qualifying'];
+            } elseif (!$hasRoundStore || count($finalScores) === 0) {
+                $qualScores = is_array($db['scores'][$regId] ?? null) ? $db['scores'][$regId] : [];
+            } else {
+                $qualScores = [];
+            }
+            $baseItems[] = [
+                'reg' => $reg,
+                'idx' => $idx,
+                'isAbsent' => $isAbsent,
+                'qualCalc' => calcPhpNormalizedAvg100($qualScores, $recusedForReg),
+                'finalCalc' => calcPhpNormalizedAvg100($finalScores, $recusedForReg),
+            ];
+        }
+        $qualifyingRanked = array_values(array_filter($baseItems, static function ($it) {
+            return !$it['isAbsent'] && $it['qualCalc']['judgeCount'] > 0;
+        }));
+        usort($qualifyingRanked, static function ($a, $b) {
+            if ($b['qualCalc']['average100'] !== $a['qualCalc']['average100']) {
+                return ($b['qualCalc']['average100'] > $a['qualCalc']['average100']) ? 1 : -1;
+            }
+            return $a['idx'] <=> $b['idx'];
+        });
+        $qRankMap = [];
+        foreach ($qualifyingRanked as $qIdx => $it) {
+            $qRankMap[(string)$it['reg']['id']] = $qIdx + 1;
+        }
+        $hasAnyQual = count($qualifyingRanked) > 0;
+
+        $finalTop10 = [];
+        $qualRest = [];
+        foreach ($baseItems as $it) {
+            if ($it['isAbsent']) {
+                continue;
+            }
+            $hasQual = $it['qualCalc']['judgeCount'] > 0;
+            $hasFinal = $it['finalCalc']['judgeCount'] > 0;
+            if (!$hasQual && !$hasFinal) {
+                continue;
+            }
+            $regId = (string)$it['reg']['id'];
+            $qRank = $qRankMap[$regId] ?? null;
+            $isTop10 = ($qRank !== null && $qRank <= 10) || (!$hasAnyQual && $hasFinal);
+            if ($isTop10) {
+                $finalTop10[] = [
+                    'reg' => $it['reg'],
+                    'idx' => $it['idx'],
+                    'score' => $hasFinal ? $it['finalCalc']['average100'] : $it['qualCalc']['average100'],
+                    'qualAvg' => $it['qualCalc']['average100'],
+                    'hasFinal' => $hasFinal ? 1 : 0,
+                ];
+            } else {
+                $qualRest[] = [
+                    'reg' => $it['reg'],
+                    'idx' => $it['idx'],
+                    'score' => $it['qualCalc']['average100'],
+                ];
+            }
+        }
+        usort($finalTop10, static function ($a, $b) {
+            if ($b['hasFinal'] !== $a['hasFinal']) {
+                return $b['hasFinal'] <=> $a['hasFinal'];
+            }
+            if ($b['score'] !== $a['score']) {
+                return ($b['score'] > $a['score']) ? 1 : -1;
+            }
+            if ($b['qualAvg'] !== $a['qualAvg']) {
+                return ($b['qualAvg'] > $a['qualAvg']) ? 1 : -1;
+            }
+            return $a['idx'] <=> $b['idx'];
+        });
+        usort($qualRest, static function ($a, $b) {
+            if ($b['score'] !== $a['score']) {
+                return ($b['score'] > $a['score']) ? 1 : -1;
+            }
+            return $a['idx'] <=> $b['idx'];
+        });
+        foreach (array_merge($finalTop10, $qualRest) as $it) {
+            $scoredEntries[] = ['reg' => $it['reg'], 'score' => $it['score']];
+        }
+    }
+
+    $schoolNameMap = [];
+    foreach (($db['schools'] ?? []) as $s) {
+        $schoolNameMap[(string)($s['id'] ?? '')] = (string)($s['name'] ?? 'ไม่ระบุโรงเรียน');
+    }
+
+    $groups = [];
+    foreach ($scoredEntries as $idx => $entry) {
+        $scoreText = number_format((float)$entry['score'], 2, '.', '');
+        $schId = (string)($entry['reg']['schoolId'] ?? '');
+        $schName = $schoolNameMap[$schId] ?? 'ไม่ระบุโรงเรียน';
+        if (!isset($groups[$scoreText])) {
+            $groups[$scoreText] = [
+                'scoreText' => $scoreText,
+                'firstIdx' => $idx,
+                'count' => 1,
+                'schoolNames' => [$schName],
+            ];
+        } else {
+            $groups[$scoreText]['count']++;
+            $groups[$scoreText]['schoolNames'][] = $schName;
+        }
+    }
+
+    $tieParts = [];
+    foreach ($groups as $grp) {
+        if ($grp['count'] >= 2 && $grp['firstIdx'] < 5) {
+            $tieParts[] = 'คะแนน ' . $grp['scoreText'] . ' (' . implode(', ', $grp['schoolNames']) . ')';
+        }
+    }
+    return [
+        'hasTop5Tie' => count($tieParts) > 0,
+        'summaryText' => implode('; ', $tieParts),
+    ];
+}
+
 function normalizeUploadCategory(string $category): string
 {
     $clean = strtolower(trim($category));
@@ -70,7 +293,7 @@ function normalizeUploadCategory(string $category): string
 
 function isSafeLocalUploadPath(string $path): bool
 {
-    return (bool)preg_match('/^uploads\/(?:(?:students|coaches|judges|backgrounds)\/)?[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp)$/i', trim($path));
+    return (bool)preg_match('/^uploads\/(?:(?:students|coaches|judges|backgrounds|announcements)\/)?[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|mp4|webm|mov|m4v)$/i', trim($path));
 }
 
 function saveValidatedBinaryImage(string $binary, string $category = 'students', string $prefix = 'img'): string
@@ -188,14 +411,131 @@ function saveValidatedBinaryDocument(string $binary, string $docKey): ?array
     ];
 }
 
+function detectPhpVideoFileType(string $binary): ?array
+{
+    $len = strlen($binary);
+    if ($len < 12 || $len > 50 * 1024 * 1024) {
+        return null;
+    }
+    if (ord($binary[0]) === 0x1A && ord($binary[1]) === 0x45 && ord($binary[2]) === 0xDF && ord($binary[3]) === 0xA3) {
+        return ['ext' => 'webm', 'mime' => 'video/webm'];
+    }
+    if (substr($binary, 4, 4) === 'ftyp') {
+        $brand = substr($binary, 8, 4);
+        if ($brand === 'qt  ') {
+            return ['ext' => 'mov', 'mime' => 'video/quicktime'];
+        }
+        if ($brand === 'M4V ') {
+            return ['ext' => 'm4v', 'mime' => 'video/x-m4v'];
+        }
+        return ['ext' => 'mp4', 'mime' => 'video/mp4'];
+    }
+    return null;
+}
+
+function saveValidatedBinaryVideo(string $binary): ?array
+{
+    $detected = detectPhpVideoFileType($binary);
+    if ($detected === null) {
+        return null;
+    }
+    ensureStorageDirs();
+    $filename = 'annv_' . bin2hex(random_bytes(8)) . '.' . $detected['ext'];
+    $targetDir = UPLOADS_DIR . DIRECTORY_SEPARATOR . 'announcements';
+    if (!is_dir($targetDir)) {
+        @mkdir($targetDir, 0755, true);
+    }
+    $targetPath = $targetDir . DIRECTORY_SEPARATOR . $filename;
+    if (@file_put_contents($targetPath, $binary, LOCK_EX) === false) {
+        return null;
+    }
+    return [
+        'fileUrl' => 'uploads/announcements/' . $filename,
+        'ext' => $detected['ext'],
+        'mimeType' => $detected['mime'],
+        'fileSize' => strlen($binary),
+    ];
+}
+
+function collectPhpActiveUploads(array $db): array
+{
+    $active = [];
+    $add = static function ($val) use (&$active): void {
+        if (!is_string($val)) {
+            return;
+        }
+        $trimmed = ltrim(trim($val), '/');
+        if ($trimmed !== '' && strpos($trimmed, 'uploads/') === 0) {
+            $active[$trimmed] = true;
+        }
+    };
+    foreach (($db['backgrounds'] ?? []) as $u) {
+        $add($u);
+    }
+    foreach (($db['documents'] ?? []) as $doc) {
+        if (is_array($doc)) {
+            $add($doc['fileUrl'] ?? '');
+        }
+    }
+    foreach (($db['announcementBoard']['items'] ?? []) as $ann) {
+        if (is_array($ann)) {
+            $add($ann['mediaUrl'] ?? '');
+        }
+    }
+    foreach (($db['judges'] ?? []) as $j) {
+        if (is_array($j)) {
+            $add($j['photoUrl'] ?? '');
+        }
+    }
+    foreach (($db['registrations'] ?? []) as $r) {
+        if (!is_array($r)) {
+            continue;
+        }
+        foreach (($r['students'] ?? []) as $st) {
+            if (is_array($st)) {
+                $add($st['photoUrl'] ?? '');
+            }
+        }
+        foreach (($r['coaches'] ?? []) as $co) {
+            if (is_array($co)) {
+                $add($co['photoUrl'] ?? '');
+            }
+        }
+    }
+    return $active;
+}
+
+function extractPhpUploadCategoryFromPath(string $path): ?string
+{
+    $trimmed = ltrim(trim($path), '/');
+    if (!preg_match('/^uploads\/(students|coaches|judges|backgrounds|announcements)\/[a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|mp4|webm|mov|m4v)$/i', $trimmed, $m)) {
+        return null;
+    }
+    return strtolower($m[1]);
+}
+
+function isPhpRoleAllowedForImageCategory(string $role, string $category): bool
+{
+    if ($category === 'backgrounds' || $category === 'announcements') {
+        return $role === 'admin';
+    }
+    if ($category === 'judges') {
+        return $role === 'admin' || $role === 'judge';
+    }
+    if ($category === 'students' || $category === 'coaches') {
+        return in_array($role, ['admin', 'manager', 'registrar', 'school'], true);
+    }
+    return false;
+}
+
 function deleteLocalUploadIfUnused(string $path, array $db): void
 {
     $trimmed = ltrim(trim($path), '/');
-    if (!preg_match('/^uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', $trimmed, $m)) {
+    if (!preg_match('/^uploads\/(?:(students|coaches|judges|backgrounds|documents|announcements)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf|mp4|webm|mov|m4v))$/i', $trimmed, $m)) {
         return;
     }
-    $encoded = json_encode($db, JSON_UNESCAPED_UNICODE);
-    if ($encoded !== false && strpos($encoded, $trimmed) !== false) {
+    $active = collectPhpActiveUploads($db);
+    if (isset($active[$trimmed])) {
         return;
     }
     $subDir = !empty($m[1]) ? (strtolower($m[1]) . DIRECTORY_SEPARATOR) : '';
@@ -204,6 +544,53 @@ function deleteLocalUploadIfUnused(string $path, array $db): void
     if ($full !== false && $baseReal !== false && strpos($full, $baseReal . DIRECTORY_SEPARATOR) === 0 && is_file($full)) {
         @unlink($full);
     }
+}
+
+function prunePhpOrphanPersonUploads(array $db, int $graceSeconds = 1800, bool $includeAllCategories = false): int
+{
+    $active = collectPhpActiveUploads($db);
+    $cats = $includeAllCategories
+        ? ['students', 'coaches', 'judges', 'backgrounds', 'documents', 'announcements']
+        : ['students', 'coaches', 'judges'];
+    $baseReal = realpath(UPLOADS_DIR);
+    if ($baseReal === false) {
+        return 0;
+    }
+    $now = time();
+    $removed = 0;
+    foreach ($cats as $cat) {
+        $dirPath = realpath(UPLOADS_DIR . DIRECTORY_SEPARATOR . $cat);
+        if ($dirPath === false || strpos($dirPath, $baseReal . DIRECTORY_SEPARATOR) !== 0 || !is_dir($dirPath)) {
+            continue;
+        }
+        $entries = @scandir($dirPath);
+        if (!is_array($entries)) {
+            continue;
+        }
+        foreach ($entries as $name) {
+            if ($name === '.' || $name === '..') {
+                continue;
+            }
+            $full = realpath($dirPath . DIRECTORY_SEPARATOR . $name);
+            if ($full === false || strpos($full, $dirPath . DIRECTORY_SEPARATOR) !== 0 || !is_file($full)) {
+                continue;
+            }
+            $rel = 'uploads/' . $cat . '/' . $name;
+            if (isset($active[$rel])) {
+                continue;
+            }
+            if ($graceSeconds > 0) {
+                $mtime = @filemtime($full);
+                if ($mtime !== false && ($now - $mtime) < $graceSeconds) {
+                    continue;
+                }
+            }
+            if (@unlink($full)) {
+                $removed += 1;
+            }
+        }
+    }
+    return $removed;
 }
 
 function safeStrLen(string $val): int
@@ -259,6 +646,11 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
             $urls[trim($doc['fileUrl'])] = true;
         }
     }
+    foreach (($db['announcementBoard']['items'] ?? []) as $ann) {
+        if (is_array($ann) && !empty($ann['mediaUrl']) && is_string($ann['mediaUrl'])) {
+            $urls[trim($ann['mediaUrl'])] = true;
+        }
+    }
     foreach (($db['judges'] ?? []) as $j) {
         if (!empty($j['photoUrl']) && is_string($j['photoUrl'])) {
             $urls[trim($j['photoUrl'])] = true;
@@ -293,7 +685,7 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
     $totalBytes = 0;
     $maxEmbedBytes = 32 * 1024 * 1024;
     foreach (array_keys($urls) as $rawUrl) {
-        if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', $rawUrl, $m)) {
+        if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents|announcements)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', $rawUrl, $m)) {
             continue;
         }
         $sub = !empty($m[1]) ? strtolower($m[1]) : '';
@@ -324,7 +716,7 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
 
 function restorePhpEmbeddedUploadEntry(string $rawKey, string $dataUrl): void
 {
-    if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', trim($rawKey), $m)) {
+    if (!preg_match('/^\/?uploads\/(?:(students|coaches|judges|backgrounds|documents|announcements)\/)?([a-zA-Z0-9_\-]+\.(png|jpg|jpeg|gif|webp|pdf))$/i', trim($rawKey), $m)) {
         return;
     }
     if (!preg_match('/^data:(application\/pdf|image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+\/=]+)$/i', trim($dataUrl), $dm)) {
@@ -558,8 +950,8 @@ if ($action === 'upload_image') {
         $rawCategory = (string)($bodyFallback['category'] ?? 'students');
     }
     $category = normalizeUploadCategory($rawCategory);
-    if ($category === 'backgrounds' && $role !== 'admin') {
-        jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะผู้ดูแลระบบเท่านั้นที่อัปโหลดภาพพื้นหลังได้']);
+    if (($category === 'backgrounds' || $category === 'announcements') && $role !== 'admin') {
+        jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะผู้ดูแลระบบเท่านั้นที่อัปโหลดภาพในหมวดนี้ได้']);
     }
     if ($category === 'judges' && !in_array($role, ['admin', 'judge'], true)) {
         jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์อัปโหลดภาพกรรมการ']);
@@ -568,7 +960,7 @@ if ($action === 'upload_image') {
         jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์อัปโหลดภาพผู้เข้าแข่งขันหรือครูผู้ฝึกสอน']);
     }
 
-    $prefixMap = ['students' => 'stu', 'coaches' => 'coach', 'judges' => 'jdg', 'backgrounds' => 'bg'];
+    $prefixMap = ['students' => 'stu', 'coaches' => 'coach', 'judges' => 'jdg', 'backgrounds' => 'bg', 'announcements' => 'ann'];
     $prefix = $prefixMap[$category] ?? 'img';
 
     $savedPath = '';
@@ -592,8 +984,19 @@ if ($action === 'upload_image') {
         $savedPath = saveValidatedImageDataUrl($dataUrl, $prefix, $category);
     }
 
+    $rawReplaceUrl = trim((string)($_POST['replaceUrl'] ?? ($bodyFallback['replaceUrl'] ?? '')));
     if ($savedPath === '') {
         jsonResponse(400, ['ok' => false, 'error' => 'รองรับเฉพาะไฟล์รูปภาพ PNG, JPG, GIF หรือ WebP (ขนาดไม่เกิน 6 MB)']);
+    }
+
+    if ($rawReplaceUrl !== '') {
+        $normReplace = ltrim($rawReplaceUrl, '/');
+        if ($normReplace !== $savedPath && isSafeLocalUploadPath($normReplace)) {
+            $replaceCat = extractPhpUploadCategoryFromPath($normReplace);
+            if ($replaceCat === $category) {
+                deleteLocalUploadIfUnused($normReplace, $db);
+            }
+        }
     }
 
     jsonResponse(200, [
@@ -601,6 +1004,46 @@ if ($action === 'upload_image') {
         'url' => $savedPath,
         'category' => $category,
         'message' => 'อัปโหลดและจัดเก็บไฟล์รูปภาพลงบนเซิร์ฟเวอร์เรียบร้อยแล้ว',
+    ]);
+}
+
+if ($action === 'upload_announcement_media') {
+    requireRoles(['admin']);
+    if (empty($_FILES['media']) || !is_array($_FILES['media'])) {
+        jsonResponse(400, ['ok' => false, 'error' => 'ไม่พบไฟล์วีดีโอที่อัปโหลด']);
+    }
+    $errCode = (int)($_FILES['media']['error'] ?? UPLOAD_ERR_NO_FILE);
+    if ($errCode === UPLOAD_ERR_INI_SIZE || $errCode === UPLOAD_ERR_FORM_SIZE) {
+        jsonResponse(400, ['ok' => false, 'error' => 'ขนาดไฟล์เกินขีดจำกัดของเซิร์ฟเวอร์ กรุณาลดขนาดไฟล์หรือระบุลิงก์ YouTube/MP4 (HTTPS)']);
+    }
+    if ($errCode !== UPLOAD_ERR_OK) {
+        jsonResponse(400, ['ok' => false, 'error' => 'การอัปโหลดไฟล์สื่อไม่สมบูรณ์']);
+    }
+    $tmpName = (string)($_FILES['media']['tmp_name'] ?? '');
+    $size = (int)($_FILES['media']['size'] ?? 0);
+    if ($tmpName === '' || !is_uploaded_file($tmpName) || $size <= 0 || $size > 50 * 1024 * 1024) {
+        jsonResponse(400, ['ok' => false, 'error' => 'ไฟล์วีดีโอต้องมีขนาดไม่เกิน 50 MB']);
+    }
+    $binary = @file_get_contents($tmpName);
+    if ($binary === false) {
+        jsonResponse(400, ['ok' => false, 'error' => 'ไม่สามารถอ่านไฟล์วีดีโอที่อัปโหลดได้']);
+    }
+    $saved = saveValidatedBinaryVideo($binary);
+    if ($saved === null) {
+        jsonResponse(400, ['ok' => false, 'error' => 'รูปแบบไฟล์วีดีโอไม่ถูกต้อง (รองรับ MP4, WebM, MOV ขนาดไม่เกิน 50 MB)']);
+    }
+    $rawReplaceUrl = trim((string)($_POST['replaceUrl'] ?? ''));
+    if ($rawReplaceUrl !== '') {
+        $normReplace = ltrim($rawReplaceUrl, '/');
+        if ($normReplace !== $saved['fileUrl'] && isSafeLocalUploadPath($normReplace) && extractPhpUploadCategoryFromPath($normReplace) === 'announcements') {
+            deleteLocalUploadIfUnused($normReplace, $db);
+        }
+    }
+    jsonResponse(200, [
+        'ok' => true,
+        'url' => $saved['fileUrl'],
+        'category' => 'announcements',
+        'message' => 'อัปโหลดไฟล์วีดีโอประกาศเรียบร้อยแล้ว',
     ]);
 }
 
@@ -913,12 +1356,24 @@ switch ($action) {
         }
 
         $removedUploads = [];
+        $prevStudentPhotoByName = [];
+        $prevCoachPhotoByName = [];
         if ($editingId !== null) {
             $updated = false;
             foreach ($db['registrations'] as $idx => $existing) {
                 if (($existing['id'] ?? '') === $editingId) {
                     if ($role === 'school' && ($existing['schoolId'] ?? '') !== $schoolId) {
                         jsonResponse(403, ['ok' => false, 'error' => 'ไม่สามารถแก้ไขรายการของโรงเรียนอื่นได้']);
+                    }
+                    foreach (($existing['students'] ?? []) as $ps) {
+                        if (is_array($ps) && !empty($ps['name']) && !empty($ps['photoUrl'])) {
+                            $prevStudentPhotoByName[trim((string)$ps['name'])] = (string)$ps['photoUrl'];
+                        }
+                    }
+                    foreach (($existing['coaches'] ?? []) as $pc) {
+                        if (is_array($pc) && !empty($pc['name']) && !empty($pc['photoUrl'])) {
+                            $prevCoachPhotoByName[trim((string)$pc['name'])] = (string)$pc['photoUrl'];
+                        }
                     }
                     $removedUploads = collectRegUploadPaths($existing);
                     $db['registrations'][$idx] = [
@@ -953,10 +1408,68 @@ switch ($action) {
             $msg = 'ลงทะเบียนเข้าร่วมการแข่งขันเรียบร้อยแล้ว';
         }
 
+        // Sync latest photo across same-school registrations with identical student/coach name and mark superseded photos for deletion
+        $latestStudentPhotosByName = [];
+        foreach ($students as $st) {
+            $sName = trim((string)($st['name'] ?? ''));
+            $sPhoto = (string)($st['photoUrl'] ?? '');
+            if ($sName !== '' && $sPhoto !== '' && ($editingId === null || ($prevStudentPhotoByName[$sName] ?? '') !== $sPhoto)) {
+                $latestStudentPhotosByName[$sName] = $sPhoto;
+            }
+        }
+        $latestCoachPhotosByName = [];
+        foreach ($coaches as $co) {
+            $cName = trim((string)($co['name'] ?? ''));
+            $cPhoto = (string)($co['photoUrl'] ?? '');
+            if ($cName !== '' && $cPhoto !== '' && ($editingId === null || ($prevCoachPhotoByName[$cName] ?? '') !== $cPhoto)) {
+                $latestCoachPhotosByName[$cName] = $cPhoto;
+            }
+        }
+        if (count($latestStudentPhotosByName) > 0 || count($latestCoachPhotosByName) > 0) {
+            foreach ($db['registrations'] as &$regRef) {
+                if (($regRef['schoolId'] ?? '') !== $schoolId) {
+                    continue;
+                }
+                if (count($latestStudentPhotosByName) > 0 && is_array($regRef['students'] ?? null)) {
+                    foreach ($regRef['students'] as &$stRef) {
+                        $sName = trim((string)($stRef['name'] ?? ''));
+                        if (isset($latestStudentPhotosByName[$sName])) {
+                            $nextUrl = $latestStudentPhotosByName[$sName];
+                            $oldUrl = (string)($stRef['photoUrl'] ?? '');
+                            if ($oldUrl !== '' && $oldUrl !== $nextUrl) {
+                                $removedUploads[] = $oldUrl;
+                            }
+                            $stRef['photoUrl'] = $nextUrl;
+                        }
+                    }
+                    unset($stRef);
+                }
+                if (count($latestCoachPhotosByName) > 0 && is_array($regRef['coaches'] ?? null)) {
+                    foreach ($regRef['coaches'] as &$coRef) {
+                        if (!is_array($coRef)) {
+                            continue;
+                        }
+                        $cName = trim((string)($coRef['name'] ?? ''));
+                        if (isset($latestCoachPhotosByName[$cName])) {
+                            $nextUrl = $latestCoachPhotosByName[$cName];
+                            $oldUrl = (string)($coRef['photoUrl'] ?? '');
+                            if ($oldUrl !== '' && $oldUrl !== $nextUrl) {
+                                $removedUploads[] = $oldUrl;
+                            }
+                            $coRef['photoUrl'] = $nextUrl;
+                        }
+                    }
+                    unset($coRef);
+                }
+            }
+            unset($regRef);
+        }
+
         persistDbOrFail($db);
         foreach ($removedUploads as $oldPath) {
             deleteLocalUploadIfUnused($oldPath, $db);
         }
+        prunePhpOrphanPersonUploads($db, 1800);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
@@ -990,7 +1503,8 @@ switch ($action) {
             $db['roundScoreCriteriaDetails'][$regId],
             $db['checkIns'][$regId],
             $db['absentRegs'][$regId],
-            $db['recusedJudges'][$regId]
+            $db['recusedJudges'][$regId],
+            $db['tieBreakNotes'][$regId]
         );
         persistDbOrFail($db);
         foreach ($removedUploads as $oldPath) {
@@ -1324,7 +1838,8 @@ switch ($action) {
                 $db['roundScoreCriteriaDetails'][$rId],
                 $db['checkIns'][$rId],
                 $db['absentRegs'][$rId],
-                $db['recusedJudges'][$rId]
+                $db['recusedJudges'][$rId],
+                $db['tieBreakNotes'][$rId]
             );
         }
         persistDbOrFail($db);
@@ -1413,6 +1928,7 @@ switch ($action) {
         if ($oldJudgePhoto !== '' && $oldJudgePhoto !== $photoUrl) {
             deleteLocalUploadIfUnused($oldJudgePhoto, $db);
         }
+        prunePhpOrphanPersonUploads($db, 1800);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
@@ -1610,6 +2126,11 @@ switch ($action) {
                 'text' => $nextText,
             ];
         }
+        if (array_key_exists('announcementBoardEnabled', $body) && is_bool($body['announcementBoardEnabled'])) {
+            $curBoard = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+            $curBoard['enabled'] = (bool)$body['announcementBoardEnabled'];
+            $db['announcementBoard'] = $curBoard;
+        }
         if (isset($body['menuPermissions']) && is_array($body['menuPermissions'])) {
             foreach ($body['menuPermissions'] as $k => $v) {
                 if (isset($db['menuPermissions'][$k])) {
@@ -1725,6 +2246,168 @@ switch ($action) {
         jsonResponse(200, [
             'ok' => true,
             'message' => ($visible ? 'เปิดแสดงผล' : 'ซ่อน') . 'รายการ "' . $defaults[$key]['title'] . '" ในเมนูดาวน์โหลดเอกสารเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'save_announcement': {
+        requireRoles(['admin']);
+        $id = isset($body['id']) && is_string($body['id']) && trim($body['id']) !== '' ? trim($body['id']) : null;
+        $rawTitle = trim((string)($body['title'] ?? ''));
+        $title = function_exists('mb_substr') ? mb_substr($rawTitle, 0, 180, 'UTF-8') : substr($rawTitle, 0, 180);
+        $rawDesc = trim((string)($body['description'] ?? ''));
+        $description = function_exists('mb_substr') ? mb_substr($rawDesc, 0, 600, 'UTF-8') : substr($rawDesc, 0, 600);
+        $mediaType = (($body['mediaType'] ?? '') === 'video') ? 'video' : 'image';
+        $rawMediaUrl = trim((string)($body['mediaUrl'] ?? ''));
+        $visible = array_key_exists('visible', $body) && is_bool($body['visible']) ? (bool)$body['visible'] : true;
+
+        if ($title === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณาระบุหัวข้อประกาศ']);
+        }
+        $resolvedMediaUrl = '';
+        if ($mediaType === 'image' && preg_match('/^data:image\/(png|jpeg|jpg|gif|webp);base64,/i', $rawMediaUrl)) {
+            $resolvedMediaUrl = saveValidatedImageDataUrl($rawMediaUrl, 'ann', 'announcements');
+        } else {
+            $resolvedMediaUrl = sanitizePhpAnnouncementUrl($rawMediaUrl, $mediaType);
+        }
+        if ($resolvedMediaUrl === '') {
+            jsonResponse(400, [
+                'ok' => false,
+                'error' => $mediaType === 'image'
+                    ? 'กรุณาอัปโหลดรูปภาพหรือระบุลิงก์รูปภาพ (HTTPS) ที่ถูกต้อง'
+                    : 'กรุณาอัปโหลดไฟล์วีดีโอ (MP4/WebM/MOV) หรือระบุลิงก์วีดีโอ/YouTube (HTTPS) ที่ถูกต้อง',
+            ]);
+        }
+
+        $board = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+        $oldMediaUrl = '';
+        if ($id !== null) {
+            $foundIdx = -1;
+            foreach ($board['items'] as $idx => $it) {
+                if (($it['id'] ?? '') === $id) {
+                    $foundIdx = $idx;
+                    break;
+                }
+            }
+            if ($foundIdx === -1) {
+                jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบประกาศที่ต้องการแก้ไข']);
+            }
+            $oldMediaUrl = (string)($board['items'][$foundIdx]['mediaUrl'] ?? '');
+            $board['items'][$foundIdx] = array_merge($board['items'][$foundIdx], [
+                'title' => $title,
+                'description' => $description,
+                'mediaType' => $mediaType,
+                'mediaUrl' => $resolvedMediaUrl,
+                'visible' => $visible,
+            ]);
+            $msg = 'แก้ไขประกาศเรียบร้อยแล้ว';
+        } else {
+            array_unshift($board['items'], [
+                'id' => 'ann-' . round(microtime(true) * 1000) . '-' . bin2hex(random_bytes(2)),
+                'title' => $title,
+                'description' => $description,
+                'mediaType' => $mediaType,
+                'mediaUrl' => $resolvedMediaUrl,
+                'visible' => $visible,
+                'createdAt' => gmdate('c'),
+            ]);
+            $msg = 'เพิ่มประกาศลงกระดานประกาศเรียบร้อยแล้ว';
+        }
+
+        $db['announcementBoard'] = $board;
+        persistDbOrFail($db);
+        if ($oldMediaUrl !== '' && $oldMediaUrl !== $resolvedMediaUrl) {
+            deleteLocalUploadIfUnused($oldMediaUrl, $db);
+        }
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => $msg,
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'delete_announcement': {
+        requireRoles(['admin']);
+        $id = trim((string)($body['id'] ?? ''));
+        $board = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+        $target = null;
+        $nextItems = [];
+        foreach ($board['items'] as $it) {
+            if (($it['id'] ?? '') === $id) {
+                $target = $it;
+            } else {
+                $nextItems[] = $it;
+            }
+        }
+        if ($target === null) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบประกาศที่ต้องการลบ']);
+        }
+        $board['items'] = $nextItems;
+        $db['announcementBoard'] = $board;
+        persistDbOrFail($db);
+        if (!empty($target['mediaUrl'])) {
+            deleteLocalUploadIfUnused((string)$target['mediaUrl'], $db);
+        }
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'ลบประกาศเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'toggle_announcement_visibility': {
+        requireRoles(['admin']);
+        $id = trim((string)($body['id'] ?? ''));
+        $board = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+        $foundIdx = -1;
+        foreach ($board['items'] as $idx => $it) {
+            if (($it['id'] ?? '') === $id) {
+                $foundIdx = $idx;
+                break;
+            }
+        }
+        if ($foundIdx === -1) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบประกาศที่ต้องการปรับสถานะ']);
+        }
+        $nextVisible = array_key_exists('visible', $body) && is_bool($body['visible'])
+            ? (bool)$body['visible']
+            : empty($board['items'][$foundIdx]['visible']);
+        $board['items'][$foundIdx]['visible'] = $nextVisible;
+        $db['announcementBoard'] = $board;
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => $nextVisible ? 'แสดงประกาศบนหน้าแรกแล้ว' : 'ซ่อนประกาศนี้ชั่วคราวแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'move_announcement': {
+        requireRoles(['admin']);
+        $id = trim((string)($body['id'] ?? ''));
+        $dir = (($body['direction'] ?? '') === 'down') ? 1 : -1;
+        $board = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+        $foundIdx = -1;
+        foreach ($board['items'] as $idx => $it) {
+            if (($it['id'] ?? '') === $id) {
+                $foundIdx = $idx;
+                break;
+            }
+        }
+        if ($foundIdx === -1) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบประกาศ']);
+        }
+        $swapIdx = $foundIdx + $dir;
+        if ($swapIdx >= 0 && $swapIdx < count($board['items'])) {
+            $tmp = $board['items'][$foundIdx];
+            $board['items'][$foundIdx] = $board['items'][$swapIdx];
+            $board['items'][$swapIdx] = $tmp;
+            $db['announcementBoard'] = $board;
+            persistDbOrFail($db);
+        }
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'จัดลำดับประกาศเรียบร้อยแล้ว',
             'state' => buildClientPayload($db, $_SESSION['auth']),
         ]);
     }
@@ -2096,6 +2779,13 @@ switch ($action) {
         }
         $completed = !empty($body['completed']);
         if ($completed) {
+            $tieCheck = computePhpTop5Ties($db, (string)($judge['competitionId'] ?? ''), (string)($judge['level'] ?? ''));
+            if ($tieCheck['hasTop5Tie']) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'พบคะแนนลำดับที่ 1–5 เท่ากัน (' . $tieCheck['summaryText'] . ') กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันก่อนแจ้งเสร็จสมบูรณ์',
+                ]);
+            }
             $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
                 'status' => !empty($prevMeta['status']) ? $prevMeta['status'] : 'judging',
                 'approved' => false,
@@ -2113,6 +2803,56 @@ switch ($action) {
             unset($nextMeta['judgeCompletedAt'], $nextMeta['judgeCompletedBy']);
             $db['evalMeta'][$metaKey] = $nextMeta;
             $msg = 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว';
+        }
+        persistDbOrFail($db);
+        jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'save_tie_note': {
+        requireRoles(['judge', 'admin', 'manager']);
+        $role = currentRole();
+        $regId = trim((string)($body['registrationId'] ?? ''));
+        $reg = null;
+        foreach ($db['registrations'] as $r) {
+            if (($r['id'] ?? '') === $regId) {
+                $reg = $r;
+                break;
+            }
+        }
+        if (!$reg) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลทีมผู้เข้าแข่งขัน']);
+        }
+        if ($role === 'judge') {
+            $judgeId = (string)($_SESSION['auth']['judgeId'] ?? '');
+            $judge = null;
+            foreach ($db['judges'] as $jdg) {
+                if (($jdg['id'] ?? '') === $judgeId) {
+                    $judge = $jdg;
+                    break;
+                }
+            }
+            if (!$judge || !isChairmanJudgePosition((string)($judge['position'] ?? ''))) {
+                jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่บันทึกหมายเหตุการตัดสินได้']);
+            }
+            if (($reg['competitionId'] ?? '') !== ($judge['competitionId'] ?? '') || ($reg['level'] ?? '') !== ($judge['level'] ?? '')) {
+                jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์บันทึกหมายเหตุในรายการนี้']);
+            }
+        }
+        $metaKey = ($reg['competitionId'] ?? '') . '__' . ($reg['level'] ?? '');
+        if (!empty($db['evalMeta'][$metaKey]['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขหมายเหตุได้']);
+        }
+        $rawNote = trim((string)($body['note'] ?? ''));
+        $note = function_exists('mb_substr') ? mb_substr($rawNote, 0, 500, 'UTF-8') : substr($rawNote, 0, 500);
+        if (!isset($db['tieBreakNotes']) || !is_array($db['tieBreakNotes'])) {
+            $db['tieBreakNotes'] = [];
+        }
+        if ($note !== '') {
+            $db['tieBreakNotes'][$regId] = $note;
+            $msg = 'บันทึกหมายเหตุการตัดสินเรียบร้อยแล้ว';
+        } else {
+            unset($db['tieBreakNotes'][$regId]);
+            $msg = 'ลบหมายเหตุการตัดสินเรียบร้อยแล้ว';
         }
         persistDbOrFail($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
@@ -2139,6 +2879,13 @@ switch ($action) {
             : ($displayName !== '' ? $displayName : 'ผู้ดูแลระบบ');
 
         if ($completed) {
+            $tieCheck = computePhpTop5Ties($db, $compId, $level);
+            if ($tieCheck['hasTop5Tie']) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'พบคะแนนลำดับที่ 1–5 เท่ากัน (' . $tieCheck['summaryText'] . ') กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันก่อนแจ้งอนุมัติ',
+                ]);
+            }
             $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
                 'status' => !empty($prevMeta['status']) ? $prevMeta['status'] : 'judging',
                 'approved' => false,
@@ -2197,7 +2944,8 @@ switch ($action) {
                 $db['scoreCriteriaDetails'][$regId],
                 $db['roundScores'][$regId],
                 $db['roundScoreCriteriaDetails'][$regId],
-                $db['checkIns'][$regId]
+                $db['checkIns'][$regId],
+                $db['tieBreakNotes'][$regId]
             );
             $msg = 'บันทึกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว';
         } else {
@@ -2214,6 +2962,16 @@ switch ($action) {
         $approved = !empty($body['approved']);
         if ($metaKey === '' || strpos($metaKey, '__') === false) {
             jsonResponse(400, ['ok' => false, 'error' => 'ไม่พบรายการแข่งขันที่ต้องการอนุมัติ']);
+        }
+        if ($approved) {
+            $parts = explode('__', $metaKey, 2);
+            $tieCheck = computePhpTop5Ties($db, $parts[0], $parts[1] ?? '');
+            if ($tieCheck['hasTop5Tie']) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'พบคะแนนลำดับที่ 1–5 เท่ากัน (' . $tieCheck['summaryText'] . ') กรุณาแจ้งประธานกรรมการตัดสินจัดลำดับ 1–5 โดยคะแนนไม่เท่ากันก่อนอนุมัติประกาศผล',
+                ]);
+            }
         }
         $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
         $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
@@ -2440,6 +3198,27 @@ switch ($action) {
             }
         }
 
+        $nextAnnouncementBoard = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+        if (isset($rawBackup['announcementBoard']) && is_array($rawBackup['announcementBoard'])) {
+            $rawAnnInput = $rawBackup['announcementBoard'];
+            if (isset($rawAnnInput['items']) && is_array($rawAnnInput['items'])) {
+                foreach ($rawAnnInput['items'] as &$rawAnnItem) {
+                    if (
+                        is_array($rawAnnItem)
+                        && (($rawAnnItem['mediaType'] ?? 'image') === 'image')
+                        && preg_match('/^data:image\/(png|jpeg|jpg|gif|webp);base64,/i', trim((string)($rawAnnItem['mediaUrl'] ?? '')))
+                    ) {
+                        $savedAnn = saveValidatedImageDataUrl((string)$rawAnnItem['mediaUrl'], 'ann', 'announcements');
+                        if ($savedAnn !== '') {
+                            $rawAnnItem['mediaUrl'] = $savedAnn;
+                        }
+                    }
+                }
+                unset($rawAnnItem);
+            }
+            $nextAnnouncementBoard = mergeAnnouncementBoard($rawAnnInput);
+        }
+
         $asAssoc = static function ($v, array $fallback = []): array {
             return is_array($v) ? $v : $fallback;
         };
@@ -2448,6 +3227,7 @@ switch ($action) {
             'adminCredentials' => $db['adminCredentials'],
             'registrationOpen' => isset($rawBackup['registrationOpen']) ? (bool)$rawBackup['registrationOpen'] : (bool)($db['registrationOpen'] ?? true),
             'newsTicker' => isset($rawBackup['newsTicker']) ? mergeNewsTicker($rawBackup['newsTicker']) : ($db['newsTicker'] ?? getDefaultNewsTicker()),
+            'announcementBoard' => $nextAnnouncementBoard,
             'menuPermissions' => array_merge($defaults['menuPermissions'], $asAssoc($rawBackup['menuPermissions'] ?? [])),
             'backgrounds' => $nextBackgrounds,
             'documents' => $nextDocuments,
@@ -2465,6 +3245,7 @@ switch ($action) {
             'evalMeta' => $asAssoc($rawBackup['evalMeta'] ?? []),
             'absentRegs' => $asAssoc($rawBackup['absentRegs'] ?? []),
             'recusedJudges' => $asAssoc($rawBackup['recusedJudges'] ?? []),
+            'tieBreakNotes' => $asAssoc($rawBackup['tieBreakNotes'] ?? []),
             'customCriteriaByComp' => count($asAssoc($rawBackup['customCriteriaByComp'] ?? [])) > 0
                 ? array_merge($defaults['customCriteriaByComp'], $asAssoc($rawBackup['customCriteriaByComp'] ?? []))
                 : $defaults['customCriteriaByComp'],
@@ -2474,6 +3255,42 @@ switch ($action) {
         jsonResponse(200, [
             'ok' => true,
             'message' => 'กู้คืนข้อมูลจากไฟล์สำรองสำเร็จ (โรงเรียน ' . count($nextSchools) . ' แห่ง, ทีมสมัคร ' . count($nextRegs) . ' ทีม, กรรมการ ' . count($nextJudges) . ' ท่าน)',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'cleanup_draft_upload': {
+        $role = currentRole();
+        if ($role === 'guest') {
+            jsonResponse(403, ['ok' => false, 'error' => 'กรุณาเข้าสู่ระบบก่อนดำเนินการ']);
+        }
+        $rawUrls = is_array($body['urls'] ?? null) ? array_slice($body['urls'], 0, 30) : [];
+        foreach ($rawUrls as $raw) {
+            if (!is_string($raw)) {
+                continue;
+            }
+            $candidate = ltrim(trim($raw), '/');
+            if ($candidate === '' || !isSafeLocalUploadPath($candidate)) {
+                continue;
+            }
+            $cat = extractPhpUploadCategoryFromPath($candidate);
+            if ($cat === null || !isPhpRoleAllowedForImageCategory($role, $cat)) {
+                continue;
+            }
+            deleteLocalUploadIfUnused($candidate, $db);
+        }
+        jsonResponse(200, ['ok' => true]);
+    }
+
+    case 'cleanup_unused_uploads': {
+        requireRoles(['admin']);
+        $removedCount = prunePhpOrphanPersonUploads($db, 0, true);
+        jsonResponse(200, [
+            'ok' => true,
+            'removedCount' => $removedCount,
+            'message' => $removedCount > 0
+                ? 'ล้างไฟล์รูปภาพที่ไม่ได้ใช้งานจำนวน ' . $removedCount . ' ไฟล์เรียบร้อยแล้ว'
+                : 'ไม่พบไฟล์รูปภาพค้างที่ไม่ได้ใช้งานในระบบ',
             'state' => buildClientPayload($db, $_SESSION['auth']),
         ]);
     }
