@@ -2709,7 +2709,12 @@ export default function App() {
   const [selectedSchoolFilter, setSelectedSchoolFilter] = useState<string>('all');
   const [adminCompManageId, setAdminCompManageId] = useState<string>(COMPETITIONS[0].id);
   const [adminCompManageLevel, setAdminCompManageLevel] = useState<string>('ทั้งหมด');
-  const [adminCompManageTab, setAdminCompManageTab] = useState<'sheets' | 'criteria'>('sheets');
+  const [adminCompManageTab, setAdminCompManageTab] = useState<'sheets' | 'summary' | 'criteria'>('sheets');
+  const [regSummaryViewMode, setRegSummaryViewMode] = useState<'activity' | 'level'>('activity');
+  const [regSummaryLevelFilter, setRegSummaryLevelFilter] = useState<string>('ทั้งหมด');
+  const [regSummaryStatusFilter, setRegSummaryStatusFilter] = useState<'all' | 'has_pending' | 'complete' | 'empty'>('all');
+  const [regSummarySearch, setRegSummarySearch] = useState<string>('');
+  const [regSummaryInspectTarget, setRegSummaryInspectTarget] = useState<{ compId: string; level: string } | null>(null);
   const [compManageRegMode, setCompManageRegMode] = useState<'team' | 'school'>('team');
   const [compManageCheckinFilter, setCompManageCheckinFilter] = useState<'all' | 'checked_in' | 'pending' | 'absent'>('all');
   const [compManageCheckinSearch, setCompManageCheckinSearch] = useState<string>('');
@@ -13183,7 +13188,7 @@ export default function App() {
                 <span>การจัดการแข่งขัน</span>
               </h2>
               <p className="text-sm text-slate-500 mt-1">
-                จัดการใบลงทะเบียน ใบลงคะแนนรายบุคคล ใบลงคะแนนรวมของกรรมการทั้งหมด และกำหนดเกณฑ์การตัดสิน
+                จัดการใบลงทะเบียน ใบลงคะแนนรายบุคคล ใบลงคะแนนรวม ตรวจสอบสรุปการลงทะเบียนทั้งหมด และกำหนดเกณฑ์การตัดสิน
               </p>
             </div>
 
@@ -13224,7 +13229,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setAdminCompManageTab('sheets')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
                 adminCompManageTab === 'sheets'
                   ? 'bg-white text-amber-700 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -13236,8 +13241,21 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => setAdminCompManageTab('summary')}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
+                adminCompManageTab === 'summary'
+                  ? 'bg-white text-sky-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <ListChecks className="w-4 h-4" />
+              <span>สรุปการลงทะเบียนทั้งหมด</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setAdminCompManageTab('criteria')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
                 adminCompManageTab === 'criteria'
                   ? 'bg-white text-emerald-700 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
@@ -13248,45 +13266,47 @@ export default function App() {
             </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">เลือกกิจกรรมการแข่งขัน</label>
-              <select
-                value={selectedComp.id}
-                onChange={(e) => {
-                  const nextCompId = e.target.value;
-                  setAdminCompManageId(nextCompId);
-                  setAdminCompManageLevel('ทั้งหมด');
-                  setEditingCriterionIdx(null);
-                  setNewCriterionLabel('');
-                  setNewCriterionMax('10');
-                }}
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-slate-50 outline-none focus:border-amber-500"
-              >
-                {COMPETITIONS.map((c, idx) => (
-                  <option key={c.id} value={c.id}>
-                    {idx + 1}. {c.name} ({c.type})
-                  </option>
-                ))}
-              </select>
-            </div>
+          {adminCompManageTab !== 'summary' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">เลือกกิจกรรมการแข่งขัน</label>
+                <select
+                  value={selectedComp.id}
+                  onChange={(e) => {
+                    const nextCompId = e.target.value;
+                    setAdminCompManageId(nextCompId);
+                    setAdminCompManageLevel('ทั้งหมด');
+                    setEditingCriterionIdx(null);
+                    setNewCriterionLabel('');
+                    setNewCriterionMax('10');
+                  }}
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-slate-50 outline-none focus:border-amber-500"
+                >
+                  {COMPETITIONS.map((c, idx) => (
+                    <option key={c.id} value={c.id}>
+                      {idx + 1}. {c.name} ({c.type})
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div>
-              <label className="block text-xs font-bold text-slate-600 mb-1">เลือกระดับชั้น</label>
-              <select
-                value={adminCompManageLevel}
-                onChange={(e) => setAdminCompManageLevel(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-slate-50 outline-none focus:border-amber-500"
-              >
-                <option value="ทั้งหมด">ทุกระดับชั้น ({selectedComp.levels.length} ระดับ)</option>
-                {selectedComp.levels.map((lvl) => (
-                  <option key={lvl} value={lvl}>
-                    {lvl}
-                  </option>
-                ))}
-              </select>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">เลือกระดับชั้น</label>
+                <select
+                  value={adminCompManageLevel}
+                  onChange={(e) => setAdminCompManageLevel(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-slate-50 outline-none focus:border-amber-500"
+                >
+                  <option value="ทั้งหมด">ทุกระดับชั้น ({selectedComp.levels.length} ระดับ)</option>
+                  {selectedComp.levels.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
-          </div>
+          )}
         </div>
 
         {/* Sub-menu: ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม */}
@@ -13436,6 +13456,708 @@ export default function App() {
             })}
           </div>
         )}
+
+        {/* Sub-menu: สรุปการลงทะเบียนทั้งหมด (ภาพรวมแต่ละกิจกรรม) */}
+        {adminCompManageTab === 'summary' && (() => {
+          const allDistinctLevels = Array.from(new Set(COMPETITIONS.flatMap((c) => c.levels)));
+          const q = regSummarySearch.trim().toLowerCase();
+
+          const matchesSearch = (comp: CompetitionItem, regs: RegistrationItem[]) => {
+            if (!q) return true;
+            if (comp.name.toLowerCase().includes(q) || comp.type.toLowerCase().includes(q)) return true;
+            return regs.some((r) => {
+              const sch = schools.find((s) => s.id === r.schoolId);
+              const schName = (sch?.name || '').toLowerCase();
+              const stuText = r.students.map((st) => st.name).join(' ').toLowerCase();
+              const coText = r.coaches.map((c) => (typeof c === 'string' ? c : c.name)).join(' ').toLowerCase();
+              return schName.includes(q) || stuText.includes(q) || coText.includes(q) || r.level.toLowerCase().includes(q);
+            });
+          };
+
+          const matchesStatus = (teamsCount: number, checkedInCount: number, pendingCount: number, absentCount: number) => {
+            if (regSummaryStatusFilter === 'has_pending') return pendingCount > 0;
+            if (regSummaryStatusFilter === 'complete') return teamsCount > 0 && pendingCount === 0 && (checkedInCount > 0 || absentCount === teamsCount);
+            if (regSummaryStatusFilter === 'empty') return teamsCount === 0;
+            return true;
+          };
+
+          const computeMetrics = (comp: CompetitionItem, regs: RegistrationItem[], levelFilterForJudges: string | null) => {
+            const teamsCount = regs.length;
+            const schoolCount = new Set(regs.map((r) => r.schoolId)).size;
+            let studentCount = 0;
+            let coachCount = 0;
+            let checkedInCount = 0;
+            let pendingCount = 0;
+            let absentCount = 0;
+            regs.forEach((r) => {
+              studentCount += r.students.filter((st) => st.name.trim() !== '').length || r.students.length;
+              coachCount += r.coaches.filter((c) => (typeof c === 'string' ? c : c.name).trim() !== '').length;
+              if (absentRegs[r.id]) {
+                absentCount += 1;
+              } else if (checkIns[r.id]?.checkedIn) {
+                checkedInCount += 1;
+              } else {
+                pendingCount += 1;
+              }
+            });
+            const activeTeams = Math.max(0, teamsCount - absentCount);
+            const checkedInPct = activeTeams > 0 ? Math.round((checkedInCount / activeTeams) * 100) : 0;
+            const judgeCount = judges.filter(
+              (j) =>
+                j.competitionId === comp.id &&
+                (levelFilterForJudges ? j.level === levelFilterForJudges : regSummaryLevelFilter === 'ทั้งหมด' || j.level === regSummaryLevelFilter)
+            ).length;
+            return {
+              teamsCount,
+              schoolCount,
+              studentCount,
+              coachCount,
+              checkedInCount,
+              pendingCount,
+              absentCount,
+              activeTeams,
+              checkedInPct,
+              judgeCount
+            };
+          };
+
+          const activityRows = COMPETITIONS.map((comp, idx) => {
+            if (regSummaryLevelFilter !== 'ทั้งหมด' && !comp.levels.includes(regSummaryLevelFilter)) {
+              return null;
+            }
+            const compRegs = registrations.filter(
+              (r) =>
+                r.competitionId === comp.id &&
+                (regSummaryLevelFilter === 'ทั้งหมด' || r.level === regSummaryLevelFilter)
+            );
+            if (!matchesSearch(comp, compRegs)) return null;
+            const m = computeMetrics(comp, compRegs, null);
+            if (!matchesStatus(m.teamsCount, m.checkedInCount, m.pendingCount, m.absentCount)) return null;
+            return { index: idx + 1, comp, regs: compRegs, ...m };
+          }).filter((row): row is NonNullable<typeof row> => row !== null);
+
+          const levelRows = COMPETITIONS.flatMap((comp, idx) => {
+            const targetLevels =
+              regSummaryLevelFilter === 'ทั้งหมด'
+                ? comp.levels
+                : comp.levels.filter((l) => l === regSummaryLevelFilter);
+            return targetLevels
+              .map((lvl) => {
+                const lvlRegs = registrations.filter((r) => r.competitionId === comp.id && r.level === lvl);
+                if (!matchesSearch(comp, lvlRegs)) return null;
+                const m = computeMetrics(comp, lvlRegs, lvl);
+                if (!matchesStatus(m.teamsCount, m.checkedInCount, m.pendingCount, m.absentCount)) return null;
+                const sched = schedules[`${comp.id}__${lvl}`];
+                return { index: idx + 1, comp, level: lvl, sched, regs: lvlRegs, ...m };
+              })
+              .filter((row): row is NonNullable<typeof row> => row !== null);
+          });
+
+          const activeRows = regSummaryViewMode === 'activity' ? activityRows : levelRows;
+
+          const overallFilteredRegs = registrations.filter(
+            (r) => regSummaryLevelFilter === 'ทั้งหมด' || r.level === regSummaryLevelFilter
+          );
+          const overallDistinctSchools = new Set(overallFilteredRegs.map((r) => r.schoolId)).size;
+          const totals = activeRows.reduce(
+            (acc, row) => {
+              acc.teamsCount += row.teamsCount;
+              acc.studentCount += row.studentCount;
+              acc.coachCount += row.coachCount;
+              acc.checkedInCount += row.checkedInCount;
+              acc.pendingCount += row.pendingCount;
+              acc.absentCount += row.absentCount;
+              acc.judgeCount += row.judgeCount;
+              return acc;
+            },
+            {
+              teamsCount: 0,
+              studentCount: 0,
+              coachCount: 0,
+              checkedInCount: 0,
+              pendingCount: 0,
+              absentCount: 0,
+              judgeCount: 0
+            }
+          );
+          const overallActiveTeams = Math.max(0, totals.teamsCount - totals.absentCount);
+          const overallCheckedInPct =
+            overallActiveTeams > 0 ? Math.round((totals.checkedInCount / overallActiveTeams) * 100) : 0;
+
+          const handleExportSummaryCsv = () => {
+            const escCsv = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
+            const headers =
+              regSummaryViewMode === 'activity'
+                ? ['ลำดับ', 'กิจกรรมการแข่งขัน', 'ประเภท', 'จำนวนระดับ', 'โรงเรียนที่สมัคร', 'ทีมสมัครทั้งหมด', 'ผู้เข้าแข่งขัน (คน)', 'ครูผู้ฝึกสอน (คน)', 'ลงทะเบียนแล้ว (ทีม)', 'รอลงทะเบียน (ทีม)', 'ไม่เข้าร่วม (ทีม)', 'ร้อยละลงทะเบียน (%)', 'กรรมการ (ท่าน)']
+                : ['ลำดับ', 'กิจกรรมการแข่งขัน', 'ระดับชั้น', 'โรงเรียนที่สมัคร', 'ทีมสมัครทั้งหมด', 'ผู้เข้าแข่งขัน (คน)', 'ครูผู้ฝึกสอน (คน)', 'ลงทะเบียนแล้ว (ทีม)', 'รอลงทะเบียน (ทีม)', 'ไม่เข้าร่วม (ทีม)', 'ร้อยละลงทะเบียน (%)', 'กรรมการ (ท่าน)'];
+            const lines = [headers.map(escCsv).join(',')];
+            if (regSummaryViewMode === 'activity') {
+              activityRows.forEach((row) => {
+                lines.push(
+                  [
+                    row.index,
+                    row.comp.name,
+                    row.comp.type,
+                    row.comp.levels.length,
+                    row.schoolCount,
+                    row.teamsCount,
+                    row.studentCount,
+                    row.coachCount,
+                    row.checkedInCount,
+                    row.pendingCount,
+                    row.absentCount,
+                    row.checkedInPct,
+                    row.judgeCount
+                  ]
+                    .map(escCsv)
+                    .join(',')
+                );
+              });
+            } else {
+              levelRows.forEach((row, i) => {
+                lines.push(
+                  [
+                    i + 1,
+                    row.comp.name,
+                    row.level,
+                    row.schoolCount,
+                    row.teamsCount,
+                    row.studentCount,
+                    row.coachCount,
+                    row.checkedInCount,
+                    row.pendingCount,
+                    row.absentCount,
+                    row.checkedInPct,
+                    row.judgeCount
+                  ]
+                    .map(escCsv)
+                    .join(',')
+                );
+              });
+            }
+            const csvContent = `\uFEFF${lines.join('\r\n')}`;
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `registration-summary-${regSummaryViewMode}.csv`;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            URL.revokeObjectURL(url);
+            showToast('ส่งออกไฟล์สรุปการลงทะเบียน (CSV) เรียบร้อยแล้ว');
+          };
+
+          const inspectedComp = regSummaryInspectTarget
+            ? COMPETITIONS.find((c) => c.id === regSummaryInspectTarget.compId) || null
+            : null;
+          const inspectedRegs = inspectedComp
+            ? registrations.filter(
+                (r) =>
+                  r.competitionId === inspectedComp.id &&
+                  (regSummaryInspectTarget?.level && regSummaryInspectTarget.level !== 'ทั้งหมด'
+                    ? r.level === regSummaryInspectTarget.level
+                    : regSummaryLevelFilter === 'ทั้งหมด' || r.level === regSummaryLevelFilter)
+              )
+            : [];
+
+          return (
+            <div className="space-y-5">
+              {/* Overview KPI Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="rounded-2xl bg-white p-4 border border-slate-200">
+                  <div className="text-xs font-bold text-slate-500">กิจกรรมที่แสดง</div>
+                  <div className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
+                    {activityRows.length} <span className="text-xs font-semibold text-slate-500">/ {COMPETITIONS.length} กิจกรรม</span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1 tabular-nums">{levelRows.length} รายการระดับชั้น</div>
+                </div>
+
+                <div className="rounded-2xl bg-white p-4 border border-slate-200">
+                  <div className="text-xs font-bold text-slate-500">ทีมสมัครทั้งหมด</div>
+                  <div className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
+                    {totals.teamsCount} <span className="text-xs font-semibold text-slate-500">ทีม</span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                    จาก {overallDistinctSchools} โรงเรียน
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-white p-4 border border-emerald-200">
+                  <div className="text-xs font-bold text-emerald-700">ลงทะเบียนหน้างานแล้ว</div>
+                  <div className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
+                    {totals.checkedInCount} <span className="text-xs font-semibold text-emerald-600">ทีม ({overallCheckedInPct}%)</span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                    นักเรียน {totals.studentCount} · ครู {totals.coachCount} คน
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-white p-4 border border-amber-200">
+                  <div className="text-xs font-bold text-amber-700">รอลงทะเบียนหน้างาน</div>
+                  <div className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
+                    {totals.pendingCount} <span className="text-xs font-semibold text-amber-600">ทีม</span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1">พร้อมให้ฝ่ายทะเบียนเช็กชื่อ</div>
+                </div>
+
+                <div className="rounded-2xl bg-white p-4 border border-rose-200 col-span-2 lg:col-span-1">
+                  <div className="text-xs font-bold text-rose-700">ไม่เข้าร่วมแข่งขัน</div>
+                  <div className="text-2xl font-extrabold text-rose-700 mt-1 tabular-nums">
+                    {totals.absentCount} <span className="text-xs font-semibold text-rose-600">ทีม</span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                    กรรมการที่แต่งตั้ง {totals.judgeCount} ท่าน
+                  </div>
+                </div>
+              </div>
+
+              {/* Controls & Filters */}
+              <div className="rounded-2xl bg-white p-5 border border-slate-200 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-800">
+                      สรุปภาพรวมการลงทะเบียนทั้งหมดแยกตามกิจกรรม
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      ตรวจสอบยอดโรงเรียนที่สมัคร จำนวนผู้เข้าแข่งขัน ครูผู้ฝึกสอน และความคืบหน้าการลงทะเบียนหน้างานของทุกกิจกรรม
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center p-1 rounded-xl bg-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setRegSummaryViewMode('activity')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                          regSummaryViewMode === 'activity'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        ภาพรวมรายกิจกรรม
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRegSummaryViewMode('level')}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                          regSummaryViewMode === 'level'
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        แยกตามระดับชั้นทุกกิจกรรม
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleExportSummaryCsv}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3.5 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-sky-600" />
+                      <span>ส่งออก Excel (CSV)</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">กรองตามระดับชั้น</label>
+                    <select
+                      value={regSummaryLevelFilter}
+                      onChange={(e) => {
+                        setRegSummaryLevelFilter(e.target.value);
+                        setRegSummaryInspectTarget(null);
+                      }}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-slate-50 outline-none focus:border-sky-500"
+                    >
+                      <option value="ทั้งหมด">ทุกระดับชั้น</option>
+                      {allDistinctLevels.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {lvl}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">สถานะการลงทะเบียนหน้างาน</label>
+                    <select
+                      value={regSummaryStatusFilter}
+                      onChange={(e) => setRegSummaryStatusFilter(e.target.value as 'all' | 'has_pending' | 'complete' | 'empty')}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-slate-50 outline-none focus:border-sky-500"
+                    >
+                      <option value="all">ทุกสถานะ</option>
+                      <option value="has_pending">มีทีมรอลงทะเบียนหน้างาน</option>
+                      <option value="complete">ลงทะเบียนหน้างานครบแล้ว</option>
+                      <option value="empty">ยังไม่มีผู้สมัครแข่งขัน</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ค้นหากิจกรรม / โรงเรียน / ชื่อผู้เข้าแข่งขัน</label>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={regSummarySearch}
+                        onChange={(e) => setRegSummarySearch(e.target.value)}
+                        placeholder="พิมพ์ชื่อกิจกรรม, โรงเรียน, หรือนักเรียน..."
+                        className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-sm bg-slate-50 outline-none focus:border-sky-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Main Summary Table */}
+                <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm tabular-nums">
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <th className="py-3 px-3 w-12 text-center">ที่</th>
+                        <th className="py-3 px-3 min-w-[220px]">กิจกรรมการแข่งขัน</th>
+                        {regSummaryViewMode === 'level' && <th className="py-3 px-3 min-w-[160px]">ระดับชั้น</th>}
+                        <th className="py-3 px-3 text-right">โรงเรียน</th>
+                        <th className="py-3 px-3 text-right">สมัครทั้งหมด</th>
+                        <th className="py-3 px-3 text-right">นักเรียน / ครู</th>
+                        <th className="py-3 px-3 text-right">ลงทะเบียนแล้ว</th>
+                        <th className="py-3 px-3 text-right">รอลงทะเบียน</th>
+                        <th className="py-3 px-3 text-right">ไม่เข้าร่วม</th>
+                        <th className="py-3 px-3 text-right">กรรมการ</th>
+                        <th className="py-3 px-3 text-right min-w-[200px]">ตรวจสอบ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {activeRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={regSummaryViewMode === 'level' ? 11 : 10} className="py-8 text-center text-slate-400">
+                            ไม่พบรายการกิจกรรมที่ตรงกับเงื่อนไขการค้นหา
+                          </td>
+                        </tr>
+                      ) : regSummaryViewMode === 'activity' ? (
+                        activityRows.map((row) => {
+                          const isInspecting =
+                            regSummaryInspectTarget?.compId === row.comp.id &&
+                            regSummaryInspectTarget.level === 'ทั้งหมด';
+                          return (
+                            <tr
+                              key={row.comp.id}
+                              className={isInspecting ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'}
+                            >
+                              <td className="py-3 px-3 text-center font-bold text-slate-700">{row.index}</td>
+                              <td className="py-3 px-3">
+                                <div className="font-bold text-slate-800">{row.comp.name}</div>
+                                <div className="text-xs text-slate-500 mt-0.5">
+                                  {row.comp.type} · {row.comp.levels.length} ระดับชั้น
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 text-right font-semibold text-slate-700">{row.schoolCount}</td>
+                              <td className="py-3 px-3 text-right font-extrabold text-slate-900">{row.teamsCount}</td>
+                              <td className="py-3 px-3 text-right text-slate-600">
+                                {row.studentCount} / {row.coachCount}
+                              </td>
+                              <td className="py-3 px-3 text-right">
+                                <div className="font-bold text-emerald-700">
+                                  {row.checkedInCount} <span className="text-[11px] font-medium text-slate-500">({row.checkedInPct}%)</span>
+                                </div>
+                                <div className="w-20 ml-auto h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1">
+                                  <div
+                                    className="h-full bg-emerald-500 rounded-full"
+                                    style={{ width: `${Math.min(100, row.checkedInPct)}%` }}
+                                  />
+                                </div>
+                              </td>
+                              <td className={`py-3 px-3 text-right font-bold ${row.pendingCount > 0 ? 'text-amber-700' : 'text-slate-400'}`}>
+                                {row.pendingCount}
+                              </td>
+                              <td className={`py-3 px-3 text-right font-bold ${row.absentCount > 0 ? 'text-rose-600' : 'text-slate-400'}`}>
+                                {row.absentCount}
+                              </td>
+                              <td className="py-3 px-3 text-right font-semibold text-slate-700">{row.judgeCount}</td>
+                              <td className="py-3 px-3 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRegSummaryInspectTarget(
+                                        isInspecting ? null : { compId: row.comp.id, level: 'ทั้งหมด' }
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap ${
+                                      isInspecting
+                                        ? 'bg-sky-600 text-white'
+                                        : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
+                                    }`}
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>{isInspecting ? 'ซ่อนรายชื่อ' : 'ดูรายชื่อ'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAdminCompManageId(row.comp.id);
+                                      setAdminCompManageLevel(regSummaryLevelFilter);
+                                      setAdminCompManageTab('sheets');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    <span>ใบลงทะเบียน</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      ) : (
+                        levelRows.map((row, rIdx) => {
+                          const isInspecting =
+                            regSummaryInspectTarget?.compId === row.comp.id &&
+                            regSummaryInspectTarget.level === row.level;
+                          return (
+                            <tr
+                              key={`${row.comp.id}__${row.level}`}
+                              className={isInspecting ? 'bg-sky-50/70' : 'hover:bg-slate-50/80'}
+                            >
+                              <td className="py-3 px-3 text-center font-bold text-slate-700">{rIdx + 1}</td>
+                              <td className="py-3 px-3">
+                                <div className="font-bold text-slate-800">{row.comp.name}</div>
+                                <div className="text-xs text-slate-500 mt-0.5">{row.comp.type}</div>
+                              </td>
+                              <td className="py-3 px-3">
+                                <div className="font-semibold text-slate-700">{row.level}</div>
+                                {row.sched && (
+                                  <div className="text-[11px] text-slate-500 mt-0.5">
+                                    {row.sched.timeRange} · {row.sched.venue}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 text-right font-semibold text-slate-700">{row.schoolCount}</td>
+                              <td className="py-3 px-3 text-right font-extrabold text-slate-900">{row.teamsCount}</td>
+                              <td className="py-3 px-3 text-right text-slate-600">
+                                {row.studentCount} / {row.coachCount}
+                              </td>
+                              <td className="py-3 px-3 text-right">
+                                <div className="font-bold text-emerald-700">
+                                  {row.checkedInCount} <span className="text-[11px] font-medium text-slate-500">({row.checkedInPct}%)</span>
+                                </div>
+                                <div className="w-20 ml-auto h-1.5 bg-slate-100 rounded-full overflow-hidden mt-1">
+                                  <div
+                                    className="h-full bg-emerald-500 rounded-full"
+                                    style={{ width: `${Math.min(100, row.checkedInPct)}%` }}
+                                  />
+                                </div>
+                              </td>
+                              <td className={`py-3 px-3 text-right font-bold ${row.pendingCount > 0 ? 'text-amber-700' : 'text-slate-400'}`}>
+                                {row.pendingCount}
+                              </td>
+                              <td className={`py-3 px-3 text-right font-bold ${row.absentCount > 0 ? 'text-rose-600' : 'text-slate-400'}`}>
+                                {row.absentCount}
+                              </td>
+                              <td className="py-3 px-3 text-right font-semibold text-slate-700">{row.judgeCount}</td>
+                              <td className="py-3 px-3 text-right">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRegSummaryInspectTarget(
+                                        isInspecting ? null : { compId: row.comp.id, level: row.level }
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap ${
+                                      isInspecting
+                                        ? 'bg-sky-600 text-white'
+                                        : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
+                                    }`}
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    <span>{isInspecting ? 'ซ่อนรายชื่อ' : 'ดูรายชื่อ'}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAdminCompManageId(row.comp.id);
+                                      setAdminCompManageLevel(row.level);
+                                      setAdminCompManageTab('sheets');
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap"
+                                  >
+                                    <FileText className="w-3.5 h-3.5" />
+                                    <span>ใบลงทะเบียน</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                    {activeRows.length > 0 && (
+                      <tfoot>
+                        <tr className="bg-slate-100/90 border-t-2 border-slate-200 font-extrabold text-slate-900">
+                          <td className="py-3 px-3 text-center" colSpan={regSummaryViewMode === 'level' ? 3 : 2}>
+                            รวมทั้งหมด ({activeRows.length} รายการ)
+                          </td>
+                          <td className="py-3 px-3 text-right">{overallDistinctSchools}</td>
+                          <td className="py-3 px-3 text-right">{totals.teamsCount}</td>
+                          <td className="py-3 px-3 text-right">
+                            {totals.studentCount} / {totals.coachCount}
+                          </td>
+                          <td className="py-3 px-3 text-right text-emerald-700">
+                            {totals.checkedInCount} ({overallCheckedInPct}%)
+                          </td>
+                          <td className="py-3 px-3 text-right text-amber-700">{totals.pendingCount}</td>
+                          <td className="py-3 px-3 text-right text-rose-700">{totals.absentCount}</td>
+                          <td className="py-3 px-3 text-right">{totals.judgeCount}</td>
+                          <td className="py-3 px-3 text-right text-xs font-semibold text-slate-500">ภาพรวมทั้งงาน</td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </div>
+
+              {/* Drill-down Inspection Panel */}
+              {inspectedComp && regSummaryInspectTarget && (
+                <div className="rounded-2xl bg-white p-5 border border-sky-200 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                    <div>
+                      <div className="text-xs font-bold text-sky-700">รายละเอียดการลงทะเบียนเพื่อตรวจสอบ</div>
+                      <h4 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
+                        {inspectedComp.name}
+                        {regSummaryInspectTarget.level !== 'ทั้งหมด'
+                          ? ` — ${regSummaryInspectTarget.level}`
+                          : regSummaryLevelFilter !== 'ทั้งหมด'
+                          ? ` — ${regSummaryLevelFilter}`
+                          : ' (ทุกระดับชั้น)'}
+                      </h4>
+                      <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                        ทั้งหมด {inspectedRegs.length} ทีม · ลงทะเบียนหน้างานแล้ว{' '}
+                        {inspectedRegs.filter((r) => !absentRegs[r.id] && checkIns[r.id]?.checkedIn).length} ทีม · รอลงทะเบียน{' '}
+                        {inspectedRegs.filter((r) => !absentRegs[r.id] && !checkIns[r.id]?.checkedIn).length} ทีม · ไม่เข้าร่วม{' '}
+                        {inspectedRegs.filter((r) => absentRegs[r.id]).length} ทีม
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadRegistrationSheetPdf(inspectedComp.id, regSummaryInspectTarget.level !== 'ทั้งหมด' ? regSummaryInspectTarget.level : regSummaryLevelFilter)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        <FileDown className="w-3.5 h-3.5" />
+                        <span>โหลดใบลงทะเบียน (PDF)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAdminCompManageId(inspectedComp.id);
+                          setAdminCompManageLevel(
+                            regSummaryInspectTarget.level !== 'ทั้งหมด'
+                              ? regSummaryInspectTarget.level
+                              : regSummaryLevelFilter
+                          );
+                          handleSelectMenu('competition-checkin');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <span>ไปหน้าลงทะเบียนหน้างาน</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRegSummaryInspectTarget(null)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 px-3 py-2 text-xs font-bold cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        <span>ปิด</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Per-level quick summary chips inside inspected competition */}
+                  {regSummaryInspectTarget.level === 'ทั้งหมด' && inspectedComp.levels.length > 1 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {inspectedComp.levels.map((lvl) => {
+                        const lRegs = registrations.filter((r) => r.competitionId === inspectedComp.id && r.level === lvl);
+                        const lChk = lRegs.filter((r) => !absentRegs[r.id] && checkIns[r.id]?.checkedIn).length;
+                        const lAbs = lRegs.filter((r) => absentRegs[r.id]).length;
+                        const lPend = lRegs.length - lChk - lAbs;
+                        return (
+                          <div key={lvl} className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5">
+                            <div className="text-xs font-bold text-slate-800">{lvl}</div>
+                            <div className="text-xs text-slate-600 mt-1 tabular-nums">
+                              สมัคร {lRegs.length} ทีม · มาแล้ว {lChk} · รอ {lPend} · ไม่ร่วม {lAbs}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs sm:text-sm tabular-nums">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <th className="py-2.5 px-3 w-12 text-center">ลำดับ</th>
+                          <th className="py-2.5 px-3">ระดับชั้น</th>
+                          <th className="py-2.5 px-3">โรงเรียน</th>
+                          <th className="py-2.5 px-3">ผู้เข้าแข่งขัน</th>
+                          <th className="py-2.5 px-3">ครูผู้ฝึกสอน</th>
+                          <th className="py-2.5 px-3">สถานะการลงทะเบียน</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {inspectedRegs.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-6 text-center text-slate-400">
+                              ยังไม่มีผู้สมัครเข้าร่วมแข่งขันในรายการนี้
+                            </td>
+                          </tr>
+                        ) : (
+                          inspectedRegs.map((reg, rIdx) => {
+                            const sch = schools.find((s) => s.id === reg.schoolId);
+                            const isAbsent = Boolean(absentRegs[reg.id]);
+                            const isChk = !isAbsent && Boolean(checkIns[reg.id]?.checkedIn);
+                            const chkInfo = checkIns[reg.id];
+                            return (
+                              <tr key={reg.id} className="hover:bg-slate-50/70">
+                                <td className="py-2.5 px-3 text-center font-bold text-slate-700">{rIdx + 1}</td>
+                                <td className="py-2.5 px-3 text-xs font-semibold text-slate-600">{reg.level}</td>
+                                <td className="py-2.5 px-3 font-bold text-slate-800">{sch?.name || '-'}</td>
+                                <td className="py-2.5 px-3 text-slate-700">
+                                  {reg.students.map((st) => st.name).join(', ') || '-'}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">
+                                  {reg.coaches.map((c) => (typeof c === 'string' ? c : c.name)).join(', ') || '-'}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {isAbsent ? (
+                                    <span className="text-xs font-bold text-rose-600">ไม่เข้าร่วมแข่งขัน</span>
+                                  ) : isChk ? (
+                                    <div>
+                                      <span className="text-xs font-bold text-emerald-700">ลงทะเบียนแล้ว</span>
+                                      {chkInfo?.updatedBy && (
+                                        <span className="text-[11px] text-slate-500 ml-1.5">· โดย {chkInfo.updatedBy}</span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-xs font-bold text-amber-700">รอลงทะเบียนหน้างาน</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* Sub-menu: กำหนดเกณฑ์การตัดสิน (เพิ่มเติม / แก้ไข / ลบ / คืนค่าเริ่มต้น) */}
         {adminCompManageTab === 'criteria' && (

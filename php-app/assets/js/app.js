@@ -92,6 +92,11 @@
     adminCompManageId: 'comp-1',
     adminCompManageLevel: 'ทั้งหมด',
     adminCompManageTab: 'sheets',
+    regSummaryViewMode: 'activity',
+    regSummaryLevelFilter: 'ทั้งหมด',
+    regSummaryStatusFilter: 'all',
+    regSummarySearch: '',
+    regSummaryInspectTarget: null,
     compManageRegMode: 'team',
     compManageCheckinFilter: 'all',
     compManageCheckinSearch: '',
@@ -4149,7 +4154,7 @@
     if (state.authSession.role !== 'admin' && state.authSession.role !== 'manager') { main.innerHTML = '<div class="card">สำหรับผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น</div>'; return; }
     const comp = getComp(state.adminCompManageId) || state.competitions[0];
     const crit = getCriteria(comp.id);
-    const activeTab = state.adminCompManageTab === 'criteria' ? 'criteria' : 'sheets';
+    const activeTab = state.adminCompManageTab === 'criteria' ? 'criteria' : (state.adminCompManageTab === 'summary' ? 'summary' : 'sheets');
     const compRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && (state.adminCompManageLevel === 'ทั้งหมด' || r.level === state.adminCompManageLevel);
     });
@@ -4169,6 +4174,7 @@
     }).join('');
 
     let tabBodyHtml = '';
+    let summaryExportRows = [];
     if (activeTab === 'sheets') {
       const sheetRankedLookup = buildRankedEntryLookup();
       const sheetRows = compRegs.map(function (r, idx) {
@@ -4200,6 +4206,279 @@
             (sheetRows || '<tr><td colspan="5" style="text-align:center;padding:24px;color:#94a3b8;">ยังไม่มีรายการแข่งขัน</td></tr>') +
           '</tbody></table></div>' +
         '</div>';
+    } else if (activeTab === 'summary') {
+      const allDistinctLevels = [];
+      state.competitions.forEach(function (c) {
+        (c.levels || []).forEach(function (l) {
+          if (allDistinctLevels.indexOf(l) === -1) allDistinctLevels.push(l);
+        });
+      });
+      const q = String(state.regSummarySearch || '').trim().toLowerCase();
+      const lvlFilter = state.regSummaryLevelFilter || 'ทั้งหมด';
+      const statusFilter = state.regSummaryStatusFilter || 'all';
+      const viewMode = state.regSummaryViewMode === 'level' ? 'level' : 'activity';
+
+      function sumMatchesSearch(c, regs) {
+        if (!q) return true;
+        if (String(c.name || '').toLowerCase().indexOf(q) !== -1 || String(c.type || '').toLowerCase().indexOf(q) !== -1) return true;
+        return regs.some(function (r) {
+          const sch = getSchool(r.schoolId);
+          const schName = String(sch ? sch.name : '').toLowerCase();
+          const stuText = (r.students || []).map(function (s) { return s.name || ''; }).join(' ').toLowerCase();
+          const coText = (r.coaches || []).map(function (co) { return typeof co === 'string' ? co : (co.name || ''); }).join(' ').toLowerCase();
+          return schName.indexOf(q) !== -1 || stuText.indexOf(q) !== -1 || coText.indexOf(q) !== -1 || String(r.level || '').toLowerCase().indexOf(q) !== -1;
+        });
+      }
+
+      function sumMatchesStatus(teamsCount, checkedInCount, pendingCount, absentCount) {
+        if (statusFilter === 'has_pending') return pendingCount > 0;
+        if (statusFilter === 'complete') return teamsCount > 0 && pendingCount === 0 && (checkedInCount > 0 || absentCount === teamsCount);
+        if (statusFilter === 'empty') return teamsCount === 0;
+        return true;
+      }
+
+      function computeSumMetrics(c, regs, specificLvl) {
+        const teamsCount = regs.length;
+        const schMap = {};
+        let studentCount = 0;
+        let coachCount = 0;
+        let checkedInCount = 0;
+        let pendingCount = 0;
+        let absentCount = 0;
+        regs.forEach(function (r) {
+          schMap[r.schoolId] = true;
+          const validStudents = (r.students || []).filter(function (s) { return String(s.name || '').trim() !== ''; }).length;
+          studentCount += validStudents || (r.students || []).length;
+          coachCount += (r.coaches || []).filter(function (co) { return String(typeof co === 'string' ? co : (co.name || '')).trim() !== ''; }).length;
+          if (state.absentRegs[r.id]) {
+            absentCount += 1;
+          } else if (isRegCheckedIn(r.id)) {
+            checkedInCount += 1;
+          } else {
+            pendingCount += 1;
+          }
+        });
+        const schoolCount = Object.keys(schMap).length;
+        const activeTeams = Math.max(0, teamsCount - absentCount);
+        const checkedInPct = activeTeams > 0 ? Math.round((checkedInCount / activeTeams) * 100) : 0;
+        const judgeCount = state.judges.filter(function (j) {
+          if (j.competitionId !== c.id) return false;
+          if (specificLvl) return String(j.level || '').trim() === specificLvl.trim();
+          return lvlFilter === 'ทั้งหมด' || String(j.level || '').trim() === lvlFilter.trim();
+        }).length;
+        return {
+          teamsCount: teamsCount,
+          schoolCount: schoolCount,
+          studentCount: studentCount,
+          coachCount: coachCount,
+          checkedInCount: checkedInCount,
+          pendingCount: pendingCount,
+          absentCount: absentCount,
+          checkedInPct: checkedInPct,
+          judgeCount: judgeCount,
+        };
+      }
+
+      const activityRows = [];
+      state.competitions.forEach(function (c, idx) {
+        if (lvlFilter !== 'ทั้งหมด' && (c.levels || []).indexOf(lvlFilter) === -1) return;
+        const cRegs = state.registrations.filter(function (r) {
+          return r.competitionId === c.id && (lvlFilter === 'ทั้งหมด' || r.level === lvlFilter);
+        });
+        if (!sumMatchesSearch(c, cRegs)) return;
+        const m = computeSumMetrics(c, cRegs, null);
+        if (!sumMatchesStatus(m.teamsCount, m.checkedInCount, m.pendingCount, m.absentCount)) return;
+        activityRows.push(Object.assign({ index: idx + 1, comp: c, regs: cRegs }, m));
+      });
+
+      const levelRows = [];
+      state.competitions.forEach(function (c, idx) {
+        const targetLvls = lvlFilter === 'ทั้งหมด' ? (c.levels || []) : (c.levels || []).filter(function (l) { return l === lvlFilter; });
+        targetLvls.forEach(function (lvl) {
+          const lRegs = state.registrations.filter(function (r) { return r.competitionId === c.id && r.level === lvl; });
+          if (!sumMatchesSearch(c, lRegs)) return;
+          const m = computeSumMetrics(c, lRegs, lvl);
+          if (!sumMatchesStatus(m.teamsCount, m.checkedInCount, m.pendingCount, m.absentCount)) return;
+          const sched = state.schedules[c.id + '__' + lvl] || null;
+          levelRows.push(Object.assign({ index: idx + 1, comp: c, level: lvl, sched: sched, regs: lRegs }, m));
+        });
+      });
+
+      const activeRows = viewMode === 'activity' ? activityRows : levelRows;
+      summaryExportRows = activeRows;
+
+      const overallFilteredRegs = state.registrations.filter(function (r) { return lvlFilter === 'ทั้งหมด' || r.level === lvlFilter; });
+      const overallSchoolMap = {};
+      overallFilteredRegs.forEach(function (r) { overallSchoolMap[r.schoolId] = true; });
+      const overallDistinctSchools = Object.keys(overallSchoolMap).length;
+
+      const totals = { teamsCount: 0, studentCount: 0, coachCount: 0, checkedInCount: 0, pendingCount: 0, absentCount: 0, judgeCount: 0 };
+      activeRows.forEach(function (row) {
+        totals.teamsCount += row.teamsCount;
+        totals.studentCount += row.studentCount;
+        totals.coachCount += row.coachCount;
+        totals.checkedInCount += row.checkedInCount;
+        totals.pendingCount += row.pendingCount;
+        totals.absentCount += row.absentCount;
+        totals.judgeCount += row.judgeCount;
+      });
+      const overallActiveTeams = Math.max(0, totals.teamsCount - totals.absentCount);
+      const overallCheckedInPct = overallActiveTeams > 0 ? Math.round((totals.checkedInCount / overallActiveTeams) * 100) : 0;
+
+      const rowsHtml = activeRows.length === 0
+        ? '<tr><td colspan="' + (viewMode === 'level' ? 11 : 10) + '" style="text-align:center;padding:28px;color:#94a3b8;">ไม่พบรายการกิจกรรมที่ตรงกับเงื่อนไขการค้นหา</td></tr>'
+        : activeRows.map(function (row, rIdx) {
+            const rowLvlKey = viewMode === 'level' ? row.level : 'ทั้งหมด';
+            const isInspecting = Boolean(
+              state.regSummaryInspectTarget &&
+              state.regSummaryInspectTarget.compId === row.comp.id &&
+              state.regSummaryInspectTarget.level === rowLvlKey
+            );
+            return '<tr class="' + (isInspecting ? 'reg-sum-row-active' : '') + '">' +
+              '<td style="text-align:center;font-weight:700;">' + (viewMode === 'activity' ? row.index : (rIdx + 1)) + '</td>' +
+              '<td><strong>' + esc(row.comp.name) + '</strong><div style="font-size:11.5px;color:#64748b;">' + esc(row.comp.type) + (viewMode === 'activity' ? (' · ' + row.comp.levels.length + ' ระดับชั้น') : '') + '</div></td>' +
+              (viewMode === 'level' ? ('<td><strong>' + esc(row.level) + '</strong>' + (row.sched ? '<div style="font-size:11px;color:#64748b;">' + esc(row.sched.timeRange || '') + ' · ' + esc(row.sched.venue || '') + '</div>' : '') + '</td>') : '') +
+              '<td style="text-align:right;font-weight:600;">' + row.schoolCount + '</td>' +
+              '<td style="text-align:right;font-weight:800;">' + row.teamsCount + '</td>' +
+              '<td style="text-align:right;color:#475569;">' + row.studentCount + ' / ' + row.coachCount + '</td>' +
+              '<td style="text-align:right;">' +
+                '<div style="font-weight:700;color:#047857;">' + row.checkedInCount + ' <span style="font-size:11px;color:#64748b;font-weight:500;">(' + row.checkedInPct + '%)</span></div>' +
+                '<div class="reg-sum-progress-track"><div class="reg-sum-progress-fill" style="width:' + Math.min(100, row.checkedInPct) + '%;"></div></div>' +
+              '</td>' +
+              '<td style="text-align:right;font-weight:700;color:' + (row.pendingCount > 0 ? '#b45309' : '#94a3b8') + ';">' + row.pendingCount + '</td>' +
+              '<td style="text-align:right;font-weight:700;color:' + (row.absentCount > 0 ? '#be123c' : '#94a3b8') + ';">' + row.absentCount + '</td>' +
+              '<td style="text-align:right;font-weight:600;">' + row.judgeCount + '</td>' +
+              '<td style="text-align:right;white-space:nowrap;">' +
+                '<button type="button" class="btn btn-xs ' + (isInspecting ? 'btn-sky' : 'btn-outline') + ' reg-sum-inspect" data-comp="' + esc(row.comp.id) + '" data-lvl="' + esc(rowLvlKey) + '">' + (isInspecting ? 'ซ่อนรายชื่อ' : '👁 ดูรายชื่อ') + '</button> ' +
+                '<button type="button" class="btn btn-xs btn-outline reg-sum-go-sheets" data-comp="' + esc(row.comp.id) + '" data-lvl="' + esc(viewMode === 'level' ? row.level : lvlFilter) + '">📄 ใบลงทะเบียน</button>' +
+              '</td>' +
+            '</tr>';
+          }).join('');
+
+      const tfootHtml = activeRows.length > 0
+        ? '<tfoot><tr style="background:#f1f5f9;font-weight:800;border-top:2px solid #cbd5e1;">' +
+            '<td colspan="' + (viewMode === 'level' ? 3 : 2) + '" style="text-align:center;">รวมทั้งหมด (' + activeRows.length + ' รายการ)</td>' +
+            '<td style="text-align:right;">' + overallDistinctSchools + '</td>' +
+            '<td style="text-align:right;">' + totals.teamsCount + '</td>' +
+            '<td style="text-align:right;">' + totals.studentCount + ' / ' + totals.coachCount + '</td>' +
+            '<td style="text-align:right;color:#047857;">' + totals.checkedInCount + ' (' + overallCheckedInPct + '%)</td>' +
+            '<td style="text-align:right;color:#b45309;">' + totals.pendingCount + '</td>' +
+            '<td style="text-align:right;color:#be123c;">' + totals.absentCount + '</td>' +
+            '<td style="text-align:right;">' + totals.judgeCount + '</td>' +
+            '<td style="text-align:right;font-size:11.5px;color:#64748b;">ภาพรวมทั้งงาน</td>' +
+          '</tr></tfoot>'
+        : '';
+
+      let inspectHtml = '';
+      if (state.regSummaryInspectTarget) {
+        const inspComp = getComp(state.regSummaryInspectTarget.compId);
+        if (inspComp) {
+          const inspLvl = state.regSummaryInspectTarget.level || 'ทั้งหมด';
+          const inspRegs = state.registrations.filter(function (r) {
+            if (r.competitionId !== inspComp.id) return false;
+            if (inspLvl !== 'ทั้งหมด') return r.level === inspLvl;
+            return lvlFilter === 'ทั้งหมด' || r.level === lvlFilter;
+          });
+          const inspChk = inspRegs.filter(function (r) { return isRegCheckedIn(r.id); }).length;
+          const inspAbs = inspRegs.filter(function (r) { return Boolean(state.absentRegs[r.id]); }).length;
+          const inspPend = inspRegs.length - inspChk - inspAbs;
+
+          const levelBreakdownHtml = (inspLvl === 'ทั้งหมด' && inspComp.levels.length > 1)
+            ? '<div class="grid-3">' + inspComp.levels.map(function (lvl) {
+                const lRegs = state.registrations.filter(function (r) { return r.competitionId === inspComp.id && r.level === lvl; });
+                const lc = lRegs.filter(function (r) { return isRegCheckedIn(r.id); }).length;
+                const la = lRegs.filter(function (r) { return Boolean(state.absentRegs[r.id]); }).length;
+                const lp = lRegs.length - lc - la;
+                return '<div class="card-compact" style="background:#f8fafc;">' +
+                  '<div style="font-size:12px;font-weight:700;color:#1e293b;">' + esc(lvl) + '</div>' +
+                  '<div style="font-size:12px;color:#475569;margin-top:4px;" class="tabular-nums">สมัคร ' + lRegs.length + ' ทีม · มาแล้ว ' + lc + ' · รอ ' + lp + ' · ไม่ร่วม ' + la + '</div>' +
+                '</div>';
+              }).join('') + '</div>'
+            : '';
+
+          const inspRowsHtml = inspRegs.length === 0
+            ? '<tr><td colspan="6" style="text-align:center;padding:24px;color:#94a3b8;">ยังไม่มีผู้สมัครเข้าร่วมแข่งขันในรายการนี้</td></tr>'
+            : inspRegs.map(function (reg, rIdx) {
+                const sch = getSchool(reg.schoolId);
+                const isAbs = Boolean(state.absentRegs[reg.id]);
+                const isChk = isRegCheckedIn(reg.id);
+                const chkInfo = state.checkIns[reg.id];
+                const stuStr = (reg.students || []).map(function (s) { return s.name; }).join(', ') || '-';
+                const coStr = (reg.coaches || []).map(function (co) { return typeof co === 'string' ? co : co.name; }).join(', ') || '-';
+                return '<tr>' +
+                  '<td style="text-align:center;font-weight:700;">' + (rIdx + 1) + '</td>' +
+                  '<td style="font-size:12px;font-weight:600;color:#475569;">' + esc(reg.level) + '</td>' +
+                  '<td><strong>' + esc(sch ? sch.name : '-') + '</strong></td>' +
+                  '<td>' + esc(stuStr) + '</td>' +
+                  '<td style="color:#475569;">' + esc(coStr) + '</td>' +
+                  '<td>' + (isAbs ? '<span style="color:#be123c;font-weight:700;">ไม่เข้าร่วมแข่งขัน</span>' : (isChk ? ('<span style="color:#047857;font-weight:700;">ลงทะเบียนแล้ว</span>' + (chkInfo && chkInfo.updatedBy ? (' <span style="font-size:11px;color:#64748b;">· โดย ' + esc(chkInfo.updatedBy) + '</span>') : '')) : '<span style="color:#b45309;font-weight:700;">รอลงทะเบียนหน้างาน</span>')) + '</td>' +
+                '</tr>';
+              }).join('');
+
+          inspectHtml =
+            '<div class="card stack" style="border-color:#bae6fd;">' +
+              '<div class="row-between" style="border-bottom:1px solid #f1f5f9;padding-bottom:12px;">' +
+                '<div>' +
+                  '<div style="font-size:12px;font-weight:700;color:#0369a1;">รายละเอียดการลงทะเบียนเพื่อตรวจสอบ</div>' +
+                  '<h4 style="margin:2px 0 0;font-size:16px;">' + esc(inspComp.name) + (inspLvl !== 'ทั้งหมด' ? (' — ' + esc(inspLvl)) : (lvlFilter !== 'ทั้งหมด' ? (' — ' + esc(lvlFilter)) : ' (ทุกระดับชั้น)')) + '</h4>' +
+                  '<div style="font-size:12px;color:#64748b;margin-top:4px;" class="tabular-nums">ทั้งหมด ' + inspRegs.length + ' ทีม · ลงทะเบียนหน้างานแล้ว ' + inspChk + ' ทีม · รอลงทะเบียน ' + inspPend + ' ทีม · ไม่เข้าร่วม ' + inspAbs + ' ทีม</div>' +
+                '</div>' +
+                '<div class="row-wrap">' +
+                  '<button type="button" class="btn btn-amber btn-xs" id="btnInspPrintRegPdf" data-comp="' + esc(inspComp.id) + '" data-lvl="' + esc(inspLvl !== 'ทั้งหมด' ? inspLvl : lvlFilter) + '">🖨 พิมพ์ใบลงทะเบียน (PDF)</button>' +
+                  '<button type="button" class="btn btn-primary btn-xs" id="btnInspGoCheckin" data-comp="' + esc(inspComp.id) + '" data-lvl="' + esc(inspLvl !== 'ทั้งหมด' ? inspLvl : lvlFilter) + '">✅ ไปหน้าลงทะเบียนหน้างาน</button>' +
+                  '<button type="button" class="btn btn-outline btn-xs" id="btnCloseRegSumInspect">✕ ปิด</button>' +
+                '</div>' +
+              '</div>' +
+              levelBreakdownHtml +
+              '<div class="table-wrap"><table class="data-table tabular-nums"><thead><tr><th style="text-align:center;">ที่</th><th>ระดับชั้น</th><th>โรงเรียน</th><th>ผู้เข้าแข่งขัน</th><th>ครูผู้ฝึกสอน</th><th>สถานะการลงทะเบียน</th></tr></thead><tbody>' + inspRowsHtml + '</tbody></table></div>' +
+            '</div>';
+        }
+      }
+
+      tabBodyHtml =
+        '<div class="grid-5 tabular-nums">' +
+          '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">กิจกรรมที่แสดง</div><div class="kpi-val">' + activityRows.length + ' <span style="font-size:13px;font-weight:600;color:#64748b;">/ ' + state.competitions.length + '</span></div><div style="font-size:11.5px;color:#64748b;">' + levelRows.length + ' รายการระดับชั้น</div></div>' +
+          '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ทีมสมัครทั้งหมด</div><div class="kpi-val">' + totals.teamsCount + ' ทีม</div><div style="font-size:11.5px;color:#64748b;">จาก ' + overallDistinctSchools + ' โรงเรียน</div></div>' +
+          '<div class="kpi-card" style="border-color:#a7f3d0;"><div style="font-size:12px;color:#047857;font-weight:700;">ลงทะเบียนหน้างานแล้ว</div><div class="kpi-val" style="color:#047857;">' + totals.checkedInCount + ' <span style="font-size:13px;font-weight:600;">(' + overallCheckedInPct + '%)</span></div><div style="font-size:11.5px;color:#64748b;">นักเรียน ' + totals.studentCount + ' · ครู ' + totals.coachCount + ' คน</div></div>' +
+          '<div class="kpi-card" style="border-color:#fde68a;"><div style="font-size:12px;color:#b45309;font-weight:700;">รอลงทะเบียนหน้างาน</div><div class="kpi-val" style="color:#b45309;">' + totals.pendingCount + ' ทีม</div><div style="font-size:11.5px;color:#64748b;">พร้อมให้ฝ่ายทะเบียนเช็กชื่อ</div></div>' +
+          '<div class="kpi-card" style="border-color:#fecdd3;"><div style="font-size:12px;color:#be123c;font-weight:700;">ไม่เข้าร่วมแข่งขัน</div><div class="kpi-val" style="color:#be123c;">' + totals.absentCount + ' ทีม</div><div style="font-size:11.5px;color:#64748b;">กรรมการที่แต่งตั้ง ' + totals.judgeCount + ' ท่าน</div></div>' +
+        '</div>' +
+        '<div class="card stack">' +
+          '<div class="row-between">' +
+            '<div><h3 style="margin:0;">📊 สรุปภาพรวมการลงทะเบียนทั้งหมดแยกตามกิจกรรม</h3><p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">ตรวจสอบยอดโรงเรียนที่สมัคร จำนวนผู้เข้าแข่งขัน ครูผู้ฝึกสอน และความคืบหน้าการลงทะเบียนหน้างานของทุกกิจกรรม</p></div>' +
+            '<div class="row-wrap">' +
+              '<div class="tabs" style="padding:4px;">' +
+                '<button type="button" class="tab-btn ' + (viewMode === 'activity' ? 'active-sky' : '') + '" id="regSumViewAct" style="padding:6px 12px;font-size:12px;">ภาพรวมรายกิจกรรม</button>' +
+                '<button type="button" class="tab-btn ' + (viewMode === 'level' ? 'active-sky' : '') + '" id="regSumViewLvl" style="padding:6px 12px;font-size:12px;">แยกตามระดับชั้นทุกกิจกรรม</button>' +
+              '</div>' +
+              '<button type="button" class="btn btn-outline btn-sm" id="btnExportRegSumCsv">⬇ ส่งออก Excel (CSV)</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="grid-3">' +
+            '<div><label class="field-label">กรองตามระดับชั้น</label><select class="select" id="regSumLevelSel"><option value="ทั้งหมด">ทุกระดับชั้น</option>' + allDistinctLevels.map(function (l) { return '<option value="' + esc(l) + '"' + (lvlFilter === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select></div>' +
+            '<div><label class="field-label">สถานะการลงทะเบียนหน้างาน</label><select class="select" id="regSumStatusSel">' +
+              '<option value="all"' + (statusFilter === 'all' ? ' selected' : '') + '>ทุกสถานะ</option>' +
+              '<option value="has_pending"' + (statusFilter === 'has_pending' ? ' selected' : '') + '>มีทีมรอลงทะเบียนหน้างาน</option>' +
+              '<option value="complete"' + (statusFilter === 'complete' ? ' selected' : '') + '>ลงทะเบียนหน้างานครบแล้ว</option>' +
+              '<option value="empty"' + (statusFilter === 'empty' ? ' selected' : '') + '>ยังไม่มีผู้สมัครแข่งขัน</option>' +
+            '</select></div>' +
+            '<div><label class="field-label">ค้นหากิจกรรม / โรงเรียน / ผู้เข้าแข่งขัน</label><input type="text" class="input" id="regSumSearchInp" value="' + esc(state.regSummarySearch) + '" placeholder="พิมพ์ชื่อกิจกรรม, โรงเรียน, หรือนักเรียน..." /></div>' +
+          '</div>' +
+          '<div class="table-wrap"><table class="data-table tabular-nums"><thead><tr>' +
+            '<th style="text-align:center;">ที่</th>' +
+            '<th>กิจกรรมการแข่งขัน</th>' +
+            (viewMode === 'level' ? '<th>ระดับชั้น</th>' : '') +
+            '<th style="text-align:right;">โรงเรียน</th>' +
+            '<th style="text-align:right;">สมัครทั้งหมด</th>' +
+            '<th style="text-align:right;">นักเรียน / ครู</th>' +
+            '<th style="text-align:right;">ลงทะเบียนแล้ว</th>' +
+            '<th style="text-align:right;">รอลงทะเบียน</th>' +
+            '<th style="text-align:right;">ไม่เข้าร่วม</th>' +
+            '<th style="text-align:right;">กรรมการ</th>' +
+            '<th style="text-align:right;">ตรวจสอบ</th>' +
+          '</tr></thead><tbody>' + rowsHtml + '</tbody>' + tfootHtml + '</table></div>' +
+        '</div>' +
+        inspectHtml;
     } else {
       tabBodyHtml =
         '<div class="card stack">' +
@@ -4220,9 +4499,10 @@
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">📄 การจัดการแข่งขัน (เอกสาร & เกณฑ์การตัดสิน)</h2></div>' +
+          '<div><h2 style="margin:0;">📄 การจัดการแข่งขัน (เอกสาร สรุปการลงทะเบียน & เกณฑ์การตัดสิน)</h2></div>' +
           '<div class="tabs">' +
             '<button type="button" class="tab-btn ' + (activeTab === 'sheets' ? 'active' : '') + '" id="tabAdmSheets">เอกสารลงทะเบียน / ใบคะแนน</button>' +
+            '<button type="button" class="tab-btn ' + (activeTab === 'summary' ? 'active-sky' : '') + '" id="tabAdmSummary">สรุปการลงทะเบียนทั้งหมด</button>' +
             '<button type="button" class="tab-btn ' + (activeTab === 'criteria' ? 'active-amber' : '') + '" id="tabAdmCrit">กำหนดเกณฑ์การตัดสิน</button>' +
           '</div>' +
         '</div>' +
@@ -4230,6 +4510,7 @@
       '</div>';
 
     document.getElementById('tabAdmSheets').onclick = function () { state.adminCompManageTab = 'sheets'; state.editingCriterionIdx = null; renderAll(); };
+    document.getElementById('tabAdmSummary').onclick = function () { state.adminCompManageTab = 'summary'; state.editingCriterionIdx = null; renderAll(); };
     document.getElementById('tabAdmCrit').onclick = function () { state.adminCompManageTab = 'criteria'; renderAll(); };
     if (document.getElementById('admSheetComp')) {
       document.getElementById('admSheetComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.adminCompManageLevel = 'ทั้งหมด'; state.editingCriterionIdx = null; renderAll(); };
@@ -4237,6 +4518,79 @@
       document.getElementById('btnPrintRegSheet').onclick = function () { printAdminSheet('register', state.adminCompManageId, state.adminCompManageLevel); };
       document.getElementById('btnPrintScoreSheet').onclick = function () { printAdminSheet('score', state.adminCompManageId, state.adminCompManageLevel); };
       document.getElementById('btnPrintCombinedJudgeSheet').onclick = function () { printAdminSheet('combined-judge', state.adminCompManageId, state.adminCompManageLevel); };
+    }
+    if (activeTab === 'summary') {
+      document.getElementById('regSumViewAct').onclick = function () { state.regSummaryViewMode = 'activity'; state.regSummaryInspectTarget = null; renderAll(); };
+      document.getElementById('regSumViewLvl').onclick = function () { state.regSummaryViewMode = 'level'; state.regSummaryInspectTarget = null; renderAll(); };
+      document.getElementById('regSumLevelSel').onchange = function (e) { state.regSummaryLevelFilter = e.target.value; state.regSummaryInspectTarget = null; renderAll(); };
+      document.getElementById('regSumStatusSel').onchange = function (e) { state.regSummaryStatusFilter = e.target.value; renderAll(); };
+      document.getElementById('regSumSearchInp').oninput = function (e) {
+        state.regSummarySearch = e.target.value;
+        const pos = e.target.selectionStart || 0;
+        renderAll();
+        const inp = document.getElementById('regSumSearchInp');
+        if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+      };
+      document.getElementById('btnExportRegSumCsv').onclick = function () {
+        const isLvlMode = state.regSummaryViewMode === 'level';
+        const escCsv = function (v) { return '"' + String(v).replace(/"/g, '""') + '"'; };
+        const hdr = isLvlMode
+          ? ['ลำดับ', 'กิจกรรมการแข่งขัน', 'ระดับชั้น', 'โรงเรียนที่สมัคร', 'ทีมสมัครทั้งหมด', 'ผู้เข้าแข่งขัน (คน)', 'ครูผู้ฝึกสอน (คน)', 'ลงทะเบียนแล้ว (ทีม)', 'รอลงทะเบียน (ทีม)', 'ไม่เข้าร่วม (ทีม)', 'ร้อยละลงทะเบียน (%)', 'กรรมการ (ท่าน)']
+          : ['ลำดับ', 'กิจกรรมการแข่งขัน', 'ประเภท', 'จำนวนระดับ', 'โรงเรียนที่สมัคร', 'ทีมสมัครทั้งหมด', 'ผู้เข้าแข่งขัน (คน)', 'ครูผู้ฝึกสอน (คน)', 'ลงทะเบียนแล้ว (ทีม)', 'รอลงทะเบียน (ทีม)', 'ไม่เข้าร่วม (ทีม)', 'ร้อยละลงทะเบียน (%)', 'กรรมการ (ท่าน)'];
+        const lines = [hdr.map(escCsv).join(',')];
+        summaryExportRows.forEach(function (row, idx) {
+          const vals = isLvlMode
+            ? [idx + 1, row.comp.name, row.level, row.schoolCount, row.teamsCount, row.studentCount, row.coachCount, row.checkedInCount, row.pendingCount, row.absentCount, row.checkedInPct, row.judgeCount]
+            : [row.index, row.comp.name, row.comp.type, row.comp.levels.length, row.schoolCount, row.teamsCount, row.studentCount, row.coachCount, row.checkedInCount, row.pendingCount, row.absentCount, row.checkedInPct, row.judgeCount];
+          lines.push(vals.map(escCsv).join(','));
+        });
+        const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'registration-summary-' + state.regSummaryViewMode + '.csv';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('ส่งออกไฟล์สรุปการลงทะเบียน (CSV) เรียบร้อยแล้ว');
+      };
+      main.querySelectorAll('.reg-sum-inspect').forEach(function (btn) {
+        btn.onclick = function () {
+          const cId = btn.getAttribute('data-comp');
+          const lv = btn.getAttribute('data-lvl');
+          const same = state.regSummaryInspectTarget && state.regSummaryInspectTarget.compId === cId && state.regSummaryInspectTarget.level === lv;
+          state.regSummaryInspectTarget = same ? null : { compId: cId, level: lv };
+          renderAll();
+        };
+      });
+      main.querySelectorAll('.reg-sum-go-sheets').forEach(function (btn) {
+        btn.onclick = function () {
+          state.adminCompManageId = btn.getAttribute('data-comp');
+          state.adminCompManageLevel = btn.getAttribute('data-lvl') || 'ทั้งหมด';
+          state.adminCompManageTab = 'sheets';
+          renderAll();
+        };
+      });
+      if (document.getElementById('btnCloseRegSumInspect')) {
+        document.getElementById('btnCloseRegSumInspect').onclick = function () {
+          state.regSummaryInspectTarget = null;
+          renderAll();
+        };
+      }
+      if (document.getElementById('btnInspPrintRegPdf')) {
+        document.getElementById('btnInspPrintRegPdf').onclick = function (e) {
+          printAdminSheet('register', e.currentTarget.getAttribute('data-comp'), e.currentTarget.getAttribute('data-lvl'));
+        };
+      }
+      if (document.getElementById('btnInspGoCheckin')) {
+        document.getElementById('btnInspGoCheckin').onclick = function (e) {
+          state.adminCompManageId = e.currentTarget.getAttribute('data-comp');
+          state.adminCompManageLevel = e.currentTarget.getAttribute('data-lvl') || 'ทั้งหมด';
+          state.compManageRegForm = null;
+          selectMenu('competition-checkin');
+        };
+      }
     }
     if (document.getElementById('admCritComp')) {
       document.getElementById('admCritComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.editingCriterionIdx = null; renderAll(); };
