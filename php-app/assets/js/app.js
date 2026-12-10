@@ -86,6 +86,7 @@
     selectedLevelFilter: 'ทั้งหมด',
     cardPrintLayout: '4-up',
     certRecipientType: 'student',
+    announcementSlideIdx: 0,
     resultsSearch: '',
     resultsApprovalFilter: 'all',
     resultsPage: 1,
@@ -2569,7 +2570,7 @@
         tickerEl.classList.remove('hidden');
         tickerEl.innerHTML =
           '<div class="news-ticker-inner">' +
-            '<span class="news-ticker-badge">📢 ข่าวสารประชาสัมพันธ์</span>' +
+            '<span class="news-ticker-badge">📢 ข่าวสาร</span>' +
             '<div class="news-ticker-viewport">' +
               '<div class="news-ticker-track">' +
                 '<div class="news-ticker-item">' + esc(tickerText) + '</div>' +
@@ -2718,9 +2719,65 @@
     const board = state.announcementBoard || { enabled: true, items: [] };
     const visibleAnnouncements = (board.items || []).filter(function (it) { return it && it.visible !== false; });
     const showBoard = board.enabled !== false && (visibleAnnouncements.length > 0 || state.authSession.role === 'admin');
+    const totalAnn = visibleAnnouncements.length;
+    const safeAnnIdx = totalAnn > 0 ? ((Number(state.announcementSlideIdx || 0) % totalAnn) + totalAnn) % totalAnn : 0;
+    const hasMultipleAnn = totalAnn > 1;
+
+    function buildAnnouncementCardHtml(it) {
+      let dateLabel = '';
+      try {
+        if (it.createdAt) {
+          dateLabel = new Date(it.createdAt).toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' });
+        }
+      } catch (_e) {}
+      return '<article class="ann-card ann-card-split">' +
+        '<div class="ann-media-box">' + renderAnnouncementMediaHtml(it, true) + '</div>' +
+        '<div class="ann-card-body">' +
+          '<div>' +
+            '<div class="ann-card-meta">' +
+              '<span style="color:#b45309;">' + (it.mediaType === 'video' ? '🎬 สื่อวีดีโอประกาศ' : '🖼 ภาพประชาสัมพันธ์') + '</span>' +
+              (dateLabel ? '<span>' + esc(dateLabel) + '</span>' : '') +
+            '</div>' +
+            '<h3 class="ann-card-title">' + esc(it.title) + '</h3>' +
+            (it.description ? '<p class="ann-card-desc">' + esc(it.description) + '</p>' : '') +
+          '</div>' +
+        '</div>' +
+      '</article>';
+    }
+
+    const pagerHtml = hasMultipleAnn
+      ? '<div class="ann-pager">' +
+          '<button type="button" class="ann-pager-btn" id="btnAnnPrevTop" aria-label="ประกาศก่อนหน้า" title="ประกาศก่อนหน้า">‹</button>' +
+          '<span class="ann-pager-count">' + (safeAnnIdx + 1) + ' / ' + totalAnn + '</span>' +
+          '<button type="button" class="ann-pager-btn" id="btnAnnNextTop" aria-label="ประกาศถัดไป" title="ประกาศถัดไป">›</button>' +
+        '</div>'
+      : '';
+
+    const boardBodyHtml = totalAnn === 0
+      ? '<div class="card-compact" style="text-align:center;padding:28px 16px;border-style:dashed;border-color:#fcd34d;background:#fffbeb;">' +
+          '<div style="font-size:24px;margin-bottom:6px;">📢</div>' +
+          '<div style="font-size:14px;font-weight:700;color:#334155;">ยังไม่มีประกาศบนกระดานหน้าแรก</div>' +
+          '<div style="font-size:12px;color:#64748b;margin-top:4px;">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; กระดานประกาศหน้าแรก</div>' +
+        '</div>'
+      : !hasMultipleAnn
+        ? buildAnnouncementCardHtml(visibleAnnouncements[0])
+        : '<div class="ann-carousel-wrap">' +
+            '<div class="ann-carousel-row">' +
+              '<button type="button" class="ann-side-arrow" id="btnAnnPrevSide" aria-label="ประกาศก่อนหน้า" title="ประกาศก่อนหน้า">‹</button>' +
+              '<div class="ann-carousel-stage">' + buildAnnouncementCardHtml(visibleAnnouncements[safeAnnIdx]) + '</div>' +
+              '<button type="button" class="ann-side-arrow" id="btnAnnNextSide" aria-label="ประกาศถัดไป" title="ประกาศถัดไป">›</button>' +
+            '</div>' +
+            '<div class="ann-dots" role="tablist" aria-label="เลือกประกาศ">' +
+              visibleAnnouncements.map(function (it, idx) {
+                const isActive = idx === safeAnnIdx;
+                return '<button type="button" role="tab" aria-selected="' + (isActive ? 'true' : 'false') + '" aria-label="ประกาศที่ ' + (idx + 1) + ': ' + esc(it.title) + '" class="ann-dot-btn' + (isActive ? ' active' : '') + '" data-ann-dot="' + idx + '"></button>';
+              }).join('') +
+            '</div>' +
+          '</div>';
+
     const boardHtml = !showBoard
       ? ''
-      : '<div class="card">' +
+      : '<div class="card" id="annBoardSection"' + (hasMultipleAnn ? ' tabindex="0"' : '') + '>' +
           '<div class="ann-board-header">' +
             '<div class="ann-board-title-wrap">' +
               '<span class="ann-board-icon">📢</span>' +
@@ -2729,37 +2786,14 @@
                 '<div style="font-size:12px;color:#64748b;">ข่าวสาร ภาพประชาสัมพันธ์ และสื่อวีดีโอสำคัญจากคณะผู้จัดงาน</div>' +
               '</div>' +
             '</div>' +
-            (state.authSession.role === 'admin'
-              ? '<button type="button" class="btn btn-outline btn-xs" id="btnHomeManageAnn" style="border-color:#fde68a;background:#fffbeb;color:#92400e;">✏ จัดการประกาศ</button>'
-              : '') +
+            '<div class="ann-board-actions">' +
+              pagerHtml +
+              (state.authSession.role === 'admin'
+                ? '<button type="button" class="btn btn-outline btn-xs" id="btnHomeManageAnn" style="border-color:#fde68a;background:#fffbeb;color:#92400e;">✏ จัดการประกาศ</button>'
+                : '') +
+            '</div>' +
           '</div>' +
-          (visibleAnnouncements.length === 0
-            ? '<div class="card-compact" style="text-align:center;padding:28px 16px;border-style:dashed;border-color:#fcd34d;background:#fffbeb;">' +
-                '<div style="font-size:24px;margin-bottom:6px;">📢</div>' +
-                '<div style="font-size:14px;font-weight:700;color:#334155;">ยังไม่มีประกาศบนกระดานหน้าแรก</div>' +
-                '<div style="font-size:12px;color:#64748b;margin-top:4px;">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; กระดานประกาศหน้าแรก</div>' +
-              '</div>'
-            : '<div class="ann-board-grid ' + (visibleAnnouncements.length > 1 ? 'multi' : '') + '">' +
-                visibleAnnouncements.map(function (it) {
-                  let dateLabel = '';
-                  try {
-                    if (it.createdAt) {
-                      dateLabel = new Date(it.createdAt).toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' });
-                    }
-                  } catch (_e) {}
-                  return '<article class="ann-card">' +
-                    '<div class="ann-media-box">' + renderAnnouncementMediaHtml(it, true) + '</div>' +
-                    '<div class="ann-card-body">' +
-                      '<div class="ann-card-meta">' +
-                        '<span style="color:#b45309;">' + (it.mediaType === 'video' ? '🎬 สื่อวีดีโอประกาศ' : '🖼 ภาพประชาสัมพันธ์') + '</span>' +
-                        (dateLabel ? '<span>' + esc(dateLabel) + '</span>' : '') +
-                      '</div>' +
-                      '<h3 class="ann-card-title">' + esc(it.title) + '</h3>' +
-                      (it.description ? '<p class="ann-card-desc">' + esc(it.description) + '</p>' : '') +
-                    '</div>' +
-                  '</article>';
-                }).join('') +
-              '</div>') +
+          boardBodyHtml +
         '</div>';
 
     main.innerHTML =
@@ -2787,6 +2821,42 @@
         state.adminMenuExpanded = true;
         selectMenu('admin-manage');
       };
+    }
+    if (hasMultipleAnn) {
+      function goAnnPrev() {
+        state.announcementSlideIdx = (safeAnnIdx - 1 + totalAnn) % totalAnn;
+        renderHome(main);
+      }
+      function goAnnNext() {
+        state.announcementSlideIdx = (safeAnnIdx + 1) % totalAnn;
+        renderHome(main);
+      }
+      ['btnAnnPrevTop', 'btnAnnPrevSide'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el) el.onclick = goAnnPrev;
+      });
+      ['btnAnnNextTop', 'btnAnnNextSide'].forEach(function (id) {
+        const el = document.getElementById(id);
+        if (el) el.onclick = goAnnNext;
+      });
+      main.querySelectorAll('[data-ann-dot]').forEach(function (btn) {
+        btn.onclick = function () {
+          state.announcementSlideIdx = Number(btn.getAttribute('data-ann-dot')) || 0;
+          renderHome(main);
+        };
+      });
+      const boardSec = document.getElementById('annBoardSection');
+      if (boardSec) {
+        boardSec.onkeydown = function (e) {
+          if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            goAnnPrev();
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            goAnnNext();
+          }
+        };
+      }
     }
     main.querySelectorAll('.ann-img-trigger').forEach(function (btn) {
       btn.onclick = function () {

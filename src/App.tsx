@@ -2634,6 +2634,7 @@ export default function App() {
   const [isUploadingAnnouncementMedia, setIsUploadingAnnouncementMedia] = useState<boolean>(false);
   const [isSavingAnnouncement, setIsSavingAnnouncement] = useState<boolean>(false);
   const [announcementLightboxItem, setAnnouncementLightboxItem] = useState<AnnouncementItem | null>(null);
+  const [announcementSlideIdx, setAnnouncementSlideIdx] = useState<number>(0);
   const [menuPermissions, setMenuPermissions] = useState<Record<string, boolean>>({
     'student-card': true,
     'coach-card': true,
@@ -7523,8 +7524,125 @@ export default function App() {
             announcementBoard.enabled && (visibleAnnouncements.length > 0 || authSession.role === 'admin');
           if (!shouldRenderBoard) return null;
 
+          const totalAnn = visibleAnnouncements.length;
+          const safeAnnIdx = totalAnn > 0 ? ((announcementSlideIdx % totalAnn) + totalAnn) % totalAnn : 0;
+          const hasMultipleAnn = totalAnn > 1;
+          const goPrevAnn = () => {
+            if (totalAnn <= 1) return;
+            setAnnouncementSlideIdx((safeAnnIdx - 1 + totalAnn) % totalAnn);
+          };
+          const goNextAnn = () => {
+            if (totalAnn <= 1) return;
+            setAnnouncementSlideIdx((safeAnnIdx + 1) % totalAnn);
+          };
+
+          const renderAnnouncementCard = (item: AnnouncementItem, splitDesktop: boolean) => {
+            const resolvedUrl = safeMediaUrl(item.mediaUrl);
+            const ytId = item.mediaType === 'video' ? parseYouTubeVideoId(item.mediaUrl) : null;
+            const createdLabel = item.createdAt
+              ? new Date(item.createdAt).toLocaleDateString('th-TH', {
+                  year: 'numeric',
+                  month: 'short',
+                  day: 'numeric'
+                })
+              : '';
+
+            return (
+              <article
+                key={item.id}
+                className={`rounded-2xl border border-slate-200/80 bg-slate-50/60 overflow-hidden transition hover:border-amber-300 ${
+                  splitDesktop ? 'grid grid-cols-1 lg:grid-cols-12' : 'flex flex-col justify-between'
+                }`}
+              >
+                <div
+                  className={`relative aspect-video w-full bg-slate-900/5 overflow-hidden ${
+                    splitDesktop ? 'lg:col-span-7' : ''
+                  }`}
+                >
+                  {item.mediaType === 'image' ? (
+                    <button
+                      type="button"
+                      onClick={() => setAnnouncementLightboxItem(item)}
+                      aria-label={`ดูภาพประกาศ: ${item.title}`}
+                      className="group relative w-full h-full block cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                    >
+                      <img
+                        src={resolvedUrl}
+                        alt={item.title}
+                        loading="lazy"
+                        className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.02]"
+                      />
+                      <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-slate-900/75 text-white px-2.5 py-1 text-[11px] font-semibold backdrop-blur-xs opacity-90 group-hover:opacity-100">
+                        <Maximize2 className="w-3 h-3" />
+                        <span>ขยายภาพ</span>
+                      </span>
+                    </button>
+                  ) : ytId ? (
+                    <iframe
+                      src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0`}
+                      title={item.title}
+                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                      className="w-full h-full border-0 bg-slate-950"
+                    />
+                  ) : (
+                    <video
+                      controls
+                      playsInline
+                      preload="metadata"
+                      src={resolvedUrl}
+                      className="w-full h-full object-contain bg-slate-950"
+                    />
+                  )}
+                </div>
+
+                <div
+                  className={`p-4 sm:p-5 flex flex-col justify-between gap-3 ${
+                    splitDesktop ? 'lg:col-span-5' : 'flex-1'
+                  }`}
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
+                      <span className="inline-flex items-center gap-1 text-amber-700">
+                        {item.mediaType === 'video' ? (
+                          <Video className="w-3.5 h-3.5" />
+                        ) : (
+                          <ImageIcon className="w-3.5 h-3.5" />
+                        )}
+                        <span>{item.mediaType === 'video' ? 'สื่อวีดีโอประกาศ' : 'ภาพประชาสัมพันธ์'}</span>
+                      </span>
+                      {createdLabel && <span>{createdLabel}</span>}
+                    </div>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-900 leading-snug">{item.title}</h3>
+                    {item.description && (
+                      <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+                        {item.description}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          };
+
           return (
-            <section className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-200/80 space-y-4">
+            <section
+              className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-200/80 space-y-4"
+              tabIndex={hasMultipleAnn ? 0 : undefined}
+              onKeyDown={
+                hasMultipleAnn
+                  ? (e) => {
+                      if (e.key === 'ArrowLeft') {
+                        e.preventDefault();
+                        goPrevAnn();
+                      } else if (e.key === 'ArrowRight') {
+                        e.preventDefault();
+                        goNextAnn();
+                      }
+                    }
+                  : undefined
+              }
+            >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <span className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shadow-sm shrink-0">
@@ -7535,112 +7653,103 @@ export default function App() {
                     <p className="text-xs text-slate-500">ข่าวสาร ภาพประชาสัมพันธ์ และสื่อวีดีโอสำคัญจากคณะผู้จัดงาน</p>
                   </div>
                 </div>
-                {authSession.role === 'admin' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAdminSubmenu('announcements');
-                      setAdminMenuExpanded(true);
-                      handleSelectMenu('admin-manage');
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3.5 py-2 text-xs font-bold text-amber-800 transition cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>จัดการประกาศ</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {hasMultipleAnn && (
+                    <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
+                      <button
+                        type="button"
+                        onClick={goPrevAnn}
+                        aria-label="ประกาศก่อนหน้า"
+                        title="ประกาศก่อนหน้า"
+                        className="w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-800 flex items-center justify-center transition cursor-pointer"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                      </button>
+                      <span className="px-2 text-xs font-bold text-slate-700 tabular-nums select-none">
+                        {safeAnnIdx + 1} / {totalAnn}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={goNextAnn}
+                        aria-label="ประกาศถัดไป"
+                        title="ประกาศถัดไป"
+                        className="w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-800 flex items-center justify-center transition cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
+                  {authSession.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveAdminSubmenu('announcements');
+                        setAdminMenuExpanded(true);
+                        handleSelectMenu('admin-manage');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3.5 py-2 text-xs font-bold text-amber-800 transition cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      <span>จัดการประกาศ</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              {visibleAnnouncements.length === 0 ? (
+              {totalAnn === 0 ? (
                 <div className="rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-8 text-center space-y-2">
                   <Megaphone className="w-7 h-7 text-amber-500 mx-auto" />
                   <div className="text-sm font-semibold text-slate-700">ยังไม่มีประกาศบนกระดานหน้าแรก</div>
                   <p className="text-xs text-slate-500">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; กระดานประกาศหน้าแรก</p>
                 </div>
+              ) : !hasMultipleAnn ? (
+                renderAnnouncementCard(visibleAnnouncements[0], true)
               ) : (
-                <div
-                  className={`grid gap-4 ${
-                    visibleAnnouncements.length === 1 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'
-                  }`}
-                >
-                  {visibleAnnouncements.map((item) => {
-                    const resolvedUrl = safeMediaUrl(item.mediaUrl);
-                    const ytId = item.mediaType === 'video' ? parseYouTubeVideoId(item.mediaUrl) : null;
-                    const createdLabel = item.createdAt
-                      ? new Date(item.createdAt).toLocaleDateString('th-TH', {
-                          year: 'numeric',
-                          month: 'short',
-                          day: 'numeric'
-                        })
-                      : '';
+                <div className="space-y-3">
+                  <div className="flex items-center gap-2 sm:gap-3">
+                    <button
+                      type="button"
+                      onClick={goPrevAnn}
+                      aria-label="ประกาศก่อนหน้า"
+                      title="ประกาศก่อนหน้า"
+                      className="hidden sm:inline-flex w-10 h-10 shrink-0 rounded-full border border-slate-200 bg-white text-slate-700 shadow-xs hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700 items-center justify-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                    >
+                      <ChevronLeft className="w-5 h-5" />
+                    </button>
 
-                    return (
-                      <article
-                        key={item.id}
-                        className="rounded-2xl border border-slate-200/80 bg-slate-50/50 overflow-hidden flex flex-col justify-between transition hover:border-amber-300"
-                      >
-                        <div className="relative aspect-video w-full bg-slate-900/5 overflow-hidden">
-                          {item.mediaType === 'image' ? (
-                            <button
-                              type="button"
-                              onClick={() => setAnnouncementLightboxItem(item)}
-                              aria-label={`ดูภาพประกาศ: ${item.title}`}
-                              className="group relative w-full h-full block cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
-                            >
-                              <img
-                                src={resolvedUrl}
-                                alt={item.title}
-                                loading="lazy"
-                                className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.02]"
-                              />
-                              <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 rounded-lg bg-slate-900/75 text-white px-2.5 py-1 text-[11px] font-semibold backdrop-blur-xs opacity-90 group-hover:opacity-100">
-                                <Maximize2 className="w-3 h-3" />
-                                <span>ขยายภาพ</span>
-                              </span>
-                            </button>
-                          ) : ytId ? (
-                            <iframe
-                              src={`https://www.youtube-nocookie.com/embed/${ytId}?rel=0`}
-                              title={item.title}
-                              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                              allowFullScreen
-                              className="w-full h-full border-0 bg-slate-950"
-                            />
-                          ) : (
-                            <video
-                              controls
-                              playsInline
-                              preload="metadata"
-                              src={resolvedUrl}
-                              className="w-full h-full object-contain bg-slate-950"
-                            />
-                          )}
-                        </div>
+                    <div className="flex-1 min-w-0">
+                      {renderAnnouncementCard(visibleAnnouncements[safeAnnIdx], true)}
+                    </div>
 
-                        <div className="p-4 space-y-2 flex-1 flex flex-col justify-between">
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
-                              <span className="inline-flex items-center gap-1 text-amber-700">
-                                {item.mediaType === 'video' ? (
-                                  <Video className="w-3.5 h-3.5" />
-                                ) : (
-                                  <ImageIcon className="w-3.5 h-3.5" />
-                                )}
-                                <span>{item.mediaType === 'video' ? 'สื่อวีดีโอประกาศ' : 'ภาพประชาสัมพันธ์'}</span>
-                              </span>
-                              {createdLabel && <span>{createdLabel}</span>}
-                            </div>
-                            <h3 className="text-base font-bold text-slate-900 leading-snug">{item.title}</h3>
-                            {item.description && (
-                              <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
-                                {item.description}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })}
+                    <button
+                      type="button"
+                      onClick={goNextAnn}
+                      aria-label="ประกาศถัดไป"
+                      title="ประกาศถัดไป"
+                      className="hidden sm:inline-flex w-10 h-10 shrink-0 rounded-full border border-slate-200 bg-white text-slate-700 shadow-xs hover:border-amber-400 hover:bg-amber-50 hover:text-amber-700 items-center justify-center transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </div>
+
+                  <div className="flex items-center justify-center gap-1.5 pt-1" role="tablist" aria-label="เลือกประกาศ">
+                    {visibleAnnouncements.map((item, idx) => {
+                      const isActive = idx === safeAnnIdx;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          aria-label={`ประกาศที่ ${idx + 1}: ${item.title}`}
+                          onClick={() => setAnnouncementSlideIdx(idx)}
+                          className={`h-2 rounded-full transition-all cursor-pointer ${
+                            isActive ? 'w-6 bg-amber-500' : 'w-2 bg-slate-300 hover:bg-slate-400'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
                 </div>
               )}
             </section>
@@ -21280,7 +21389,7 @@ export default function App() {
           <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2 flex items-center gap-3">
             <div className="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-amber-500 to-orange-500 text-white px-3 py-1 text-[11px] sm:text-xs font-bold shadow-xs">
               <Megaphone className="w-3.5 h-3.5 shrink-0" />
-              <span>ข่าวสารประชาสัมพันธ์</span>
+              <span>ข่าวสาร</span>
             </div>
             <div className="news-ticker-viewport flex-1 min-w-0 overflow-hidden">
               <div className="news-ticker-track text-xs sm:text-sm font-semibold text-amber-950">
