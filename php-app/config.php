@@ -18,7 +18,7 @@ function getDefaultDocuments(): array
     return [
         'suthibat' => [
             'key' => 'suthibat',
-            'title' => 'สูติบัตร',
+            'title' => 'สูจิบัตร',
             'fileUrl' => '',
             'fileName' => '',
             'mimeType' => '',

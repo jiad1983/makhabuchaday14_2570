@@ -433,7 +433,7 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
   return {
     suthibat: {
       key: 'suthibat',
-      title: 'สูติบัตร',
+      title: 'สูจิบัตร',
       fileUrl: '',
       fileName: '',
       mimeType: '',

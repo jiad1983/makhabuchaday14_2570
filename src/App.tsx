@@ -317,7 +317,7 @@ const DOCUMENT_META_LIST: Array<{
 }> = [
   {
     key: 'suthibat',
-    title: 'สูติบัตร',
+    title: 'สูจิบัตร',
     subtitle: 'เอกสารรายละเอียดการแข่งขัน เกณฑ์การประกวด และรายชื่อข้อมูลสำคัญประจำงาน'
   },
   {
@@ -349,7 +349,7 @@ const DOCUMENT_META_LIST: Array<{
 
 function createDefaultDocuments(): Record<DocumentKey, AppDocumentItem> {
   return {
-    suthibat: { key: 'suthibat', title: 'สูติบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
+    suthibat: { key: 'suthibat', title: 'สูจิบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
     sitemap: { key: 'sitemap', title: 'แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
     schedule: { key: 'schedule', title: 'กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
     orders: { key: 'orders', title: 'คำสั่ง', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
@@ -16242,7 +16242,7 @@ export default function App() {
                 <span>อัปโหลดและกำหนดการมองเห็นเมนู "ดาวน์โหลดเอกสาร" (6 รายการ)</span>
               </h3>
               <p className="text-sm text-slate-500 mt-0.5">
-                สูติบัตร • แผนผังจัดงาน • กำหนดการ • คำสั่ง • หนังสือเชิญ • คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)
+                สูจิบัตร • แผนผังจัดงาน • กำหนดการ • คำสั่ง • หนังสือเชิญ • คู่มือการใช้ระบบ (รองรับ PDF และรูปภาพไม่เกิน 15 MB)
               </p>
             </div>
             <button
