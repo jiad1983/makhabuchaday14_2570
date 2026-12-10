@@ -93,6 +93,10 @@ interface SchoolItem {
   name: string;
   director: string;
   phone: string;
+  subdistrict?: string;
+  district?: string;
+  province?: string;
+  postalCode?: string;
 }
 
 interface JudgeItem {
@@ -233,6 +237,7 @@ interface CertificateItem {
   activityName: string;
   levelName: string;
   fitSingleLine?: boolean;
+  centerTopCm?: number;
   line1Name: string;
   line2Position: string;
   line3Activity: string;
@@ -711,7 +716,11 @@ const INITIAL_SCHOOLS: SchoolItem[] = [
     password: '',
     name: 'โรงเรียนสุรินทร์ธรรมวิทยาคม',
     director: 'นายสมชาย ใจดีมีธรรม',
-    phone: '044-511-234'
+    phone: '044-511-234',
+    subdistrict: 'ในเมือง',
+    district: 'เมืองสุรินทร์',
+    province: 'สุรินทร์',
+    postalCode: '32000'
   },
   {
     id: 'sch-10112202',
@@ -719,7 +728,11 @@ const INITIAL_SCHOOLS: SchoolItem[] = [
     password: '',
     name: 'โรงเรียนศรีณรงค์พุทธอุปถัมภ์',
     director: 'นางสาววิภาดา รักสงบ',
-    phone: '044-512-890'
+    phone: '044-512-890',
+    subdistrict: 'ระแงง',
+    district: 'ศีขรภูมิ',
+    province: 'สุรินทร์',
+    postalCode: '32110'
   },
   {
     id: 'sch-10112203',
@@ -727,7 +740,11 @@ const INITIAL_SCHOOLS: SchoolItem[] = [
     password: '',
     name: 'โรงเรียนปราสาทปัญญาคุณ',
     director: 'นายเกรียงไกร บุญญารักษ์',
-    phone: '044-513-456'
+    phone: '044-513-456',
+    subdistrict: 'กังแอน',
+    district: 'ปราสาท',
+    province: 'สุรินทร์',
+    postalCode: '32140'
   }
 ];
 
@@ -2039,6 +2056,19 @@ export default function App() {
   const [adminMenuExpanded, setAdminMenuExpanded] = useState<boolean>(
     () => readStoredActiveMenu() === 'admin-manage'
   );
+  const COMP_MANAGE_SUBMENUS: {
+    id: 'sheets' | 'summary' | 'criteria';
+    label: string;
+    subtitle?: string;
+    icon: typeof FileText;
+  }[] = [
+    { id: 'sheets', label: 'จัดเอกสารการแข่งขัน', subtitle: 'ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม', icon: FileText },
+    { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: ListChecks },
+    { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: SlidersHorizontal }
+  ];
+  const [compManageMenuExpanded, setCompManageMenuExpanded] = useState<boolean>(
+    () => readStoredActiveMenu() === 'admin-competition-manage'
+  );
   const [isCleaningStorage, setIsCleaningStorage] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState<boolean>(true);
@@ -2725,7 +2755,7 @@ export default function App() {
   const [judgeScoringRound, setJudgeScoringRound] = useState<SingingRound>('qualifying');
   const [judgeScoringSchoolFilter, setJudgeScoringSchoolFilter] = useState<string>('all');
   const [cardPrintLayout, setCardPrintLayout] = useState<'4-up' | '1-up'>('4-up');
-  const [certRecipientType, setCertRecipientType] = useState<'student' | 'coach' | 'director'>('student');
+  const [certRecipientType, setCertRecipientType] = useState<'student' | 'coach' | 'director' | 'school'>('student');
   const [expandedScheduleKey, setExpandedScheduleKey] = useState<string | null>(null);
   const [resultsSearch, setResultsSearch] = useState<string>('');
   const [resultsApprovalFilter, setResultsApprovalFilter] = useState<string>('all');
@@ -2780,11 +2810,25 @@ export default function App() {
     password: '',
     name: '',
     director: '',
-    phone: ''
+    phone: '',
+    subdistrict: '',
+    district: '',
+    province: '',
+    postalCode: ''
   });
 
   const resetSchoolSignupForm = () => {
-    setNewSchoolForm({ schoolCode: '', password: '', name: '', director: '', phone: '' });
+    setNewSchoolForm({
+      schoolCode: '',
+      password: '',
+      name: '',
+      director: '',
+      phone: '',
+      subdistrict: '',
+      district: '',
+      province: '',
+      postalCode: ''
+    });
     setSignupConfirmPass('');
     setShowSignupPass(false);
     setShowSignupConfirmPass(false);
@@ -2847,13 +2891,21 @@ export default function App() {
     name: string;
     director: string;
     phone: string;
+    subdistrict: string;
+    district: string;
+    province: string;
+    postalCode: string;
   }>({
     id: null,
     schoolCode: '',
     password: '',
     name: '',
     director: '',
-    phone: ''
+    phone: '',
+    subdistrict: '',
+    district: '',
+    province: '',
+    postalCode: ''
   });
 
   // Admin: Add/Edit Judge form
@@ -2942,12 +2994,20 @@ export default function App() {
     name: string;
     director: string;
     phone: string;
+    subdistrict: string;
+    district: string;
+    province: string;
+    postalCode: string;
     password: string;
     confirmPassword: string;
   }>({
     name: '',
     director: '',
     phone: '',
+    subdistrict: '',
+    district: '',
+    province: '',
+    postalCode: '',
     password: '',
     confirmPassword: ''
   });
@@ -3780,6 +3840,10 @@ export default function App() {
       name: currentSchool.name || '',
       director: currentSchool.director || '',
       phone: currentSchool.phone && currentSchool.phone !== '-' ? currentSchool.phone : '',
+      subdistrict: currentSchool.subdistrict || '',
+      district: currentSchool.district || '',
+      province: currentSchool.province || '',
+      postalCode: currentSchool.postalCode || '',
       password: '',
       confirmPassword: ''
     });
@@ -4009,7 +4073,7 @@ export default function App() {
       { id: 'coach-card', baseLabel: 'พิมพ์บัตรครูผู้ฝึกสอน', icon: IdCard, roles: ['admin', 'school'] },
       { id: 'judge-card', baseLabel: 'พิมพ์บัตรกรรมการตัดสิน', icon: IdCard, roles: ['admin', 'manager', 'judge'] },
       { id: 'judge-cert', baseLabel: 'เกียรติบัตรกรรมการ', icon: Award, roles: ['admin', 'manager', 'judge'] },
-      { id: 'school-cert', baseLabel: 'เกียรติบัตรนักเรียน/ครู/ผอ.โรงเรียน', icon: Award, roles: ['admin', 'school'] },
+      { id: 'school-cert', baseLabel: 'เกียรติบัตรนักเรียน/ครู/ผอ./โรงเรียน', icon: Award, roles: ['admin', 'school'] },
       { id: 'school-results', baseLabel: 'ผลคะแนนของโรงเรียน', icon: Trophy, roles: ['admin', 'school'] },
       { id: 'school-settings', baseLabel: 'ตั้งค่าข้อมูลโรงเรียน', icon: Settings, roles: ['school'] },
       { id: 'results', baseLabel: 'ประกาศผลคะแนน', icon: Trophy, roles: ['guest', 'admin', 'manager', 'judge'] },
@@ -4052,6 +4116,7 @@ export default function App() {
     if (authSession.role === 'manager' && !MANAGER_ALLOWED_MENUS.includes(menuId) && !isLoginTarget) {
       setTopLoginMenuOpen(false);
       setActiveMenu('admin-competition-manage');
+      setCompManageMenuExpanded(true);
       setMobileMenuOpen(false);
       scrollPageToTop();
       return;
@@ -4117,6 +4182,9 @@ export default function App() {
     setActiveMenu(menuId);
     if (menuId === 'admin-manage') {
       setAdminMenuExpanded(true);
+    }
+    if (menuId === 'admin-competition-manage') {
+      setCompManageMenuExpanded(true);
     }
     setMobileMenuOpen(false);
     scrollPageToTop();
@@ -4254,10 +4322,26 @@ export default function App() {
     const code = newSchoolForm.schoolCode.trim();
     const name = newSchoolForm.name.trim();
     const director = newSchoolForm.director.trim();
+    const subdistrict = newSchoolForm.subdistrict.trim();
+    const district = newSchoolForm.district.trim();
+    const province = newSchoolForm.province.trim();
+    const postalCode = newSchoolForm.postalCode.trim();
     const password = newSchoolForm.password.trim();
 
     if (!code || !name || !director || !password) {
       const msg = 'กรุณากรอกข้อมูลโรงเรียนให้ครบถ้วน';
+      setLoginError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (!subdistrict || !district || !province || !postalCode) {
+      const msg = 'กรุณากรอกข้อมูลที่อยู่โรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน';
+      setLoginError(msg);
+      showToast(msg, 'error');
+      return;
+    }
+    if (!/^\d{5}$/.test(postalCode)) {
+      const msg = 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก';
       setLoginError(msg);
       showToast(msg, 'error');
       return;
@@ -4281,6 +4365,10 @@ export default function App() {
         name,
         director,
         phone: newSchoolForm.phone.trim() || '-',
+        subdistrict,
+        district,
+        province,
+        postalCode,
         password
       });
       formEl.reset();
@@ -4897,7 +4985,12 @@ export default function App() {
         : '';
 
       const line1Name = cert.line1Name || cert.recipientName || '';
-      const line2Position = cert.line2Position || (cert.roleLabel ? `เป็น${cert.roleLabel}` : '');
+      const line2Position =
+        cert.line2Position !== undefined
+          ? cert.line2Position
+          : cert.roleLabel
+          ? `เป็น${cert.roleLabel}`
+          : '';
       const line3Activity =
         cert.line3Activity ||
         `เป็นกรรมการตัดสินกิจกรรมการ${cert.activityName || ''} ${cert.levelName || ''}`.trim();
@@ -4979,13 +5072,17 @@ export default function App() {
               ? `<div style="position: absolute; top: 4cm; right: 1cm; z-index: 1; font-size: 10pt; font-weight: 600; color: #0f172a; text-align: right;">${escapeHtml(cert.certNumber)}</div>`
               : ''
           }
-          <div style="position: absolute; top: 7.3cm; left: 0; right: 0; width: 100%; z-index: 1; background: transparent; padding: 0 36px; display: flex; flex-direction: column; justify-content: flex-start; align-items: center; text-align: center; gap: ${containerGapPx}px;">
+          <div style="position: absolute; top: ${typeof cert.centerTopCm === 'number' ? cert.centerTopCm : 7.3}cm; left: 0; right: 0; width: 100%; z-index: 1; background: transparent; padding: 0 36px; display: flex; flex-direction: column; justify-content: flex-start; align-items: center; text-align: center; gap: ${containerGapPx}px;">
             <div style="font-size: ${line1FontPt}pt; font-weight: 700; color: #0f172a; line-height: ${line12LineHeight};">
               ${escapeHtml(line1Name)}
             </div>
-            <div style="font-size: ${line2FontPt}pt; font-weight: 700; color: #0f172a; line-height: ${line12LineHeight};">
+            ${
+              line2Position.trim()
+                ? `<div style="font-size: ${line2FontPt}pt; font-weight: 700; color: #0f172a; line-height: ${line12LineHeight};">
               ${escapeHtml(line2Position)}
-            </div>
+            </div>`
+                : ''
+            }
             ${line3BlockHtml}
           </div>
         </div>
@@ -5156,10 +5253,42 @@ export default function App() {
       showToast('คำสั่งนี้ใช้ได้เฉพาะผู้ดูแลระบบและผู้จัดการแข่งขันเท่านั้น', 'error');
       return;
     }
-    const sections: string[] = [];
-    let totalWinners = 0;
 
-    COMPETITIONS.forEach((comp) => {
+    const TOP5_CHAMPION_PRIORITY_IDS = ['comp-1', 'comp-6', 'comp-7', 'comp-8', 'comp-9'];
+    const TOP5_REMAINING_ORDER_IDS = [
+      'comp-1',
+      'comp-6',
+      'comp-7',
+      'comp-8',
+      'comp-9',
+      'comp-2',
+      'comp-3',
+      'comp-4',
+      'comp-5',
+      'comp-10',
+    ];
+    const remainingCompOrder = [
+      ...TOP5_REMAINING_ORDER_IDS,
+      ...COMPETITIONS.map((c) => c.id).filter((id) => !TOP5_REMAINING_ORDER_IDS.includes(id)),
+    ];
+
+    const championSections: string[] = [];
+    const remainingSections: string[] = [];
+    let totalWinners = 0;
+    let totalSectionCount = 0;
+    let trophyOrderCounter = 0;
+
+    // ช่วงที่ 1: รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)
+    TOP5_CHAMPION_PRIORITY_IDS.forEach((compId) => {
+      const comp = COMPETITIONS.find((c) => c.id === compId);
+      if (!comp) return;
+
+      const champItems: Array<{
+        level: string;
+        approved: boolean;
+        entry: RankedCompetitionEntry;
+      }> = [];
+
       comp.levels.forEach((level) => {
         const normalizedLevel = level.trim();
         const metaKey = `${comp.id}__${normalizedLevel}`;
@@ -5178,19 +5307,119 @@ export default function App() {
           recusedJudges,
           judges
         );
-        const top5 = rankedList.filter(
+        rankedList
+          .filter((entry) => !entry.isAbsent && entry.hasScore && entry.rankNum === 1)
+          .forEach((entry) => {
+            champItems.push({ level, approved: Boolean(meta.approved), entry });
+          });
+      });
+
+      if (champItems.length === 0) return;
+      totalSectionCount += 1;
+      totalWinners += champItems.length;
+      const startOrder = trophyOrderCounter + 1;
+
+      const rowsHtml = champItems
+        .map(({ level, approved, entry }, idx) => {
+          trophyOrderCounter += 1;
+          const receiveOrder = trophyOrderCounter;
+          const sch = schools.find((s) => s.id === entry.reg.schoolId);
+          const medal = getMedalTier(entry.score, true);
+          const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
+          const studentNames = entry.reg.students.map((s) => s.name).join(', ') || '-';
+          const tieNoteText = canViewStaffResults ? (tieBreakNotes[entry.reg.id] || '').trim() : '';
+          const tieNoteHtml = tieNoteText
+            ? `<div style="font-size:10.5px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ${escapeHtml(tieNoteText)}</div>`
+            : '';
+          const statusSub = `<div style="font-size:10px;font-weight:700;color:${approved ? '#047857' : '#b45309'};margin-top:2px;">${
+            approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)'
+          }</div>`;
+          return `
+            <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
+              <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${receiveOrder}</td>
+              <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;color:#334155;">${escapeHtml(level)}${statusSub}</td>
+              <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
+              <td style="padding:7px 8px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}${tieNoteHtml}</td>
+              <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
+              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">${entry.score.toFixed(2)}</td>
+              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:${medal.printColor};">${escapeHtml(medal.label)}</td>
+              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;color:#64748b;">☐ พร้อมรับโล่</td>
+            </tr>
+          `;
+        })
+        .join('');
+
+      const endOrder = trophyOrderCounter;
+      const rangeText = startOrder === endOrder ? `ลำดับเข้ารับที่ ${startOrder}` : `ลำดับเข้ารับที่ ${startOrder}–${endOrder}`;
+
+      championSections.push(`
+        <div style="margin-bottom:18px;break-inside:avoid;">
+          <div style="background:linear-gradient(90deg,#fde68a,#fef3c7);color:#78350f;padding:8px 12px;border:1px solid #f59e0b;border-bottom:none;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;">
+            <div><strong>🏆 ชนะเลิศ ${escapeHtml(comp.name)}</strong> — <strong>ทุกระดับ</strong></div>
+            <div style="font-size:11px;font-weight:700;color:#92400e;">${rangeText} (${champItems.length} รางวัล)</div>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead>
+              <tr style="background:#f8fafc;color:#334155;">
+                <th style="padding:7px 6px;border:1px solid #cbd5e1;width:64px;text-align:center;">ลำดับเข้ารับ</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:140px;text-align:left;">ระดับชั้น</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:102px;text-align:left;">รางวัล</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:58px;text-align:right;">คะแนน</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:82px;text-align:center;">เหรียญรางวัล</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:86px;text-align:center;">จัดลำดับรับโล่</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      `);
+    });
+
+    // ช่วงที่ 2: ส่วนที่เหลือเรียงตามลำดับกิจกรรมที่กำหนด
+    remainingCompOrder.forEach((compId) => {
+      const comp = COMPETITIONS.find((c) => c.id === compId);
+      if (!comp) return;
+      const isPrioritySplit = TOP5_CHAMPION_PRIORITY_IDS.includes(comp.id);
+      const minRank = isPrioritySplit ? 2 : 1;
+
+      comp.levels.forEach((level) => {
+        const normalizedLevel = level.trim();
+        const metaKey = `${comp.id}__${normalizedLevel}`;
+        const meta =
+          evalMeta[metaKey] ||
+          evalMeta[`${comp.id}__${level}`] || { status: 'pending', approved: false };
+        if (!meta.approved && !canViewStaffResults) return;
+
+        const rankedList = buildCompetitionRankedList(
+          comp.id,
+          level,
+          registrations,
+          scores,
+          roundScores,
+          absentRegs,
+          recusedJudges,
+          judges
+        );
+        const topEntries = rankedList.filter(
           (entry) =>
             !entry.isAbsent &&
             entry.hasScore &&
             entry.rankNum !== null &&
-            entry.rankNum >= 1 &&
+            entry.rankNum >= minRank &&
             entry.rankNum <= 5
         );
-        if (top5.length === 0) return;
+        if (topEntries.length === 0) return;
 
-        totalWinners += top5.length;
-        const rowsHtml = top5
+        totalSectionCount += 1;
+        totalWinners += topEntries.length;
+        const startOrder = trophyOrderCounter + 1;
+
+        const rowsHtml = topEntries
           .map((entry, idx) => {
+            trophyOrderCounter += 1;
+            const receiveOrder = trophyOrderCounter;
             const sch = schools.find((s) => s.id === entry.reg.schoolId);
             const medal = getMedalTier(entry.score, true);
             const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
@@ -5201,7 +5430,8 @@ export default function App() {
               : '';
             return `
               <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#92400e;">${entry.rankNum}</td>
+                <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${receiveOrder}</td>
+                <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:#92400e;">${entry.rankNum}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}${tieNoteHtml}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
@@ -5213,24 +5443,28 @@ export default function App() {
           })
           .join('');
 
-        sections.push(`
+        const endOrder = trophyOrderCounter;
+        const rangeText = startOrder === endOrder ? `ลำดับเข้ารับที่ ${startOrder}` : `ลำดับเข้ารับที่ ${startOrder}–${endOrder}`;
+
+        remainingSections.push(`
           <div style="margin-bottom:18px;break-inside:avoid;">
             <div style="background:#fef3c7;color:#78350f;padding:8px 12px;border:1px solid #fcd34d;border-bottom:none;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;">
-              <div><strong>${escapeHtml(comp.name)}</strong> — ระดับ: <strong>${escapeHtml(level)}</strong></div>
+              <div><strong>${escapeHtml(comp.name)}</strong> — ระดับ: <strong>${escapeHtml(level)}</strong> <span style="font-size:11px;font-weight:700;color:#92400e;">(${isPrioritySplit ? 'ลำดับที่ 2–5' : 'ลำดับที่ 1–5'})</span></div>
               <div style="font-size:11px;font-weight:700;color:${meta.approved ? '#047857' : '#b45309'};">
-                ${meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)'}
+                ${rangeText} • ${meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)'}
               </div>
             </div>
             <table style="width:100%;border-collapse:collapse;font-size:12px;">
               <thead>
                 <tr style="background:#f8fafc;color:#334155;">
-                  <th style="padding:7px 6px;border:1px solid #cbd5e1;width:44px;text-align:center;">ลำดับ</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:130px;text-align:left;">รางวัล</th>
+                  <th style="padding:7px 6px;border:1px solid #cbd5e1;width:64px;text-align:center;">ลำดับเข้ารับ</th>
+                  <th style="padding:7px 6px;border:1px solid #cbd5e1;width:42px;text-align:center;">อันดับ</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:118px;text-align:left;">รางวัล</th>
                   <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
                   <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:68px;text-align:right;">คะแนน</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:90px;text-align:center;">เหรียญรางวัล</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:96px;text-align:center;">จัดลำดับรับโล่</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:58px;text-align:right;">คะแนน</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:82px;text-align:center;">เหรียญรางวัล</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:86px;text-align:center;">จัดลำดับรับโล่</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -5240,7 +5474,7 @@ export default function App() {
       });
     });
 
-    if (sections.length === 0) {
+    if (totalSectionCount === 0) {
       showToast(
         canViewStaffResults
           ? 'ยังไม่มีผลคะแนนลำดับที่ 1–5 ในระบบ'
@@ -5250,14 +5484,39 @@ export default function App() {
       return;
     }
 
+    const championBlockHtml =
+      championSections.length > 0
+        ? `
+          <div style="margin-bottom:20px;">
+            <div style="background:#78350f;color:#ffffff;padding:7px 12px;border-radius:8px;font-size:13px;font-weight:700;margin-bottom:10px;">
+              ช่วงที่ 1 : รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)
+            </div>
+            ${championSections.join('')}
+          </div>
+        `
+        : '';
+
+    const remainingBlockHtml =
+      remainingSections.length > 0
+        ? `
+          <div>
+            <div style="background:#1e293b;color:#ffffff;padding:7px 12px;border-radius:8px;font-size:13px;font-weight:700;margin-bottom:10px;">
+              ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ (เรียงตามลำดับการรับโล่รางวัล)
+            </div>
+            ${remainingSections.join('')}
+          </div>
+        `
+        : '';
+
     const bodyHtml = `
       <div style="width:210mm;min-height:297mm;background:white;padding:22px;border:1px solid #e2e8f0;">
         <div style="text-align:center;border-bottom:2px solid #d97706;padding-bottom:12px;margin-bottom:16px;">
           <h2 style="margin:0;color:#78350f;font-size:18px;">ใบประกาศผลรางวัลลำดับที่ 1–5 ทุกกิจกรรม (สำหรับจัดลำดับเข้ารับโล่รางวัล)</h2>
           <div style="font-size:14px;font-weight:700;margin-top:4px;color:#0f172a;">${escapeHtml(EVENT_TITLE_TH)}</div>
-          <div style="font-size:12px;color:#475569;margin-top:3px;">จำนวนกิจกรรมที่มีผลรางวัล: ${sections.length} รายการ • รวมผู้รับรางวัลลำดับ 1–5 จำนวน ${totalWinners} ทีม</div>
+          <div style="font-size:12px;color:#475569;margin-top:3px;">จำนวนชุดรายการรางวัล: ${totalSectionCount} รายการ • รวมผู้รับรางวัลลำดับ 1–5 จำนวน ${totalWinners} ทีม (ลำดับเข้ารับที่ 1–${totalWinners})</div>
         </div>
-        ${sections.join('')}
+        ${championBlockHtml}
+        ${remainingBlockHtml}
       </div>
     `;
 
@@ -9972,13 +10231,30 @@ export default function App() {
           line2Position: `ผู้อำนวยการ${sch.name}`,
           line3Activity: 'ได้สนับสนุน ส่งเสริม  ครู บุคลากรทางการศึกษา และนักเรียนเข้าร่วมกิจกรรม'
         });
+      } else if (certRecipientType === 'school' && sch && !emittedDirectorSchools.has(sch.id)) {
+        emittedDirectorSchools.add(sch.id);
+        const seq = allDirectorCertSeqMap[sch.id] || certs.length + 1;
+        certs.push({
+          certNumber: formatCertificateNumber('รร', seq),
+          recipientTypeLabel: 'โรงเรียน',
+          recipientName: sch.name,
+          schoolName: sch.name,
+          roleLabel: 'โรงเรียน',
+          activityName: '',
+          levelName: '',
+          centerTopCm: 7.8,
+          line1Name: sch.name,
+          line2Position: '',
+          line3Activity: 'ได้สนับสนุน ส่งเสริม  ครู บุคลากรทางการศึกษา และนักเรียนเข้าร่วมกิจกรรม'
+        });
       }
     });
 
     const recipientLabelMap = {
       student: 'นักเรียน',
       coach: 'ครูผู้ฝึกสอน',
-      director: 'ผู้อำนวยการโรงเรียน'
+      director: 'ผู้อำนวยการโรงเรียน',
+      school: 'โรงเรียน'
     };
 
     return (
@@ -9987,7 +10263,7 @@ export default function App() {
           <div>
             <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
               <Award className="w-6 h-6 text-amber-500" />
-              <span>เกียรติบัตรนักเรียน / ครูผู้ฝึกสอน / ผู้อำนวยการ (A4 แนวนอน)</span>
+              <span>เกียรติบัตรนักเรียน / ครูผู้ฝึกสอน / ผู้อำนวยการ / โรงเรียน (A4 แนวนอน)</span>
             </h2>
             <p className="text-sm text-slate-500 mt-1">
               {isSchool
@@ -10013,12 +10289,13 @@ export default function App() {
         <div className="flex flex-wrap gap-3">
           <select
             value={certRecipientType}
-            onChange={(e) => setCertRecipientType(e.target.value as 'student' | 'coach' | 'director')}
+            onChange={(e) => setCertRecipientType(e.target.value as 'student' | 'coach' | 'director' | 'school')}
             className="rounded-xl border border-slate-200 px-3.5 py-2 text-sm bg-white outline-none"
           >
             <option value="student">เกียรติบัตรนักเรียน</option>
             <option value="coach">เกียรติบัตรครูผู้ฝึกสอน</option>
             <option value="director">เกียรติบัตรผู้อำนวยการโรงเรียน</option>
+            <option value="school">เกียรติบัตรโรงเรียน</option>
           </select>
 
           {isAdmin && (
@@ -10082,7 +10359,7 @@ export default function App() {
                   <tr className="bg-slate-50 text-slate-600 text-xs border-b border-slate-200">
                     <th className="py-3 px-4 font-bold w-14 text-center">ลำดับ</th>
                     <th className="py-3 px-4 font-bold whitespace-nowrap">เลขที่เกียรติบัตร</th>
-                    <th className="py-3 px-4 font-bold">ชื่อ-นามสกุล</th>
+                    <th className="py-3 px-4 font-bold">{certRecipientType === 'school' ? 'ชื่อโรงเรียน' : 'ชื่อ-นามสกุล'}</th>
                     <th className="py-3 px-4 font-bold">โรงเรียน</th>
                     <th className="py-3 px-4 font-bold">รายละเอียด / ผลการแข่งขัน</th>
                     <th className="py-3 px-4 font-bold text-right whitespace-nowrap">ดำเนินการ</th>
@@ -13177,19 +13454,30 @@ export default function App() {
     };
 
     const isTwoRoundSelected = isTwoRoundCompetition(selectedComp.id);
+    const activeCompManageMeta =
+      COMP_MANAGE_SUBMENUS.find((s) => s.id === adminCompManageTab) || COMP_MANAGE_SUBMENUS[0];
+    const ActiveCompManageIcon = activeCompManageMeta.icon;
 
     return (
       <div className="space-y-6">
-        <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
+        <div className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-100 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
-                <FileText className="w-6 h-6 text-amber-600" />
-                <span>การจัดการแข่งขัน</span>
-              </h2>
-              <p className="text-sm text-slate-500 mt-1">
-                จัดการใบลงทะเบียน ใบลงคะแนนรายบุคคล ใบลงคะแนนรวม ตรวจสอบสรุปการลงทะเบียนทั้งหมด และกำหนดเกณฑ์การตัดสิน
-              </p>
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 shrink-0">
+                <ActiveCompManageIcon className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                  การจัดการแข่งขัน
+                </div>
+                <h2 className="text-lg sm:text-xl font-bold text-slate-800 truncate">
+                  {activeCompManageMeta.label}
+                  {activeCompManageMeta.subtitle ? ` (${activeCompManageMeta.subtitle})` : ''}
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  เลือกหัวข้อการจัดการได้จากเมนูย่อยด้านซ้าย
+                </p>
+              </div>
             </div>
 
             {adminCompManageTab === 'sheets' && (
@@ -13222,48 +13510,6 @@ export default function App() {
                 </button>
               </div>
             )}
-          </div>
-
-          {/* Sub-menu Tabs inside การจัดการแข่งขัน */}
-          <div className="flex flex-wrap gap-2 p-1.5 rounded-2xl bg-slate-100">
-            <button
-              type="button"
-              onClick={() => setAdminCompManageTab('sheets')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
-                adminCompManageTab === 'sheets'
-                  ? 'bg-white text-amber-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <FileText className="w-4 h-4" />
-              <span>ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAdminCompManageTab('summary')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
-                adminCompManageTab === 'summary'
-                  ? 'bg-white text-sky-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ListChecks className="w-4 h-4" />
-              <span>สรุปการลงทะเบียนทั้งหมด</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAdminCompManageTab('criteria')}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer whitespace-nowrap ${
-                adminCompManageTab === 'criteria'
-                  ? 'bg-white text-emerald-700 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-              <span>กำหนดเกณฑ์การตัดสิน</span>
-            </button>
           </div>
 
           {adminCompManageTab !== 'summary' && (
@@ -13648,19 +13894,6 @@ export default function App() {
             showToast('ส่งออกไฟล์สรุปการลงทะเบียน (CSV) เรียบร้อยแล้ว');
           };
 
-          const inspectedComp = regSummaryInspectTarget
-            ? COMPETITIONS.find((c) => c.id === regSummaryInspectTarget.compId) || null
-            : null;
-          const inspectedRegs = inspectedComp
-            ? registrations.filter(
-                (r) =>
-                  r.competitionId === inspectedComp.id &&
-                  (regSummaryInspectTarget?.level && regSummaryInspectTarget.level !== 'ทั้งหมด'
-                    ? r.level === regSummaryInspectTarget.level
-                    : regSummaryLevelFilter === 'ทั้งหมด' || r.level === regSummaryLevelFilter)
-              )
-            : [];
-
           return (
             <div className="space-y-5">
               {/* Overview KPI Strip */}
@@ -13880,18 +14113,12 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setRegSummaryInspectTarget(
-                                        isInspecting ? null : { compId: row.comp.id, level: 'ทั้งหมด' }
-                                      )
+                                      setRegSummaryInspectTarget({ compId: row.comp.id, level: 'ทั้งหมด' })
                                     }
-                                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap ${
-                                      isInspecting
-                                        ? 'bg-sky-600 text-white'
-                                        : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
-                                    }`}
+                                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap bg-sky-50 text-sky-700 hover:bg-sky-100"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
-                                    <span>{isInspecting ? 'ซ่อนรายชื่อ' : 'ดูรายชื่อ'}</span>
+                                    <span>ดูรายชื่อ</span>
                                   </button>
                                   <button
                                     type="button"
@@ -13961,18 +14188,12 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      setRegSummaryInspectTarget(
-                                        isInspecting ? null : { compId: row.comp.id, level: row.level }
-                                      )
+                                      setRegSummaryInspectTarget({ compId: row.comp.id, level: row.level })
                                     }
-                                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap ${
-                                      isInspecting
-                                        ? 'bg-sky-600 text-white'
-                                        : 'bg-sky-50 text-sky-700 hover:bg-sky-100'
-                                    }`}
+                                    className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap bg-sky-50 text-sky-700 hover:bg-sky-100"
                                   >
                                     <Eye className="w-3.5 h-3.5" />
-                                    <span>{isInspecting ? 'ซ่อนรายชื่อ' : 'ดูรายชื่อ'}</span>
+                                    <span>ดูรายชื่อ</span>
                                   </button>
                                   <button
                                     type="button"
@@ -14017,144 +14238,6 @@ export default function App() {
                   </table>
                 </div>
               </div>
-
-              {/* Drill-down Inspection Panel */}
-              {inspectedComp && regSummaryInspectTarget && (
-                <div className="rounded-2xl bg-white p-5 border border-sky-200 space-y-4">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-                    <div>
-                      <div className="text-xs font-bold text-sky-700">รายละเอียดการลงทะเบียนเพื่อตรวจสอบ</div>
-                      <h4 className="text-base sm:text-lg font-bold text-slate-900 mt-0.5">
-                        {inspectedComp.name}
-                        {regSummaryInspectTarget.level !== 'ทั้งหมด'
-                          ? ` — ${regSummaryInspectTarget.level}`
-                          : regSummaryLevelFilter !== 'ทั้งหมด'
-                          ? ` — ${regSummaryLevelFilter}`
-                          : ' (ทุกระดับชั้น)'}
-                      </h4>
-                      <div className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                        ทั้งหมด {inspectedRegs.length} ทีม · ลงทะเบียนหน้างานแล้ว{' '}
-                        {inspectedRegs.filter((r) => !absentRegs[r.id] && checkIns[r.id]?.checkedIn).length} ทีม · รอลงทะเบียน{' '}
-                        {inspectedRegs.filter((r) => !absentRegs[r.id] && !checkIns[r.id]?.checkedIn).length} ทีม · ไม่เข้าร่วม{' '}
-                        {inspectedRegs.filter((r) => absentRegs[r.id]).length} ทีม
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadRegistrationSheetPdf(inspectedComp.id, regSummaryInspectTarget.level !== 'ทั้งหมด' ? regSummaryInspectTarget.level : regSummaryLevelFilter)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        <FileDown className="w-3.5 h-3.5" />
-                        <span>โหลดใบลงทะเบียน (PDF)</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminCompManageId(inspectedComp.id);
-                          setAdminCompManageLevel(
-                            regSummaryInspectTarget.level !== 'ทั้งหมด'
-                              ? regSummaryInspectTarget.level
-                              : regSummaryLevelFilter
-                          );
-                          handleSelectMenu('competition-checkin');
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        <ClipboardCheck className="w-3.5 h-3.5" />
-                        <span>ไปหน้าลงทะเบียนหน้างาน</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setRegSummaryInspectTarget(null)}
-                        className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 px-3 py-2 text-xs font-bold cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                        <span>ปิด</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Per-level quick summary chips inside inspected competition */}
-                  {regSummaryInspectTarget.level === 'ทั้งหมด' && inspectedComp.levels.length > 1 && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      {inspectedComp.levels.map((lvl) => {
-                        const lRegs = registrations.filter((r) => r.competitionId === inspectedComp.id && r.level === lvl);
-                        const lChk = lRegs.filter((r) => !absentRegs[r.id] && checkIns[r.id]?.checkedIn).length;
-                        const lAbs = lRegs.filter((r) => absentRegs[r.id]).length;
-                        const lPend = lRegs.length - lChk - lAbs;
-                        return (
-                          <div key={lvl} className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5">
-                            <div className="text-xs font-bold text-slate-800">{lvl}</div>
-                            <div className="text-xs text-slate-600 mt-1 tabular-nums">
-                              สมัคร {lRegs.length} ทีม · มาแล้ว {lChk} · รอ {lPend} · ไม่ร่วม {lAbs}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
-                    <table className="w-full text-left border-collapse text-xs sm:text-sm tabular-nums">
-                      <thead>
-                        <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                          <th className="py-2.5 px-3 w-12 text-center">ลำดับ</th>
-                          <th className="py-2.5 px-3">ระดับชั้น</th>
-                          <th className="py-2.5 px-3">โรงเรียน</th>
-                          <th className="py-2.5 px-3">ผู้เข้าแข่งขัน</th>
-                          <th className="py-2.5 px-3">ครูผู้ฝึกสอน</th>
-                          <th className="py-2.5 px-3">สถานะการลงทะเบียน</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {inspectedRegs.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="py-6 text-center text-slate-400">
-                              ยังไม่มีผู้สมัครเข้าร่วมแข่งขันในรายการนี้
-                            </td>
-                          </tr>
-                        ) : (
-                          inspectedRegs.map((reg, rIdx) => {
-                            const sch = schools.find((s) => s.id === reg.schoolId);
-                            const isAbsent = Boolean(absentRegs[reg.id]);
-                            const isChk = !isAbsent && Boolean(checkIns[reg.id]?.checkedIn);
-                            const chkInfo = checkIns[reg.id];
-                            return (
-                              <tr key={reg.id} className="hover:bg-slate-50/70">
-                                <td className="py-2.5 px-3 text-center font-bold text-slate-700">{rIdx + 1}</td>
-                                <td className="py-2.5 px-3 text-xs font-semibold text-slate-600">{reg.level}</td>
-                                <td className="py-2.5 px-3 font-bold text-slate-800">{sch?.name || '-'}</td>
-                                <td className="py-2.5 px-3 text-slate-700">
-                                  {reg.students.map((st) => st.name).join(', ') || '-'}
-                                </td>
-                                <td className="py-2.5 px-3 text-slate-600">
-                                  {reg.coaches.map((c) => (typeof c === 'string' ? c : c.name)).join(', ') || '-'}
-                                </td>
-                                <td className="py-2.5 px-3">
-                                  {isAbsent ? (
-                                    <span className="text-xs font-bold text-rose-600">ไม่เข้าร่วมแข่งขัน</span>
-                                  ) : isChk ? (
-                                    <div>
-                                      <span className="text-xs font-bold text-emerald-700">ลงทะเบียนแล้ว</span>
-                                      {chkInfo?.updatedBy && (
-                                        <span className="text-[11px] text-slate-500 ml-1.5">· โดย {chkInfo.updatedBy}</span>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <span className="text-xs font-bold text-amber-700">รอลงทะเบียนหน้างาน</span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
             </div>
           );
         })()}
@@ -14882,6 +14965,11 @@ export default function App() {
         showToast('กรุณากรอกรหัสสถานศึกษาและชื่อโรงเรียนให้ครบถ้วน', 'error');
         return;
       }
+      const postal = adminSchoolForm.postalCode.trim();
+      if (postal && !/^\d{5}$/.test(postal)) {
+        showToast('กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก', 'error');
+        return;
+      }
       if (!adminSchoolForm.id && !adminSchoolForm.password.trim()) {
         showToast('กรุณากำหนดรหัสผ่านสำหรับโรงเรียนใหม่', 'error');
         return;
@@ -14893,9 +14981,24 @@ export default function App() {
           name: adminSchoolForm.name.trim(),
           director: adminSchoolForm.director.trim() || '-',
           phone: adminSchoolForm.phone.trim() || '-',
+          subdistrict: adminSchoolForm.subdistrict.trim(),
+          district: adminSchoolForm.district.trim(),
+          province: adminSchoolForm.province.trim(),
+          postalCode: postal,
           password: adminSchoolForm.password.trim()
         });
-        setAdminSchoolForm({ id: null, schoolCode: '', password: '', name: '', director: '', phone: '' });
+        setAdminSchoolForm({
+          id: null,
+          schoolCode: '',
+          password: '',
+          name: '',
+          director: '',
+          phone: '',
+          subdistrict: '',
+          district: '',
+          province: '',
+          postalCode: ''
+        });
         showToast(res.message || 'บันทึกข้อมูลโรงเรียนเรียบร้อยแล้ว');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อมูลโรงเรียนได้', 'error');
@@ -15091,7 +15194,7 @@ export default function App() {
       { id: 'coach-card', label: 'พิมพ์บัตรครูผู้ฝึกสอน' },
       { id: 'judge-card', label: 'พิมพ์บัตรกรรมการตัดสิน' },
       { id: 'judge-cert', label: 'เกียรติบัตรกรรมการ' },
-      { id: 'school-cert', label: 'เกียรติบัตรนักเรียน/ครู/ผอ.' },
+      { id: 'school-cert', label: 'เกียรติบัตรนักเรียน/ครู/ผอ./โรงเรียน' },
       { id: 'school-results', label: 'ผลคะแนนของโรงเรียนและสรุปเหรียญรางวัล' },
       { id: 'results', label: 'ประกาศผลคะแนน' }
     ];
@@ -16150,7 +16253,7 @@ export default function App() {
             <span>จัดการระบบโรงเรียน (เพิ่มโรงเรียน / แก้ไขข้อมูลและรหัสผ่าน)</span>
           </h3>
 
-          <form onSubmit={handleSaveSchoolAdmin} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <form onSubmit={handleSaveSchoolAdmin} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <input
               type="text"
               placeholder="รหัสสถานศึกษา (User)"
@@ -16173,13 +16276,50 @@ export default function App() {
               className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
             />
             <input
+              type="tel"
+              placeholder="เบอร์โทรศัพท์ติดต่อ"
+              value={adminSchoolForm.phone}
+              onChange={(e) => setAdminSchoolForm((p) => ({ ...p, phone: e.target.value }))}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
+            />
+            <input
+              type="text"
+              placeholder="ตำบล / แขวง"
+              value={adminSchoolForm.subdistrict}
+              onChange={(e) => setAdminSchoolForm((p) => ({ ...p, subdistrict: e.target.value }))}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
+            />
+            <input
+              type="text"
+              placeholder="อำเภอ / เขต"
+              value={adminSchoolForm.district}
+              onChange={(e) => setAdminSchoolForm((p) => ({ ...p, district: e.target.value }))}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
+            />
+            <input
+              type="text"
+              placeholder="จังหวัด"
+              value={adminSchoolForm.province}
+              onChange={(e) => setAdminSchoolForm((p) => ({ ...p, province: e.target.value }))}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
+            />
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={5}
+              placeholder="รหัสไปรษณีย์ (5 หลัก)"
+              value={adminSchoolForm.postalCode}
+              onChange={(e) => setAdminSchoolForm((p) => ({ ...p, postalCode: e.target.value.replace(/\D/g, '').slice(0, 5) }))}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
+            />
+            <input
               type="text"
               placeholder={adminSchoolForm.id ? 'รหัสผ่านใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'รหัสผ่าน (Password)'}
               value={adminSchoolForm.password}
               onChange={(e) => setAdminSchoolForm((p) => ({ ...p, password: e.target.value }))}
-              className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
+              className="sm:col-span-2 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
             />
-            <div className="flex gap-2">
+            <div className="sm:col-span-2 flex gap-2">
               <button
                 type="submit"
                 className="flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm py-2 px-3 cursor-pointer"
@@ -16189,8 +16329,21 @@ export default function App() {
               {adminSchoolForm.id && (
                 <button
                   type="button"
-                  onClick={() => setAdminSchoolForm({ id: null, schoolCode: '', password: '', name: '', director: '', phone: '' })}
-                  className="rounded-xl bg-slate-100 text-slate-600 px-2.5 text-xs font-bold cursor-pointer"
+                  onClick={() =>
+                    setAdminSchoolForm({
+                      id: null,
+                      schoolCode: '',
+                      password: '',
+                      name: '',
+                      director: '',
+                      phone: '',
+                      subdistrict: '',
+                      district: '',
+                      province: '',
+                      postalCode: ''
+                    })
+                  }
+                  className="rounded-xl bg-slate-100 text-slate-600 px-3 text-xs font-bold cursor-pointer"
                 >
                   ยกเลิก
                 </button>
@@ -16205,35 +16358,60 @@ export default function App() {
                   <th className="py-2.5 px-3">User (รหัส)</th>
                   <th className="py-2.5 px-3">ชื่อโรงเรียน</th>
                   <th className="py-2.5 px-3">ผู้อำนวยการ</th>
+                  <th className="py-2.5 px-3">ที่อยู่โรงเรียน</th>
                   <th className="py-2.5 px-3">รหัสผ่าน</th>
                   <th className="py-2.5 px-3 text-right">จัดการ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {schools.map((s) => (
-                  <tr key={s.id}>
-                    <td className="py-2.5 px-3 font-mono font-bold text-slate-700">{s.schoolCode}</td>
-                    <td className="py-2.5 px-3 font-semibold text-slate-800">{s.name}</td>
-                    <td className="py-2.5 px-3 text-slate-600">{s.director}</td>
-                    <td className="py-2.5 px-3 font-mono text-emerald-700 text-xs">•••••••• (เข้ารหัสแล้ว)</td>
-                    <td className="py-2.5 px-3 text-right space-x-1">
-                      <button
-                        type="button"
-                        onClick={() => setAdminSchoolForm({ ...s, password: '' })}
-                        className="p-1.5 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 cursor-pointer"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteSchoolAdmin(s.id)}
-                        className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {schools.map((s) => {
+                  const addrParts = [
+                    s.subdistrict ? `ต.${s.subdistrict}` : '',
+                    s.district ? `อ.${s.district}` : '',
+                    s.province ? `จ.${s.province}` : '',
+                    s.postalCode || ''
+                  ].filter(Boolean);
+                  return (
+                    <tr key={s.id}>
+                      <td className="py-2.5 px-3 font-mono font-bold text-slate-700">{s.schoolCode}</td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-800">{s.name}</td>
+                      <td className="py-2.5 px-3 text-slate-600">{s.director}</td>
+                      <td className="py-2.5 px-3 text-xs text-slate-600">
+                        {addrParts.length > 0 ? addrParts.join(' ') : '-'}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono text-emerald-700 text-xs">•••••••• (เข้ารหัสแล้ว)</td>
+                      <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setAdminSchoolForm({
+                              id: s.id,
+                              schoolCode: s.schoolCode,
+                              name: s.name,
+                              director: s.director,
+                              phone: s.phone || '',
+                              subdistrict: s.subdistrict || '',
+                              district: s.district || '',
+                              province: s.province || '',
+                              postalCode: s.postalCode || '',
+                              password: ''
+                            })
+                          }
+                          className="p-1.5 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 cursor-pointer"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSchoolAdmin(s.id)}
+                          className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -18986,6 +19164,77 @@ export default function App() {
                       />
                     </div>
                   </div>
+                  <div className="rounded-xl bg-slate-50/90 border border-slate-200/80 p-3 space-y-2.5">
+                    <div className="text-xs font-bold text-slate-700">ที่อยู่ของโรงเรียน *</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">ตำบล / แขวง *</label>
+                        <input
+                          type="text"
+                          name="signup-school-subdistrict"
+                          autoComplete="off"
+                          required
+                          value={newSchoolForm.subdistrict}
+                          onChange={(e) => {
+                            setNewSchoolForm((p) => ({ ...p, subdistrict: e.target.value }));
+                            if (loginError) setLoginError('');
+                          }}
+                          placeholder="เช่น ระแงง"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">อำเภอ / เขต *</label>
+                        <input
+                          type="text"
+                          name="signup-school-district"
+                          autoComplete="off"
+                          required
+                          value={newSchoolForm.district}
+                          onChange={(e) => {
+                            setNewSchoolForm((p) => ({ ...p, district: e.target.value }));
+                            if (loginError) setLoginError('');
+                          }}
+                          placeholder="เช่น ศีขรภูมิ"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">จังหวัด *</label>
+                        <input
+                          type="text"
+                          name="signup-school-province"
+                          autoComplete="off"
+                          required
+                          value={newSchoolForm.province}
+                          onChange={(e) => {
+                            setNewSchoolForm((p) => ({ ...p, province: e.target.value }));
+                            if (loginError) setLoginError('');
+                          }}
+                          placeholder="เช่น สุรินทร์"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-600 mb-1">รหัสไปรษณีย์ (5 หลัก) *</label>
+                        <input
+                          type="text"
+                          name="signup-school-postal"
+                          autoComplete="off"
+                          inputMode="numeric"
+                          maxLength={5}
+                          required
+                          value={newSchoolForm.postalCode}
+                          onChange={(e) => {
+                            setNewSchoolForm((p) => ({ ...p, postalCode: e.target.value.replace(/\D/g, '').slice(0, 5) }));
+                            if (loginError) setLoginError('');
+                          }}
+                          placeholder="เช่น 32110"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
                       <label className="block text-xs font-bold text-slate-600 mb-1">กำหนดรหัสผ่าน (อย่างน้อย 4 ตัว) *</label>
@@ -19246,11 +19495,23 @@ export default function App() {
       const name = schoolSettingsForm.name.trim();
       const director = schoolSettingsForm.director.trim();
       const phone = schoolSettingsForm.phone.trim();
+      const subdistrict = schoolSettingsForm.subdistrict.trim();
+      const district = schoolSettingsForm.district.trim();
+      const province = schoolSettingsForm.province.trim();
+      const postalCode = schoolSettingsForm.postalCode.trim();
       const password = schoolSettingsForm.password.trim();
       const confirmPassword = schoolSettingsForm.confirmPassword.trim();
 
       if (!name || !director) {
         showToast('กรุณากรอกชื่อโรงเรียนและชื่อผู้อำนวยการสถานศึกษาให้ครบถ้วน', 'error');
+        return;
+      }
+      if (!subdistrict || !district || !province || !postalCode) {
+        showToast('กรุณากรอกข้อมูลที่อยู่โรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน', 'error');
+        return;
+      }
+      if (!/^\d{5}$/.test(postalCode)) {
+        showToast('กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก', 'error');
         return;
       }
       if (password) {
@@ -19270,6 +19531,10 @@ export default function App() {
           name,
           director,
           phone,
+          subdistrict,
+          district,
+          province,
+          postalCode,
           password
         });
         setSchoolSettingsForm((prev) => ({ ...prev, password: '', confirmPassword: '' }));
@@ -19357,6 +19622,71 @@ export default function App() {
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
               />
             </div>
+
+            <div className="md:col-span-2 rounded-2xl bg-slate-50/80 border border-slate-200/80 p-4 space-y-3">
+              <div className="text-xs font-bold text-slate-700">ที่อยู่ของโรงเรียน</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    ตำบล / แขวง <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={schoolSettingsForm.subdistrict}
+                    onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, subdistrict: e.target.value }))}
+                    placeholder="เช่น ระแงง"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    อำเภอ / เขต <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={schoolSettingsForm.district}
+                    onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, district: e.target.value }))}
+                    placeholder="เช่น ศีขรภูมิ"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    จังหวัด <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={schoolSettingsForm.province}
+                    onChange={(e) => setSchoolSettingsForm((prev) => ({ ...prev, province: e.target.value }))}
+                    placeholder="เช่น สุรินทร์"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    รหัสไปรษณีย์ (5 หลัก) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    required
+                    value={schoolSettingsForm.postalCode}
+                    onChange={(e) =>
+                      setSchoolSettingsForm((prev) => ({
+                        ...prev,
+                        postalCode: e.target.value.replace(/\D/g, '').slice(0, 5)
+                      }))
+                    }
+                    placeholder="เช่น 32110"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+            </div>
           </div>
 
           <div className="border-t border-slate-100 pt-5 space-y-4">
@@ -19410,6 +19740,10 @@ export default function App() {
                   name: currentSchool.name || '',
                   director: currentSchool.director || '',
                   phone: currentSchool.phone && currentSchool.phone !== '-' ? currentSchool.phone : '',
+                  subdistrict: currentSchool.subdistrict || '',
+                  district: currentSchool.district || '',
+                  province: currentSchool.province || '',
+                  postalCode: currentSchool.postalCode || '',
                   password: '',
                   confirmPassword: ''
                 });
@@ -20056,6 +20390,179 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Registration Summary Detail Modal */}
+      {regSummaryInspectTarget &&
+        (() => {
+          const inspectedComp = COMPETITIONS.find((c) => c.id === regSummaryInspectTarget.compId);
+          if (!inspectedComp) return null;
+          const targetLvl =
+            regSummaryInspectTarget.level !== 'ทั้งหมด'
+              ? regSummaryInspectTarget.level
+              : regSummaryLevelFilter;
+          const inspectedRegs = registrations.filter(
+            (r) =>
+              r.competitionId === inspectedComp.id &&
+              (regSummaryInspectTarget.level !== 'ทั้งหมด'
+                ? r.level === regSummaryInspectTarget.level
+                : regSummaryLevelFilter === 'ทั้งหมด' || r.level === regSummaryLevelFilter)
+          );
+          const inspChkCount = inspectedRegs.filter((r) => !absentRegs[r.id] && checkIns[r.id]?.checkedIn).length;
+          const inspAbsCount = inspectedRegs.filter((r) => absentRegs[r.id]).length;
+          const inspPendCount = inspectedRegs.length - inspChkCount - inspAbsCount;
+
+          return (
+            <div
+              onClick={() => setRegSummaryInspectTarget(null)}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-3 sm:p-4 animate-fadeIn"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+              >
+                <div className="bg-gradient-to-r from-sky-700 via-sky-600 to-cyan-600 px-5 sm:px-6 py-4 text-white flex items-start justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-bold uppercase tracking-wider text-sky-100">
+                      รายละเอียดการลงทะเบียนเพื่อตรวจสอบ
+                    </div>
+                    <h3 className="text-base sm:text-lg font-extrabold leading-snug mt-0.5">
+                      {inspectedComp.name}
+                      {regSummaryInspectTarget.level !== 'ทั้งหมด'
+                        ? ` — ${regSummaryInspectTarget.level}`
+                        : regSummaryLevelFilter !== 'ทั้งหมด'
+                        ? ` — ${regSummaryLevelFilter}`
+                        : ' (ทุกระดับชั้น)'}
+                    </h3>
+                    <div className="text-xs text-sky-100 mt-1 tabular-nums">
+                      ทั้งหมด {inspectedRegs.length} ทีม · ลงทะเบียนหน้างานแล้ว {inspChkCount} ทีม · รอลงทะเบียน {inspPendCount} ทีม · ไม่เข้าร่วม {inspAbsCount} ทีม
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRegSummaryInspectTarget(null)}
+                    aria-label="ปิดหน้าต่างรายละเอียดการลงทะเบียน"
+                    className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-4">
+                  {regSummaryInspectTarget.level === 'ทั้งหมด' && inspectedComp.levels.length > 1 && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {inspectedComp.levels.map((lvl) => {
+                        const lRegs = registrations.filter((r) => r.competitionId === inspectedComp.id && r.level === lvl);
+                        const lChk = lRegs.filter((r) => !absentRegs[r.id] && checkIns[r.id]?.checkedIn).length;
+                        const lAbs = lRegs.filter((r) => absentRegs[r.id]).length;
+                        const lPend = lRegs.length - lChk - lAbs;
+                        return (
+                          <div key={lvl} className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5">
+                            <div className="text-xs font-bold text-slate-800">{lvl}</div>
+                            <div className="text-xs text-slate-600 mt-1 tabular-nums">
+                              สมัคร {lRegs.length} ทีม · มาแล้ว {lChk} · รอ {lPend} · ไม่ร่วม {lAbs}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                    <table className="w-full text-left border-collapse text-xs sm:text-sm tabular-nums">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <th className="py-2.5 px-3 w-12 text-center">ลำดับ</th>
+                          <th className="py-2.5 px-3">ระดับชั้น</th>
+                          <th className="py-2.5 px-3">โรงเรียน</th>
+                          <th className="py-2.5 px-3">ผู้เข้าแข่งขัน</th>
+                          <th className="py-2.5 px-3">ครูผู้ฝึกสอน</th>
+                          <th className="py-2.5 px-3">สถานะการลงทะเบียน</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {inspectedRegs.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-8 text-center text-slate-400">
+                              ยังไม่มีผู้สมัครเข้าร่วมแข่งขันในรายการนี้
+                            </td>
+                          </tr>
+                        ) : (
+                          inspectedRegs.map((reg, rIdx) => {
+                            const sch = schools.find((s) => s.id === reg.schoolId);
+                            const isAbsent = Boolean(absentRegs[reg.id]);
+                            const isChk = !isAbsent && Boolean(checkIns[reg.id]?.checkedIn);
+                            const chkInfo = checkIns[reg.id];
+                            return (
+                              <tr key={reg.id} className="hover:bg-slate-50/70">
+                                <td className="py-2.5 px-3 text-center font-bold text-slate-700">{rIdx + 1}</td>
+                                <td className="py-2.5 px-3 text-xs font-semibold text-slate-600">{reg.level}</td>
+                                <td className="py-2.5 px-3 font-bold text-slate-800">{sch?.name || '-'}</td>
+                                <td className="py-2.5 px-3 text-slate-700">
+                                  {reg.students.map((st) => st.name).join(', ') || '-'}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600">
+                                  {reg.coaches.map((c) => (typeof c === 'string' ? c : c.name)).join(', ') || '-'}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {isAbsent ? (
+                                    <span className="text-xs font-bold text-rose-600">ไม่เข้าร่วมแข่งขัน</span>
+                                  ) : isChk ? (
+                                    <div>
+                                      <span className="text-xs font-bold text-emerald-700">ลงทะเบียนแล้ว</span>
+                                      {chkInfo?.updatedBy && (
+                                        <span className="text-[11px] text-slate-500 ml-1.5">· โดย {chkInfo.updatedBy}</span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-xs font-bold text-amber-700">รอลงทะเบียนหน้างาน</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div className="px-5 sm:px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadRegistrationSheetPdf(inspectedComp.id, targetLvl)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      <span>โหลดใบลงทะเบียน (PDF)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAdminCompManageId(inspectedComp.id);
+                        setAdminCompManageLevel(targetLvl);
+                        setRegSummaryInspectTarget(null);
+                        handleSelectMenu('competition-checkin');
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      <ClipboardCheck className="w-3.5 h-3.5" />
+                      <span>ไปหน้าลงทะเบียนหน้างาน</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRegSummaryInspectTarget(null)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 px-4 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>ปิดหน้าต่าง</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Document Preview & Download Modal */}
       {previewDocumentKey &&
@@ -20820,6 +21327,9 @@ export default function App() {
                   const IconComp = item.icon;
                   const isActive = activeMenu === item.id;
                   const isAdminParent = item.id === 'admin-manage';
+                  const isCompManageParent = item.id === 'admin-competition-manage';
+                  const isDropdownParent = isAdminParent || isCompManageParent;
+                  const isExpanded = isAdminParent ? adminMenuExpanded : compManageMenuExpanded;
                   return (
                     <div key={item.id} className="space-y-1">
                       <button
@@ -20831,6 +21341,15 @@ export default function App() {
                             } else {
                               setAdminMenuExpanded(true);
                               handleSelectMenu('admin-manage');
+                            }
+                            return;
+                          }
+                          if (isCompManageParent) {
+                            if (activeMenu === 'admin-competition-manage') {
+                              setCompManageMenuExpanded((prev) => !prev);
+                            } else {
+                              setCompManageMenuExpanded(true);
+                              handleSelectMenu('admin-competition-manage');
                             }
                             return;
                           }
@@ -20846,8 +21365,8 @@ export default function App() {
                           <IconComp className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-amber-600'}`} />
                           <span className="truncate">{item.baseLabel}</span>
                         </span>
-                        {isAdminParent ? (
-                          adminMenuExpanded ? (
+                        {isDropdownParent ? (
+                          isExpanded ? (
                             <ChevronDown className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
                           ) : (
                             <ChevronRight className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
@@ -20891,6 +21410,34 @@ export default function App() {
                                   setActiveAdminSubmenu(sub.id);
                                   setAdminMenuExpanded(true);
                                   handleSelectMenu('admin-manage');
+                                }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold transition text-left cursor-pointer ${
+                                  isSubActive
+                                    ? 'bg-amber-50 text-amber-800 border border-amber-200 shadow-2xs'
+                                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent'
+                                }`}
+                              >
+                                <SubIcon className={`w-3.5 h-3.5 shrink-0 ${isSubActive ? 'text-amber-600' : 'text-slate-400'}`} />
+                                <span className="truncate">{sub.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                      {isCompManageParent && compManageMenuExpanded && (
+                        <div className="ml-4 pl-2.5 border-l-2 border-amber-200 space-y-0.5 py-0.5">
+                          {COMP_MANAGE_SUBMENUS.map((sub) => {
+                            const SubIcon = sub.icon;
+                            const isSubActive = isActive && adminCompManageTab === sub.id;
+                            return (
+                              <button
+                                key={sub.id}
+                                type="button"
+                                onClick={() => {
+                                  setAdminCompManageTab(sub.id);
+                                  setCompManageMenuExpanded(true);
+                                  setEditingCriterionIdx(null);
+                                  handleSelectMenu('admin-competition-manage');
                                 }}
                                 className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold transition text-left cursor-pointer ${
                                   isSubActive

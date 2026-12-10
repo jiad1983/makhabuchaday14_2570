@@ -487,12 +487,26 @@ function startServer() {
     const schoolName = typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim() : '';
     const directorName = typeof req.body?.directorName === 'string' ? req.body.directorName.trim() : '';
     const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    const subdistrict = typeof req.body?.subdistrict === 'string' ? req.body.subdistrict.trim() : '';
+    const district = typeof req.body?.district === 'string' ? req.body.district.trim() : '';
+    const province = typeof req.body?.province === 'string' ? req.body.province.trim() : '';
+    const postalCode = typeof req.body?.postalCode === 'string' ? req.body.postalCode.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     if (!schoolCode || !schoolName || !directorName || password.length < 4) {
       res.status(400).json({
         error: 'กรุณากรอกรหัสสถานศึกษา ชื่อโรงเรียน ชื่อผู้อำนวยการ และรหัสผ่าน (อย่างน้อย 4 ตัวอักษร)',
       });
+      return;
+    }
+    if (!subdistrict || !district || !province || !postalCode) {
+      res.status(400).json({
+        error: 'กรุณากรอกข้อมูลที่อยู่โรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน',
+      });
+      return;
+    }
+    if (!/^\d{5}$/.test(postalCode)) {
+      res.status(400).json({ error: 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก' });
       return;
     }
 
@@ -512,6 +526,10 @@ function startServer() {
       schoolName,
       directorName,
       phone,
+      subdistrict,
+      district,
+      province,
+      postalCode,
       passwordHash: hashPassword(password),
       createdAt: new Date().toISOString(),
     };
@@ -954,16 +972,28 @@ function startServer() {
     const schoolName = typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim() : school.schoolName;
     const directorName = typeof req.body?.directorName === 'string' ? req.body.directorName.trim() : school.directorName;
     const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : school.phone;
+    const subdistrict = typeof req.body?.subdistrict === 'string' ? req.body.subdistrict.trim() : (school.subdistrict || '');
+    const district = typeof req.body?.district === 'string' ? req.body.district.trim() : (school.district || '');
+    const province = typeof req.body?.province === 'string' ? req.body.province.trim() : (school.province || '');
+    const postalCode = typeof req.body?.postalCode === 'string' ? req.body.postalCode.trim() : (school.postalCode || '');
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
     if (!schoolName || !directorName) {
       res.status(400).json({ error: 'กรุณาระบุชื่อโรงเรียนและชื่อผู้อำนวยการ' });
       return;
     }
+    if (postalCode && !/^\d{5}$/.test(postalCode)) {
+      res.status(400).json({ error: 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก' });
+      return;
+    }
 
     school.schoolName = schoolName;
     school.directorName = directorName;
     school.phone = phone;
+    school.subdistrict = subdistrict;
+    school.district = district;
+    school.province = province;
+    school.postalCode = postalCode;
     if (newPassword.length > 0) {
       if (newPassword.length < 4) {
         res.status(400).json({ error: 'รหัสผ่านใหม่ต้องมีอย่างน้อย 4 ตัวอักษร' });
@@ -987,10 +1017,18 @@ function startServer() {
     const schoolName = typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim() : '';
     const directorName = typeof req.body?.directorName === 'string' ? req.body.directorName.trim() : '';
     const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    const subdistrict = typeof req.body?.subdistrict === 'string' ? req.body.subdistrict.trim() : '';
+    const district = typeof req.body?.district === 'string' ? req.body.district.trim() : '';
+    const province = typeof req.body?.province === 'string' ? req.body.province.trim() : '';
+    const postalCode = typeof req.body?.postalCode === 'string' ? req.body.postalCode.trim() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
     if (!schoolCode || !schoolName || !directorName || password.length < 4) {
       res.status(400).json({ error: 'กรุณากรอกรหัสสถานศึกษา ชื่อโรงเรียน ผู้อำนวยการ และรหัสผ่าน (อย่างน้อย 4 ตัวอักษร)' });
+      return;
+    }
+    if (postalCode && !/^\d{5}$/.test(postalCode)) {
+      res.status(400).json({ error: 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก' });
       return;
     }
     if (db.schools.some((s) => s.schoolCode.toLowerCase() === schoolCode.toLowerCase())) {
@@ -1004,6 +1042,10 @@ function startServer() {
       schoolName,
       directorName,
       phone,
+      subdistrict,
+      district,
+      province,
+      postalCode,
       passwordHash: hashPassword(password),
       createdAt: new Date().toISOString(),
     };
@@ -1023,10 +1065,18 @@ function startServer() {
     const schoolName = typeof req.body?.schoolName === 'string' ? req.body.schoolName.trim() : existing.schoolName;
     const directorName = typeof req.body?.directorName === 'string' ? req.body.directorName.trim() : existing.directorName;
     const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : existing.phone;
+    const subdistrict = typeof req.body?.subdistrict === 'string' ? req.body.subdistrict.trim() : (existing.subdistrict || '');
+    const district = typeof req.body?.district === 'string' ? req.body.district.trim() : (existing.district || '');
+    const province = typeof req.body?.province === 'string' ? req.body.province.trim() : (existing.province || '');
+    const postalCode = typeof req.body?.postalCode === 'string' ? req.body.postalCode.trim() : (existing.postalCode || '');
     const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
 
     if (!schoolCode || !schoolName || !directorName) {
       res.status(400).json({ error: 'กรุณากรอกข้อมูลโรงเรียนให้ครบถ้วน' });
+      return;
+    }
+    if (postalCode && !/^\d{5}$/.test(postalCode)) {
+      res.status(400).json({ error: 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก' });
       return;
     }
 
@@ -1042,6 +1092,10 @@ function startServer() {
     existing.schoolName = schoolName;
     existing.directorName = directorName;
     existing.phone = phone;
+    existing.subdistrict = subdistrict;
+    existing.district = district;
+    existing.province = province;
+    existing.postalCode = postalCode;
     if (newPassword.length > 0) {
       if (newPassword.length < 4) {
         res.status(400).json({ error: 'รหัสผ่านต้องมีอย่างน้อย 4 ตัวอักษร' });

@@ -66,6 +66,10 @@ export interface StoredAppSchool {
   name: string;
   director: string;
   phone: string;
+  subdistrict?: string;
+  district?: string;
+  province?: string;
+  postalCode?: string;
 }
 
 export interface StoredAppJudge {
@@ -614,6 +618,10 @@ function createInitialAppStore(): AppStoreState {
         name: 'โรงเรียนสุรินทร์ธรรมวิทยาคม',
         director: 'นายสมชาย ใจดีมีธรรม',
         phone: '044-511-234',
+        subdistrict: 'ในเมือง',
+        district: 'เมืองสุรินทร์',
+        province: 'สุรินทร์',
+        postalCode: '32000',
       },
       {
         id: 'sch-10112202',
@@ -622,6 +630,10 @@ function createInitialAppStore(): AppStoreState {
         name: 'โรงเรียนศรีณรงค์พุทธอุปถัมภ์',
         director: 'นางสาววิภาดา รักสงบ',
         phone: '044-512-890',
+        subdistrict: 'ระแงง',
+        district: 'ศีขรภูมิ',
+        province: 'สุรินทร์',
+        postalCode: '32110',
       },
       {
         id: 'sch-10112203',
@@ -630,6 +642,10 @@ function createInitialAppStore(): AppStoreState {
         name: 'โรงเรียนปราสาทปัญญาคุณ',
         director: 'นายเกรียงไกร บุญญารักษ์',
         phone: '044-513-456',
+        subdistrict: 'กังแอน',
+        district: 'ปราสาท',
+        province: 'สุรินทร์',
+        postalCode: '32140',
       },
     ],
     judges: [
@@ -1321,6 +1337,10 @@ export function createAppStoreRouter(options: {
         name: s.name,
         director: s.director,
         phone: s.phone,
+        subdistrict: s.subdistrict || '',
+        district: s.district || '',
+        province: s.province || '',
+        postalCode: s.postalCode || '',
       })),
       judges: appState.judges.map((j) => ({
         id: j.id,
@@ -1686,13 +1706,28 @@ export function createAppStoreRouter(options: {
 
   router.post('/signup', (req: Request, res: Response) => {
     const schoolCode = String(req.body?.schoolCode || '').trim();
-    const name = String(req.body?.name || '').trim();
-    const director = String(req.body?.director || '').trim();
-    const phone = String(req.body?.phone || '').trim() || '-';
+    const name = String(req.body?.name || '').trim().slice(0, 200);
+    const director = String(req.body?.director || '').trim().slice(0, 200);
+    const phone = String(req.body?.phone || '').trim().slice(0, 60) || '-';
+    const subdistrict = String(req.body?.subdistrict || '').trim().slice(0, 120);
+    const district = String(req.body?.district || '').trim().slice(0, 120);
+    const province = String(req.body?.province || '').trim().slice(0, 120);
+    const postalCode = String(req.body?.postalCode || '').trim().slice(0, 10);
     const password = String(req.body?.password || '').trim();
 
     if (!schoolCode || !name || !director || !password) {
       res.status(400).json({ ok: false, error: 'กรุณากรอกข้อมูลโรงเรียนให้ครบถ้วน' });
+      return;
+    }
+    if (!subdistrict || !district || !province || !postalCode) {
+      res.status(400).json({
+        ok: false,
+        error: 'กรุณากรอกข้อมูลที่อยู่โรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน',
+      });
+      return;
+    }
+    if (!/^\d{5}$/.test(postalCode)) {
+      res.status(400).json({ ok: false, error: 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก' });
       return;
     }
     if (password.length < 4) {
@@ -1712,6 +1747,10 @@ export function createAppStoreRouter(options: {
       name,
       director,
       phone,
+      subdistrict,
+      district,
+      province,
+      postalCode,
     };
     appState.schools.push(created);
     saveStore(appState);
@@ -2416,13 +2455,21 @@ export function createAppStoreRouter(options: {
     }
     const id = typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : null;
     const schoolCode = String(req.body?.schoolCode || '').trim();
-    const name = String(req.body?.name || '').trim();
-    const director = String(req.body?.director || '').trim() || '-';
-    const phone = String(req.body?.phone || '').trim() || '-';
+    const name = String(req.body?.name || '').trim().slice(0, 200);
+    const director = String(req.body?.director || '').trim().slice(0, 200) || '-';
+    const phone = String(req.body?.phone || '').trim().slice(0, 60) || '-';
+    const subdistrict = String(req.body?.subdistrict || '').trim().slice(0, 120);
+    const district = String(req.body?.district || '').trim().slice(0, 120);
+    const province = String(req.body?.province || '').trim().slice(0, 120);
+    const postalCode = String(req.body?.postalCode || '').trim().slice(0, 10);
     const password = String(req.body?.password || '').trim();
 
     if (!schoolCode || !name) {
       res.status(400).json({ ok: false, error: 'กรุณากรอกรหัสสถานศึกษาและชื่อโรงเรียน' });
+      return;
+    }
+    if (postalCode && !/^\d{5}$/.test(postalCode)) {
+      res.status(400).json({ ok: false, error: 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก' });
       return;
     }
     if (appState.schools.some((s) => s.id !== id && s.schoolCode.trim() === schoolCode)) {
@@ -2443,6 +2490,10 @@ export function createAppStoreRouter(options: {
         name,
         director,
         phone,
+        subdistrict,
+        district,
+        province,
+        postalCode,
         passwordHash: password ? hashSecret(password) : appState.schools[idx].passwordHash,
       };
       msg = 'แก้ไขข้อมูลโรงเรียนเรียบร้อยแล้ว';
@@ -2455,6 +2506,10 @@ export function createAppStoreRouter(options: {
         name,
         director,
         phone,
+        subdistrict,
+        district,
+        province,
+        postalCode,
       });
       msg = 'เพิ่มโรงเรียนเข้าสู่ระบบเรียบร้อยแล้ว';
     }
@@ -2477,10 +2532,25 @@ export function createAppStoreRouter(options: {
     const name = String(req.body?.name || '').trim().slice(0, 200);
     const director = String(req.body?.director || '').trim().slice(0, 200);
     const phone = String(req.body?.phone || '').trim().slice(0, 60);
+    const subdistrict = String(req.body?.subdistrict || '').trim().slice(0, 120);
+    const district = String(req.body?.district || '').trim().slice(0, 120);
+    const province = String(req.body?.province || '').trim().slice(0, 120);
+    const postalCode = String(req.body?.postalCode || '').trim().slice(0, 10);
     const newPassword = String(req.body?.password || '').trim();
 
     if (!name || !director) {
       res.status(400).json({ ok: false, error: 'กรุณากรอกชื่อโรงเรียนและชื่อผู้อำนวยการให้ครบถ้วน' });
+      return;
+    }
+    if (!subdistrict || !district || !province || !postalCode) {
+      res.status(400).json({
+        ok: false,
+        error: 'กรุณากรอกข้อมูลที่อยู่โรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน',
+      });
+      return;
+    }
+    if (!/^\d{5}$/.test(postalCode)) {
+      res.status(400).json({ ok: false, error: 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก' });
       return;
     }
     if (newPassword && newPassword.length < 4) {
@@ -2493,6 +2563,10 @@ export function createAppStoreRouter(options: {
       name,
       director,
       phone: phone || '-',
+      subdistrict,
+      district,
+      province,
+      postalCode,
       passwordHash: newPassword ? hashSecret(newPassword) : appState.schools[idx].passwordHash,
     };
 
@@ -3789,6 +3863,10 @@ export function createAppStoreRouter(options: {
               name: String(s.name || '').trim(),
               director: String(s.director || '').trim(),
               phone: String(s.phone || '').trim(),
+              subdistrict: String(s.subdistrict || '').trim(),
+              district: String(s.district || '').trim(),
+              province: String(s.province || '').trim(),
+              postalCode: String(s.postalCode || '').trim(),
             };
           })
       : appState.schools;

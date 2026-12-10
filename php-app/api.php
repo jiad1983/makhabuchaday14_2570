@@ -1212,13 +1212,23 @@ switch ($action) {
 
     case 'school_signup': {
         $code = trim((string)($body['schoolCode'] ?? ''));
-        $name = trim((string)($body['name'] ?? ''));
-        $director = trim((string)($body['director'] ?? ''));
-        $phone = trim((string)($body['phone'] ?? ''));
+        $name = mb_substr(trim((string)($body['name'] ?? '')), 0, 200);
+        $director = mb_substr(trim((string)($body['director'] ?? '')), 0, 200);
+        $phone = mb_substr(trim((string)($body['phone'] ?? '')), 0, 60);
+        $subdistrict = mb_substr(trim((string)($body['subdistrict'] ?? '')), 0, 120);
+        $district = mb_substr(trim((string)($body['district'] ?? '')), 0, 120);
+        $province = mb_substr(trim((string)($body['province'] ?? '')), 0, 120);
+        $postalCode = mb_substr(trim((string)($body['postalCode'] ?? '')), 0, 10);
         $password = trim((string)($body['password'] ?? ''));
 
         if ($code === '' || $name === '' || $director === '' || $password === '') {
             jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกข้อมูลโรงเรียนให้ครบถ้วน']);
+        }
+        if ($subdistrict === '' || $district === '' || $province === '' || $postalCode === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกข้อมูลที่อยู่โรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน']);
+        }
+        if (!preg_match('/^\d{5}$/', $postalCode)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก']);
         }
         if (safeStrLen($password) < 4) {
             jsonResponse(400, ['ok' => false, 'error' => 'กรุณากำหนดรหัสผ่านอย่างน้อย 4 ตัวอักษร']);
@@ -1236,7 +1246,11 @@ switch ($action) {
             'passwordHash' => password_hash($password, PASSWORD_DEFAULT),
             'name' => $name,
             'director' => $director,
-            'phone' => $phone,
+            'phone' => $phone !== '' ? $phone : '-',
+            'subdistrict' => $subdistrict,
+            'district' => $district,
+            'province' => $province,
+            'postalCode' => $postalCode,
         ];
         $db['schools'][] = $newSchool;
         persistDbOrFail($db);
@@ -1716,13 +1730,20 @@ switch ($action) {
         requireRoles(['admin']);
         $id = isset($body['id']) && is_string($body['id']) && trim($body['id']) !== '' ? trim($body['id']) : null;
         $code = trim((string)($body['schoolCode'] ?? ''));
-        $name = trim((string)($body['name'] ?? ''));
-        $director = trim((string)($body['director'] ?? ''));
-        $phone = trim((string)($body['phone'] ?? ''));
+        $name = mb_substr(trim((string)($body['name'] ?? '')), 0, 200);
+        $director = mb_substr(trim((string)($body['director'] ?? '')), 0, 200);
+        $phone = mb_substr(trim((string)($body['phone'] ?? '')), 0, 60);
+        $subdistrict = mb_substr(trim((string)($body['subdistrict'] ?? '')), 0, 120);
+        $district = mb_substr(trim((string)($body['district'] ?? '')), 0, 120);
+        $province = mb_substr(trim((string)($body['province'] ?? '')), 0, 120);
+        $postalCode = mb_substr(trim((string)($body['postalCode'] ?? '')), 0, 10);
         $password = trim((string)($body['password'] ?? ''));
 
         if ($code === '' || $name === '' || $director === '') {
             jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกข้อมูลโรงเรียนให้ครบถ้วน']);
+        }
+        if ($postalCode !== '' && !preg_match('/^\d{5}$/', $postalCode)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก']);
         }
         foreach ($db['schools'] as $sch) {
             if (($sch['id'] ?? '') !== $id && trim((string)($sch['schoolCode'] ?? '')) === $code) {
@@ -1737,6 +1758,10 @@ switch ($action) {
                     $db['schools'][$idx]['name'] = $name;
                     $db['schools'][$idx]['director'] = $director;
                     $db['schools'][$idx]['phone'] = $phone;
+                    $db['schools'][$idx]['subdistrict'] = $subdistrict;
+                    $db['schools'][$idx]['district'] = $district;
+                    $db['schools'][$idx]['province'] = $province;
+                    $db['schools'][$idx]['postalCode'] = $postalCode;
                     if ($password !== '') {
                         $db['schools'][$idx]['passwordHash'] = password_hash($password, PASSWORD_DEFAULT);
                         unset($db['schools'][$idx]['password']);
@@ -1761,6 +1786,10 @@ switch ($action) {
                 'name' => $name,
                 'director' => $director,
                 'phone' => $phone,
+                'subdistrict' => $subdistrict,
+                'district' => $district,
+                'province' => $province,
+                'postalCode' => $postalCode,
             ];
             $msg = 'เพิ่มข้อมูลโรงเรียนเรียบร้อยแล้ว';
         }
@@ -1774,6 +1803,10 @@ switch ($action) {
         $name = mb_substr(trim((string)($body['name'] ?? '')), 0, 200);
         $director = mb_substr(trim((string)($body['director'] ?? '')), 0, 200);
         $phone = mb_substr(trim((string)($body['phone'] ?? '')), 0, 60);
+        $subdistrict = mb_substr(trim((string)($body['subdistrict'] ?? '')), 0, 120);
+        $district = mb_substr(trim((string)($body['district'] ?? '')), 0, 120);
+        $province = mb_substr(trim((string)($body['province'] ?? '')), 0, 120);
+        $postalCode = mb_substr(trim((string)($body['postalCode'] ?? '')), 0, 10);
         $password = trim((string)($body['password'] ?? ''));
 
         if ($schoolId === '') {
@@ -1781,6 +1814,12 @@ switch ($action) {
         }
         if ($name === '' || $director === '') {
             jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกชื่อโรงเรียนและชื่อผู้อำนวยการให้ครบถ้วน']);
+        }
+        if ($subdistrict === '' || $district === '' || $province === '' || $postalCode === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกข้อมูลที่อยู่โรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน']);
+        }
+        if (!preg_match('/^\d{5}$/', $postalCode)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก']);
         }
         if ($password !== '' && mb_strlen($password) < 4) {
             jsonResponse(400, ['ok' => false, 'error' => 'รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร']);
@@ -1792,6 +1831,10 @@ switch ($action) {
                 $db['schools'][$idx]['name'] = $name;
                 $db['schools'][$idx]['director'] = $director;
                 $db['schools'][$idx]['phone'] = $phone !== '' ? $phone : '-';
+                $db['schools'][$idx]['subdistrict'] = $subdistrict;
+                $db['schools'][$idx]['district'] = $district;
+                $db['schools'][$idx]['province'] = $province;
+                $db['schools'][$idx]['postalCode'] = $postalCode;
                 if ($password !== '') {
                     $db['schools'][$idx]['passwordHash'] = password_hash($password, PASSWORD_DEFAULT);
                     unset($db['schools'][$idx]['password']);
@@ -3053,6 +3096,10 @@ switch ($action) {
                     'name' => trim((string)($s['name'] ?? '')),
                     'director' => trim((string)($s['director'] ?? '')),
                     'phone' => trim((string)($s['phone'] ?? '')),
+                    'subdistrict' => trim((string)($s['subdistrict'] ?? '')),
+                    'district' => trim((string)($s['district'] ?? '')),
+                    'province' => trim((string)($s['province'] ?? '')),
+                    'postalCode' => trim((string)($s['postalCode'] ?? '')),
                 ];
             }
         }

@@ -568,6 +568,10 @@ function createInitialDb(): array
                 'name' => 'โรงเรียนสุรินทร์ธรรมวิทยาคม',
                 'director' => 'นายสมชาย ใจดีมีธรรม',
                 'phone' => '044-511-234',
+                'subdistrict' => 'ในเมือง',
+                'district' => 'เมืองสุรินทร์',
+                'province' => 'สุรินทร์',
+                'postalCode' => '32000',
             ],
             [
                 'id' => 'sch-10112202',
@@ -576,6 +580,10 @@ function createInitialDb(): array
                 'name' => 'โรงเรียนศรีณรงค์พุทธอุปถัมภ์',
                 'director' => 'นางสาววิภาดา รักสงบ',
                 'phone' => '044-512-890',
+                'subdistrict' => 'ระแงง',
+                'district' => 'ศีขรภูมิ',
+                'province' => 'สุรินทร์',
+                'postalCode' => '32110',
             ],
             [
                 'id' => 'sch-10112203',
@@ -584,6 +592,10 @@ function createInitialDb(): array
                 'name' => 'โรงเรียนปราสาทปัญญาคุณ',
                 'director' => 'นายเกรียงไกร บุญญารักษ์',
                 'phone' => '044-513-456',
+                'subdistrict' => 'กังแอน',
+                'district' => 'ปราสาท',
+                'province' => 'สุรินทร์',
+                'postalCode' => '32140',
             ],
         ],
         'judges' => [
@@ -1065,6 +1077,10 @@ function sanitizeSchoolForClient(array $school, bool $isAdmin): array
         'name' => (string)($school['name'] ?? ''),
         'director' => (string)($school['director'] ?? ''),
         'phone' => (string)($school['phone'] ?? ''),
+        'subdistrict' => (string)($school['subdistrict'] ?? ''),
+        'district' => (string)($school['district'] ?? ''),
+        'province' => (string)($school['province'] ?? ''),
+        'postalCode' => (string)($school['postalCode'] ?? ''),
     ];
     if ($isAdmin && isset($school['plainHint'])) {
         $out['plainHint'] = (string)$school['plainHint'];

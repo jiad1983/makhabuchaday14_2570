@@ -65,6 +65,7 @@
       : 'home',
     activeAdminSubmenu: 'permissions',
     adminMenuExpanded: false,
+    compManageMenuExpanded: Boolean(initialState.authSession && initialState.authSession.role === 'manager'),
     mobileMenuOpen: false,
     desktopSidebarOpen: true,
     topLoginMenuOpen: false,
@@ -397,6 +398,12 @@
     { id: 'managers', label: 'จัดการผู้จัดการแข่งขัน', icon: '📄' },
     { id: 'registrars', label: 'จัดการเจ้าหน้าที่ลงทะเบียน', icon: '📋' },
     { id: 'system-settings', label: 'ตั้งค่าพื้นฐานระบบ', icon: '🔧' },
+  ];
+
+  const COMP_MANAGE_SUBMENUS = [
+    { id: 'sheets', label: 'จัดเอกสารการแข่งขัน', subtitle: 'ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม', icon: '📄' },
+    { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: '📊' },
+    { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: '⚖' },
   ];
 
   const DOCUMENT_META = [
@@ -1047,7 +1054,7 @@
       { id: 'coach-card', baseLabel: 'พิมพ์บัตรครูผู้ฝึกสอน', icon: '🪪', roles: ['admin', 'school'] },
       { id: 'judge-card', baseLabel: 'พิมพ์บัตรกรรมการตัดสิน', icon: '🪪', roles: ['admin', 'manager', 'judge'] },
       { id: 'judge-cert', baseLabel: 'เกียรติบัตรกรรมการ', icon: '🏅', roles: ['admin', 'manager', 'judge'] },
-      { id: 'school-cert', baseLabel: 'เกียรติบัตรนักเรียน/ครู/ผอ.โรงเรียน', icon: '🏅', roles: ['admin', 'school'] },
+      { id: 'school-cert', baseLabel: 'เกียรติบัตรนักเรียน/ครู/ผอ./โรงเรียน', icon: '🏅', roles: ['admin', 'school'] },
       { id: 'school-results', baseLabel: 'ผลคะแนนของโรงเรียน', icon: '🏆', roles: ['admin', 'school'] },
       { id: 'school-settings', baseLabel: 'ตั้งค่าข้อมูลโรงเรียน', icon: '⚙️', roles: ['school'] },
       { id: 'results', baseLabel: 'ประกาศผลคะแนน', icon: '🏆', roles: ['guest', 'admin', 'manager', 'registrar', 'judge'] },
@@ -1167,6 +1174,7 @@
     if (state.authSession.role === 'manager' && MANAGER_ALLOWED_MENUS.indexOf(menuId) === -1 && !isLoginRoute) {
       state.topLoginMenuOpen = false;
       state.activeMenu = 'admin-competition-manage';
+      state.compManageMenuExpanded = true;
       state.mobileMenuOpen = false;
       renderAll();
       scrollPageToTop();
@@ -1229,6 +1237,9 @@
     state.activeMenu = menuId;
     if (menuId === 'admin-manage') {
       state.adminMenuExpanded = true;
+    }
+    if (menuId === 'admin-competition-manage') {
+      state.compManageMenuExpanded = true;
     }
     state.mobileMenuOpen = false;
 
@@ -1534,9 +1545,9 @@
         '<div class="page-break" style="width:297mm;height:210mm;' + bgFallback + 'padding:16mm;position:relative;overflow:hidden;display:flex;justify-content:center;">' +
           bgImgHtml +
           (cert.certNumber ? '<div style="position:absolute;top:4cm;right:1cm;z-index:1;font-size:10pt;font-weight:600;color:#0f172a;text-align:right;">' + esc(cert.certNumber) + '</div>' : '') +
-          '<div style="position:absolute;top:7.3cm;left:0;right:0;width:100%;z-index:1;padding:0 36px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:' + containerGapPx + 'px;">' +
+          '<div style="position:absolute;top:' + (typeof cert.centerTopCm === 'number' ? cert.centerTopCm : 7.3) + 'cm;left:0;right:0;width:100%;z-index:1;padding:0 36px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:' + containerGapPx + 'px;">' +
             '<div style="font-size:' + line1Pt + 'pt;font-weight:700;color:#0f172a;line-height:' + line12Lh + ';">' + esc(cert.line1Name) + '</div>' +
-            '<div style="font-size:' + line2Pt + 'pt;font-weight:700;color:#0f172a;line-height:' + line12Lh + ';">' + esc(cert.line2Position) + '</div>' +
+            (String(cert.line2Position || '').trim() ? '<div style="font-size:' + line2Pt + 'pt;font-weight:700;color:#0f172a;line-height:' + line12Lh + ';">' + esc(cert.line2Position) + '</div>' : '') +
             line3BlockHtml +
           '</div>' +
         '</div>'
@@ -1650,23 +1661,133 @@
       showToast('คำสั่งนี้ใช้ได้เฉพาะผู้ดูแลระบบและผู้จัดการแข่งขันเท่านั้น', 'error');
       return;
     }
-    const sections = [];
-    let totalWinners = 0;
 
-    state.competitions.forEach(function (comp) {
-      comp.levels.forEach(function (level) {
+    const TOP5_CHAMPION_PRIORITY_IDS = ['comp-1', 'comp-6', 'comp-7', 'comp-8', 'comp-9'];
+    const TOP5_REMAINING_ORDER_IDS = [
+      'comp-1',
+      'comp-6',
+      'comp-7',
+      'comp-8',
+      'comp-9',
+      'comp-2',
+      'comp-3',
+      'comp-4',
+      'comp-5',
+      'comp-10',
+    ];
+    const remainingCompOrder = TOP5_REMAINING_ORDER_IDS.concat(
+      state.competitions
+        .map(function (c) { return c.id; })
+        .filter(function (id) { return TOP5_REMAINING_ORDER_IDS.indexOf(id) === -1; })
+    );
+
+    const championSections = [];
+    const remainingSections = [];
+    let totalWinners = 0;
+    let totalSectionCount = 0;
+    let trophyOrderCounter = 0;
+
+    // ช่วงที่ 1: รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)
+    TOP5_CHAMPION_PRIORITY_IDS.forEach(function (compId) {
+      const comp = getComp(compId);
+      if (!comp) return;
+      const champItems = [];
+      (comp.levels || []).forEach(function (level) {
         const key = comp.id + '__' + level.trim();
         const meta = state.evalMeta[key] || state.evalMeta[comp.id + '__' + level] || { status: 'pending', approved: false };
         if (!meta.approved && !isAdminOrManager) return;
 
         const rankedList = buildCompetitionRankedList(comp.id, level);
-        const top5 = rankedList.filter(function (entry) {
-          return !entry.isAbsent && entry.hasScore && entry.rankNum !== null && entry.rankNum >= 1 && entry.rankNum <= 5;
-        });
-        if (top5.length === 0) return;
+        rankedList
+          .filter(function (entry) { return !entry.isAbsent && entry.hasScore && entry.rankNum === 1; })
+          .forEach(function (entry) {
+            champItems.push({ level: level, approved: Boolean(meta.approved), entry: entry });
+          });
+      });
+      if (champItems.length === 0) return;
 
-        totalWinners += top5.length;
-        const rowsHtml = top5.map(function (entry, idx) {
+      totalSectionCount += 1;
+      totalWinners += champItems.length;
+      const startOrder = trophyOrderCounter + 1;
+
+      const rowsHtml = champItems.map(function (item, idx) {
+        trophyOrderCounter += 1;
+        const receiveOrder = trophyOrderCounter;
+        const entry = item.entry;
+        const sch = getSchool(entry.reg.schoolId);
+        const medal = P.getMedalTier(entry.score, true);
+        const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
+        const studentNames = (entry.reg.students || []).map(function (s) { return s.name; }).join(', ') || '-';
+        const tieNoteText = isAdminOrManager ? String(state.tieBreakNotes[entry.reg.id] || '').trim() : '';
+        const tieNoteHtml = tieNoteText
+          ? '<div style="font-size:10.5px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ' + esc(tieNoteText) + '</div>'
+          : '';
+        const statusSub = '<div style="font-size:10px;font-weight:700;color:' + (item.approved ? '#047857' : '#b45309') + ';margin-top:2px;">' +
+          (item.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)') +
+        '</div>';
+        return '<tr style="background:' + (idx % 2 === 0 ? '#ffffff' : '#fffbeb') + ';">' +
+          '<td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">' + receiveOrder + '</td>' +
+          '<td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;color:#334155;">' + esc(item.level) + statusSub + '</td>' +
+          '<td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">' + esc(awardLabel) + '</td>' +
+          '<td style="padding:7px 8px;border:1px solid #cbd5e1;">' + esc(studentNames) + tieNoteHtml + '</td>' +
+          '<td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">' + esc(sch ? sch.name : '-') + '</td>' +
+          '<td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">' + entry.score.toFixed(2) + '</td>' +
+          '<td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:' + medal.printColor + ';">' + esc(medal.label) + '</td>' +
+          '<td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;color:#64748b;">☐ พร้อมรับโล่</td>' +
+        '</tr>';
+      }).join('');
+
+      const endOrder = trophyOrderCounter;
+      const rangeText = startOrder === endOrder ? ('ลำดับเข้ารับที่ ' + startOrder) : ('ลำดับเข้ารับที่ ' + startOrder + '–' + endOrder);
+
+      championSections.push(
+        '<div style="margin-bottom:18px;break-inside:avoid;">' +
+          '<div style="background:linear-gradient(90deg,#fde68a,#fef3c7);color:#78350f;padding:8px 12px;border:1px solid #f59e0b;border-bottom:none;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;">' +
+            '<div><strong>🏆 ชนะเลิศ ' + esc(comp.name) + '</strong> — <strong>ทุกระดับ</strong></div>' +
+            '<div style="font-size:11px;font-weight:700;color:#92400e;">' + rangeText + ' (' + champItems.length + ' รางวัล)</div>' +
+          '</div>' +
+          '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
+            '<thead><tr style="background:#f8fafc;color:#334155;">' +
+              '<th style="padding:7px 6px;border:1px solid #cbd5e1;width:64px;text-align:center;">ลำดับเข้ารับ</th>' +
+              '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:140px;text-align:left;">ระดับชั้น</th>' +
+              '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:102px;text-align:left;">รางวัล</th>' +
+              '<th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>' +
+              '<th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>' +
+              '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:58px;text-align:right;">คะแนน</th>' +
+              '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:82px;text-align:center;">เหรียญรางวัล</th>' +
+              '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:86px;text-align:center;">จัดลำดับรับโล่</th>' +
+            '</tr></thead>' +
+            '<tbody>' + rowsHtml + '</tbody>' +
+          '</table>' +
+        '</div>'
+      );
+    });
+
+    // ช่วงที่ 2: ส่วนที่เหลือเรียงตามลำดับกิจกรรมที่กำหนด
+    remainingCompOrder.forEach(function (compId) {
+      const comp = getComp(compId);
+      if (!comp) return;
+      const isPrioritySplit = TOP5_CHAMPION_PRIORITY_IDS.indexOf(comp.id) !== -1;
+      const minRank = isPrioritySplit ? 2 : 1;
+
+      (comp.levels || []).forEach(function (level) {
+        const key = comp.id + '__' + level.trim();
+        const meta = state.evalMeta[key] || state.evalMeta[comp.id + '__' + level] || { status: 'pending', approved: false };
+        if (!meta.approved && !isAdminOrManager) return;
+
+        const rankedList = buildCompetitionRankedList(comp.id, level);
+        const topEntries = rankedList.filter(function (entry) {
+          return !entry.isAbsent && entry.hasScore && entry.rankNum !== null && entry.rankNum >= minRank && entry.rankNum <= 5;
+        });
+        if (topEntries.length === 0) return;
+
+        totalSectionCount += 1;
+        totalWinners += topEntries.length;
+        const startOrder = trophyOrderCounter + 1;
+
+        const rowsHtml = topEntries.map(function (entry, idx) {
+          trophyOrderCounter += 1;
+          const receiveOrder = trophyOrderCounter;
           const sch = getSchool(entry.reg.schoolId);
           const medal = P.getMedalTier(entry.score, true);
           const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
@@ -1676,7 +1797,8 @@
             ? '<div style="font-size:10.5px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ' + esc(tieNoteText) + '</div>'
             : '';
           return '<tr style="background:' + (idx % 2 === 0 ? '#ffffff' : '#fffbeb') + ';">' +
-            '<td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#92400e;">' + entry.rankNum + '</td>' +
+            '<td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">' + receiveOrder + '</td>' +
+            '<td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:#92400e;">' + entry.rankNum + '</td>' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">' + esc(awardLabel) + '</td>' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;">' + esc(studentNames) + tieNoteHtml + '</td>' +
             '<td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">' + esc(sch ? sch.name : '-') + '</td>' +
@@ -1686,23 +1808,27 @@
           '</tr>';
         }).join('');
 
-        sections.push(
+        const endOrder = trophyOrderCounter;
+        const rangeText = startOrder === endOrder ? ('ลำดับเข้ารับที่ ' + startOrder) : ('ลำดับเข้ารับที่ ' + startOrder + '–' + endOrder);
+
+        remainingSections.push(
           '<div style="margin-bottom:18px;break-inside:avoid;">' +
             '<div style="background:#fef3c7;color:#78350f;padding:8px 12px;border:1px solid #fcd34d;border-bottom:none;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;">' +
-              '<div><strong>' + esc(comp.name) + '</strong> — ระดับ: <strong>' + esc(level) + '</strong></div>' +
+              '<div><strong>' + esc(comp.name) + '</strong> — ระดับ: <strong>' + esc(level) + '</strong> <span style="font-size:11px;font-weight:700;color:#92400e;">(' + (isPrioritySplit ? 'ลำดับที่ 2–5' : 'ลำดับที่ 1–5') + ')</span></div>' +
               '<div style="font-size:11px;font-weight:700;color:' + (meta.approved ? '#047857' : '#b45309') + ';">' +
-                (meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)') +
+                rangeText + ' • ' + (meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)') +
               '</div>' +
             '</div>' +
             '<table style="width:100%;border-collapse:collapse;font-size:12px;">' +
               '<thead><tr style="background:#f8fafc;color:#334155;">' +
-                '<th style="padding:7px 6px;border:1px solid #cbd5e1;width:44px;text-align:center;">ลำดับ</th>' +
-                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:130px;text-align:left;">รางวัล</th>' +
+                '<th style="padding:7px 6px;border:1px solid #cbd5e1;width:64px;text-align:center;">ลำดับเข้ารับ</th>' +
+                '<th style="padding:7px 6px;border:1px solid #cbd5e1;width:42px;text-align:center;">อันดับ</th>' +
+                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:118px;text-align:left;">รางวัล</th>' +
                 '<th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>' +
                 '<th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>' +
-                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:68px;text-align:right;">คะแนน</th>' +
-                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:90px;text-align:center;">เหรียญรางวัล</th>' +
-                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:96px;text-align:center;">จัดลำดับรับโล่</th>' +
+                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:58px;text-align:right;">คะแนน</th>' +
+                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:82px;text-align:center;">เหรียญรางวัล</th>' +
+                '<th style="padding:7px 8px;border:1px solid #cbd5e1;width:86px;text-align:center;">จัดลำดับรับโล่</th>' +
               '</tr></thead>' +
               '<tbody>' + rowsHtml + '</tbody>' +
             '</table>' +
@@ -1711,19 +1837,34 @@
       });
     });
 
-    if (sections.length === 0) {
+    if (totalSectionCount === 0) {
       showToast(isAdminOrManager ? 'ยังไม่มีผลคะแนนลำดับที่ 1–5 ในระบบ' : 'ยังไม่มีรายการที่อนุมัติประกาศผลคะแนนลำดับที่ 1–5', 'error');
       return;
     }
+
+    const championBlockHtml = championSections.length > 0
+      ? '<div style="margin-bottom:20px;">' +
+          '<div style="background:#78350f;color:#ffffff;padding:7px 12px;border-radius:8px;font-size:13px;font-weight:700;margin-bottom:10px;">ช่วงที่ 1 : รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)</div>' +
+          championSections.join('') +
+        '</div>'
+      : '';
+
+    const remainingBlockHtml = remainingSections.length > 0
+      ? '<div>' +
+          '<div style="background:#1e293b;color:#ffffff;padding:7px 12px;border-radius:8px;font-size:13px;font-weight:700;margin-bottom:10px;">ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ (เรียงตามลำดับการรับโล่รางวัล)</div>' +
+          remainingSections.join('') +
+        '</div>'
+      : '';
 
     const bodyHtml =
       '<div style="width:210mm;min-height:297mm;background:#fff;padding:22px;border:1px solid #e2e8f0;">' +
         '<div style="text-align:center;border-bottom:2px solid #d97706;padding-bottom:12px;margin-bottom:16px;">' +
           '<h2 style="margin:0;color:#78350f;font-size:18px;">ใบประกาศผลรางวัลลำดับที่ 1–5 ทุกกิจกรรม (สำหรับจัดลำดับเข้ารับโล่รางวัล)</h2>' +
           '<div style="font-size:14px;font-weight:700;margin-top:4px;color:#0f172a;">' + esc(state.eventMeta.titleTh || '') + '</div>' +
-          '<div style="font-size:12px;color:#475569;margin-top:3px;">จำนวนกิจกรรมที่มีผลรางวัล: ' + sections.length + ' รายการ • รวมผู้รับรางวัลลำดับ 1–5 จำนวน ' + totalWinners + ' ทีม</div>' +
+          '<div style="font-size:12px;color:#475569;margin-top:3px;">จำนวนชุดรายการรางวัล: ' + totalSectionCount + ' รายการ • รวมผู้รับรางวัลลำดับ 1–5 จำนวน ' + totalWinners + ' ทีม (ลำดับเข้ารับที่ 1–' + totalWinners + ')</div>' +
         '</div>' +
-        sections.join('') +
+        championBlockHtml +
+        remainingBlockHtml +
       '</div>';
     openPreview('ใบประกาศผลลำดับที่ 1-5 ทุกกิจกรรม (จัดลำดับรับโล่รางวัล)', bodyHtml, 'A4 portrait');
   }
@@ -2344,19 +2485,33 @@
       .map(function (item) {
         const activeCls = state.activeMenu === item.id ? ' active' : '';
         const isAdminParent = item.id === 'admin-manage';
+        const isCompManageParent = item.id === 'admin-competition-manage';
+        const isDropdownParent = isAdminParent || isCompManageParent;
+        const isExpanded = isAdminParent ? state.adminMenuExpanded : state.compManageMenuExpanded;
         const pill = item.statusMeta
           ? '<span class="status-pill ' + (item.statusMeta.isOpen ? 'open' : 'closed') + '">● ' + esc(item.statusMeta.label) + '</span>'
-          : (isAdminParent ? '<span style="font-size:12px;opacity:0.8;">' + (state.adminMenuExpanded ? '▾' : '▸') + '</span>' : '');
-        const subHtml = (isAdminParent && state.adminMenuExpanded)
-          ? '<div class="nav-sublist">' +
-              ADMIN_SUBMENUS.map(function (sub) {
-                const subAct = state.activeMenu === 'admin-manage' && state.activeAdminSubmenu === sub.id ? ' active' : '';
-                return '<button type="button" class="nav-subbtn' + subAct + '" data-admin-sub="' + esc(sub.id) + '">' +
-                  '<span>' + sub.icon + '</span><span>' + esc(sub.label) + '</span>' +
-                '</button>';
-              }).join('') +
-            '</div>'
-          : '';
+          : (isDropdownParent ? '<span style="font-size:12px;opacity:0.8;">' + (isExpanded ? '▾' : '▸') + '</span>' : '');
+        let subHtml = '';
+        if (isAdminParent && state.adminMenuExpanded) {
+          subHtml = '<div class="nav-sublist">' +
+            ADMIN_SUBMENUS.map(function (sub) {
+              const subAct = state.activeMenu === 'admin-manage' && state.activeAdminSubmenu === sub.id ? ' active' : '';
+              return '<button type="button" class="nav-subbtn' + subAct + '" data-admin-sub="' + esc(sub.id) + '">' +
+                '<span>' + sub.icon + '</span><span>' + esc(sub.label) + '</span>' +
+              '</button>';
+            }).join('') +
+          '</div>';
+        } else if (isCompManageParent && state.compManageMenuExpanded) {
+          const activeCompSub = state.adminCompManageTab === 'criteria' ? 'criteria' : (state.adminCompManageTab === 'summary' ? 'summary' : 'sheets');
+          subHtml = '<div class="nav-sublist">' +
+            COMP_MANAGE_SUBMENUS.map(function (sub) {
+              const subAct = state.activeMenu === 'admin-competition-manage' && activeCompSub === sub.id ? ' active' : '';
+              return '<button type="button" class="nav-subbtn' + subAct + '" data-comp-sub="' + esc(sub.id) + '">' +
+                '<span>' + sub.icon + '</span><span>' + esc(sub.label) + '</span>' +
+              '</button>';
+            }).join('') +
+          '</div>';
+        }
         return '<div><button type="button" class="nav-btn' + activeCls + '" data-menu="' + esc(item.id) + '">' +
           '<span class="nav-btn-left"><span>' + item.icon + '</span><span>' + esc(item.baseLabel) + '</span></span>' +
           pill +
@@ -2376,6 +2531,16 @@
           }
           return;
         }
+        if (mId === 'admin-competition-manage') {
+          if (state.activeMenu === 'admin-competition-manage') {
+            state.compManageMenuExpanded = !state.compManageMenuExpanded;
+            renderLayoutChrome();
+          } else {
+            state.compManageMenuExpanded = true;
+            selectMenu('admin-competition-manage');
+          }
+          return;
+        }
         selectMenu(mId);
       };
     });
@@ -2384,6 +2549,14 @@
         state.activeAdminSubmenu = btn.getAttribute('data-admin-sub');
         state.adminMenuExpanded = true;
         selectMenu('admin-manage');
+      };
+    });
+    navEl.querySelectorAll('[data-comp-sub]').forEach(function (btn) {
+      btn.onclick = function () {
+        state.adminCompManageTab = btn.getAttribute('data-comp-sub');
+        state.compManageMenuExpanded = true;
+        state.editingCriterionIdx = null;
+        selectMenu('admin-competition-manage');
       };
     });
 
@@ -3411,7 +3584,7 @@
           });
         });
       });
-    } else {
+    } else if (state.certRecipientType === 'director') {
       let seq = 1;
       const seenSch = {};
       regs.forEach(function (r) {
@@ -3422,8 +3595,24 @@
           certNumber: P.formatCertNumber('ผอ', seq++),
           line1Name: sch.director,
           line2Position: 'ผู้อำนวยการ' + sch.name,
-          line3Activity: 'ให้การสนับสนุนส่งนักเรียนเข้าร่วมแข่งขันงานวันมาฆบูชา ครั้งที่ ๑๔',
-          fitSingleLine: true,
+          line3Activity: 'ได้สนับสนุน ส่งเสริม  ครู บุคลากรทางการศึกษา และนักเรียนเข้าร่วมกิจกรรม',
+          fitSingleLine: false,
+        });
+      });
+    } else {
+      let seq = 1;
+      const seenSch = {};
+      regs.forEach(function (r) {
+        const sch = getSchool(r.schoolId);
+        if (!sch || seenSch[sch.id]) return;
+        seenSch[sch.id] = true;
+        certs.push({
+          certNumber: P.formatCertNumber('รร', seq++),
+          centerTopCm: 7.8,
+          line1Name: sch.name,
+          line2Position: '',
+          line3Activity: 'ได้สนับสนุน ส่งเสริม  ครู บุคลากรทางการศึกษา และนักเรียนเข้าร่วมกิจกรรม',
+          fitSingleLine: false,
         });
       });
     }
@@ -3440,15 +3629,23 @@
       state.selectedCompFilter = 'all';
     }
 
+    const certDocLabelMap = {
+      student: 'นักเรียน',
+      coach: 'ครูผู้ฝึกสอน',
+      director: 'ผู้อำนวยการโรงเรียน',
+      school: 'โรงเรียน',
+    };
+
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">🏅 เกียรติบัตรนักเรียน / ครูผู้ฝึกสอน / ผู้บริหารสถานศึกษา</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">พบรายชื่อมีสิทธิ์ออกเกียรติบัตร ' + certs.length + ' ฉบับ (เฉพาะทีมที่ลงทะเบียนเข้าร่วมแข่งขันหน้างานแล้วเท่านั้น)</p></div>' +
+          '<div><h2 style="margin:0;">🏅 เกียรติบัตรนักเรียน / ครูผู้ฝึกสอน / ผู้อำนวยการ / โรงเรียน</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">พบรายชื่อมีสิทธิ์ออกเกียรติบัตร ' + certs.length + ' ฉบับ (เฉพาะทีมที่ลงทะเบียนเข้าร่วมแข่งขันหน้างานแล้วเท่านั้น)</p></div>' +
           '<div class="row-wrap">' +
             '<select class="select" style="width:auto;" id="certTypeSel">' +
               '<option value="student"' + (state.certRecipientType === 'student' ? ' selected' : '') + '>เกียรติบัตรนักเรียน</option>' +
               '<option value="coach"' + (state.certRecipientType === 'coach' ? ' selected' : '') + '>เกียรติบัตรครูผู้ฝึกสอน</option>' +
-              '<option value="director"' + (state.certRecipientType === 'director' ? ' selected' : '') + '>เกียรติบัตรผู้อำนวยการ</option>' +
+              '<option value="director"' + (state.certRecipientType === 'director' ? ' selected' : '') + '>เกียรติบัตรผู้อำนวยการโรงเรียน</option>' +
+              '<option value="school"' + (state.certRecipientType === 'school' ? ' selected' : '') + '>เกียรติบัตรโรงเรียน</option>' +
             '</select>' +
             (isAdmin ? '<select class="select" style="width:auto;" id="certSchSel"><option value="all">ทุกโรงเรียน</option>' + state.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + (activeSchId === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') + '</select>' : '') +
             '<select class="select" style="width:auto;" id="certCompSel"><option value="all">ทุกกิจกรรม</option>' + visibleCertComps.map(function (c) { return '<option value="' + esc(c.id) + '"' + (state.selectedCompFilter === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select>' +
@@ -3464,7 +3661,7 @@
       document.getElementById('certSchSel').onchange = function (e) { state.selectedSchoolFilter = e.target.value; renderAll(); };
     }
     document.getElementById('certCompSel').onchange = function (e) { state.selectedCompFilter = e.target.value; renderAll(); };
-    document.getElementById('btnPrintSchoolCert').onclick = function () { printCertificates(certs, 'เกียรติบัตรโรงเรียน'); };
+    document.getElementById('btnPrintSchoolCert').onclick = function () { printCertificates(certs, 'เกียรติบัตร' + (certDocLabelMap[state.certRecipientType] || 'โรงเรียน')); };
   }
 
   function renderSchoolResults(main) {
@@ -4150,6 +4347,104 @@
     });
   }
 
+  function openRegSummaryInspectModal(compId, lvl) {
+    const inspComp = getComp(compId);
+    if (!inspComp) return;
+    const container = document.getElementById('modalContainer');
+    if (!container) return;
+
+    const inspLvl = lvl || 'ทั้งหมด';
+    const lvlFilter = state.regSummaryLevelFilter || 'ทั้งหมด';
+    const targetPrintLvl = inspLvl !== 'ทั้งหมด' ? inspLvl : lvlFilter;
+    state.regSummaryInspectTarget = { compId: compId, level: inspLvl };
+
+    const inspRegs = state.registrations.filter(function (r) {
+      if (r.competitionId !== inspComp.id) return false;
+      if (inspLvl !== 'ทั้งหมด') return r.level === inspLvl;
+      return lvlFilter === 'ทั้งหมด' || r.level === lvlFilter;
+    });
+    const inspChk = inspRegs.filter(function (r) { return isRegCheckedIn(r.id); }).length;
+    const inspAbs = inspRegs.filter(function (r) { return Boolean(state.absentRegs[r.id]); }).length;
+    const inspPend = inspRegs.length - inspChk - inspAbs;
+
+    const levelBreakdownHtml = (inspLvl === 'ทั้งหมด' && inspComp.levels.length > 1)
+      ? '<div class="grid-3" style="margin-bottom:14px;">' + inspComp.levels.map(function (l) {
+          const lRegs = state.registrations.filter(function (r) { return r.competitionId === inspComp.id && r.level === l; });
+          const lc = lRegs.filter(function (r) { return isRegCheckedIn(r.id); }).length;
+          const la = lRegs.filter(function (r) { return Boolean(state.absentRegs[r.id]); }).length;
+          const lp = lRegs.length - lc - la;
+          return '<div class="card-compact" style="background:#f8fafc;">' +
+            '<div style="font-size:12px;font-weight:700;color:#1e293b;">' + esc(l) + '</div>' +
+            '<div style="font-size:12px;color:#475569;margin-top:4px;" class="tabular-nums">สมัคร ' + lRegs.length + ' ทีม · มาแล้ว ' + lc + ' · รอ ' + lp + ' · ไม่ร่วม ' + la + '</div>' +
+          '</div>';
+        }).join('') + '</div>'
+      : '';
+
+    const inspRowsHtml = inspRegs.length === 0
+      ? '<tr><td colspan="6" style="text-align:center;padding:28px;color:#94a3b8;">ยังไม่มีผู้สมัครเข้าร่วมแข่งขันในรายการนี้</td></tr>'
+      : inspRegs.map(function (reg, rIdx) {
+          const sch = getSchool(reg.schoolId);
+          const isAbs = Boolean(state.absentRegs[reg.id]);
+          const isChk = isRegCheckedIn(reg.id);
+          const chkInfo = state.checkIns[reg.id];
+          const stuStr = (reg.students || []).map(function (s) { return s.name; }).join(', ') || '-';
+          const coStr = (reg.coaches || []).map(function (co) { return typeof co === 'string' ? co : co.name; }).join(', ') || '-';
+          return '<tr>' +
+            '<td style="text-align:center;font-weight:700;">' + (rIdx + 1) + '</td>' +
+            '<td style="font-size:12px;font-weight:600;color:#475569;">' + esc(reg.level) + '</td>' +
+            '<td><strong>' + esc(sch ? sch.name : '-') + '</strong></td>' +
+            '<td>' + esc(stuStr) + '</td>' +
+            '<td style="color:#475569;">' + esc(coStr) + '</td>' +
+            '<td>' + (isAbs ? '<span style="color:#be123c;font-weight:700;">ไม่เข้าร่วมแข่งขัน</span>' : (isChk ? ('<span style="color:#047857;font-weight:700;">ลงทะเบียนแล้ว</span>' + (chkInfo && chkInfo.updatedBy ? (' <span style="font-size:11px;color:#64748b;">· โดย ' + esc(chkInfo.updatedBy) + '</span>') : '')) : '<span style="color:#b45309;font-weight:700;">รอลงทะเบียนหน้างาน</span>')) + '</td>' +
+          '</tr>';
+        }).join('');
+
+    container.innerHTML =
+      '<div class="modal-backdrop" id="regSumInspectBackdrop">' +
+        '<div class="modal-box" style="max-width:980px;">' +
+          '<div class="modal-header" style="background:linear-gradient(to right,#0369a1,#0284c7,#0891b2);">' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:11px;font-weight:700;color:#e0f2fe;text-transform:uppercase;">รายละเอียดการลงทะเบียนเพื่อตรวจสอบ</div>' +
+              '<h3 style="margin:2px 0 0;font-size:17px;font-weight:800;color:#fff;">' + esc(inspComp.name) + (inspLvl !== 'ทั้งหมด' ? (' — ' + esc(inspLvl)) : (lvlFilter !== 'ทั้งหมด' ? (' — ' + esc(lvlFilter)) : ' (ทุกระดับชั้น)')) + '</h3>' +
+              '<div style="font-size:12px;color:#e0f2fe;margin-top:4px;" class="tabular-nums">ทั้งหมด ' + inspRegs.length + ' ทีม · ลงทะเบียนหน้างานแล้ว ' + inspChk + ' ทีม · รอลงทะเบียน ' + inspPend + ' ทีม · ไม่เข้าร่วม ' + inspAbs + ' ทีม</div>' +
+            '</div>' +
+            '<button type="button" class="login-modal-close" id="btnCloseRegSumInspectX" aria-label="ปิดหน้าต่างรายละเอียดการลงทะเบียน">✕</button>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            levelBreakdownHtml +
+            '<div class="table-wrap"><table class="data-table tabular-nums"><thead><tr><th style="text-align:center;">ที่</th><th>ระดับชั้น</th><th>โรงเรียน</th><th>ผู้เข้าแข่งขัน</th><th>ครูผู้ฝึกสอน</th><th>สถานะการลงทะเบียน</th></tr></thead><tbody>' + inspRowsHtml + '</tbody></table></div>' +
+          '</div>' +
+          '<div style="padding:14px 20px;background:#f8fafc;border-top:1px solid #e2e8f0;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;">' +
+            '<div class="row-wrap">' +
+              '<button type="button" class="btn btn-amber btn-xs" id="btnInspPrintRegPdf">🖨 พิมพ์ใบลงทะเบียน (PDF)</button>' +
+              '<button type="button" class="btn btn-primary btn-xs" id="btnInspGoCheckin">✅ ไปหน้าลงทะเบียนหน้างาน</button>' +
+            '</div>' +
+            '<button type="button" class="btn btn-outline btn-xs" id="btnCloseRegSumInspect">✕ ปิดหน้าต่าง</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    const closeModal = function () {
+      state.regSummaryInspectTarget = null;
+      container.innerHTML = '';
+    };
+    document.getElementById('regSumInspectBackdrop').onclick = function (e) {
+      if (e.target.id === 'regSumInspectBackdrop') closeModal();
+    };
+    document.getElementById('btnCloseRegSumInspectX').onclick = closeModal;
+    document.getElementById('btnCloseRegSumInspect').onclick = closeModal;
+    document.getElementById('btnInspPrintRegPdf').onclick = function () {
+      printAdminSheet('register', inspComp.id, targetPrintLvl);
+    };
+    document.getElementById('btnInspGoCheckin').onclick = function () {
+      state.adminCompManageId = inspComp.id;
+      state.adminCompManageLevel = targetPrintLvl;
+      state.compManageRegForm = null;
+      closeModal();
+      selectMenu('competition-checkin');
+    };
+  }
+
   function renderAdminCompManage(main) {
     if (state.authSession.role !== 'admin' && state.authSession.role !== 'manager') { main.innerHTML = '<div class="card">สำหรับผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น</div>'; return; }
     const comp = getComp(state.adminCompManageId) || state.competitions[0];
@@ -4329,12 +4624,7 @@
         ? '<tr><td colspan="' + (viewMode === 'level' ? 11 : 10) + '" style="text-align:center;padding:28px;color:#94a3b8;">ไม่พบรายการกิจกรรมที่ตรงกับเงื่อนไขการค้นหา</td></tr>'
         : activeRows.map(function (row, rIdx) {
             const rowLvlKey = viewMode === 'level' ? row.level : 'ทั้งหมด';
-            const isInspecting = Boolean(
-              state.regSummaryInspectTarget &&
-              state.regSummaryInspectTarget.compId === row.comp.id &&
-              state.regSummaryInspectTarget.level === rowLvlKey
-            );
-            return '<tr class="' + (isInspecting ? 'reg-sum-row-active' : '') + '">' +
+            return '<tr>' +
               '<td style="text-align:center;font-weight:700;">' + (viewMode === 'activity' ? row.index : (rIdx + 1)) + '</td>' +
               '<td><strong>' + esc(row.comp.name) + '</strong><div style="font-size:11.5px;color:#64748b;">' + esc(row.comp.type) + (viewMode === 'activity' ? (' · ' + row.comp.levels.length + ' ระดับชั้น') : '') + '</div></td>' +
               (viewMode === 'level' ? ('<td><strong>' + esc(row.level) + '</strong>' + (row.sched ? '<div style="font-size:11px;color:#64748b;">' + esc(row.sched.timeRange || '') + ' · ' + esc(row.sched.venue || '') + '</div>' : '') + '</td>') : '') +
@@ -4349,7 +4639,7 @@
               '<td style="text-align:right;font-weight:700;color:' + (row.absentCount > 0 ? '#be123c' : '#94a3b8') + ';">' + row.absentCount + '</td>' +
               '<td style="text-align:right;font-weight:600;">' + row.judgeCount + '</td>' +
               '<td style="text-align:right;white-space:nowrap;">' +
-                '<button type="button" class="btn btn-xs ' + (isInspecting ? 'btn-sky' : 'btn-outline') + ' reg-sum-inspect" data-comp="' + esc(row.comp.id) + '" data-lvl="' + esc(rowLvlKey) + '">' + (isInspecting ? 'ซ่อนรายชื่อ' : '👁 ดูรายชื่อ') + '</button> ' +
+                '<button type="button" class="btn btn-xs btn-sky reg-sum-inspect" data-comp="' + esc(row.comp.id) + '" data-lvl="' + esc(rowLvlKey) + '">👁 ดูรายชื่อ</button> ' +
                 '<button type="button" class="btn btn-xs btn-outline reg-sum-go-sheets" data-comp="' + esc(row.comp.id) + '" data-lvl="' + esc(viewMode === 'level' ? row.level : lvlFilter) + '">📄 ใบลงทะเบียน</button>' +
               '</td>' +
             '</tr>';
@@ -4368,72 +4658,6 @@
             '<td style="text-align:right;font-size:11.5px;color:#64748b;">ภาพรวมทั้งงาน</td>' +
           '</tr></tfoot>'
         : '';
-
-      let inspectHtml = '';
-      if (state.regSummaryInspectTarget) {
-        const inspComp = getComp(state.regSummaryInspectTarget.compId);
-        if (inspComp) {
-          const inspLvl = state.regSummaryInspectTarget.level || 'ทั้งหมด';
-          const inspRegs = state.registrations.filter(function (r) {
-            if (r.competitionId !== inspComp.id) return false;
-            if (inspLvl !== 'ทั้งหมด') return r.level === inspLvl;
-            return lvlFilter === 'ทั้งหมด' || r.level === lvlFilter;
-          });
-          const inspChk = inspRegs.filter(function (r) { return isRegCheckedIn(r.id); }).length;
-          const inspAbs = inspRegs.filter(function (r) { return Boolean(state.absentRegs[r.id]); }).length;
-          const inspPend = inspRegs.length - inspChk - inspAbs;
-
-          const levelBreakdownHtml = (inspLvl === 'ทั้งหมด' && inspComp.levels.length > 1)
-            ? '<div class="grid-3">' + inspComp.levels.map(function (lvl) {
-                const lRegs = state.registrations.filter(function (r) { return r.competitionId === inspComp.id && r.level === lvl; });
-                const lc = lRegs.filter(function (r) { return isRegCheckedIn(r.id); }).length;
-                const la = lRegs.filter(function (r) { return Boolean(state.absentRegs[r.id]); }).length;
-                const lp = lRegs.length - lc - la;
-                return '<div class="card-compact" style="background:#f8fafc;">' +
-                  '<div style="font-size:12px;font-weight:700;color:#1e293b;">' + esc(lvl) + '</div>' +
-                  '<div style="font-size:12px;color:#475569;margin-top:4px;" class="tabular-nums">สมัคร ' + lRegs.length + ' ทีม · มาแล้ว ' + lc + ' · รอ ' + lp + ' · ไม่ร่วม ' + la + '</div>' +
-                '</div>';
-              }).join('') + '</div>'
-            : '';
-
-          const inspRowsHtml = inspRegs.length === 0
-            ? '<tr><td colspan="6" style="text-align:center;padding:24px;color:#94a3b8;">ยังไม่มีผู้สมัครเข้าร่วมแข่งขันในรายการนี้</td></tr>'
-            : inspRegs.map(function (reg, rIdx) {
-                const sch = getSchool(reg.schoolId);
-                const isAbs = Boolean(state.absentRegs[reg.id]);
-                const isChk = isRegCheckedIn(reg.id);
-                const chkInfo = state.checkIns[reg.id];
-                const stuStr = (reg.students || []).map(function (s) { return s.name; }).join(', ') || '-';
-                const coStr = (reg.coaches || []).map(function (co) { return typeof co === 'string' ? co : co.name; }).join(', ') || '-';
-                return '<tr>' +
-                  '<td style="text-align:center;font-weight:700;">' + (rIdx + 1) + '</td>' +
-                  '<td style="font-size:12px;font-weight:600;color:#475569;">' + esc(reg.level) + '</td>' +
-                  '<td><strong>' + esc(sch ? sch.name : '-') + '</strong></td>' +
-                  '<td>' + esc(stuStr) + '</td>' +
-                  '<td style="color:#475569;">' + esc(coStr) + '</td>' +
-                  '<td>' + (isAbs ? '<span style="color:#be123c;font-weight:700;">ไม่เข้าร่วมแข่งขัน</span>' : (isChk ? ('<span style="color:#047857;font-weight:700;">ลงทะเบียนแล้ว</span>' + (chkInfo && chkInfo.updatedBy ? (' <span style="font-size:11px;color:#64748b;">· โดย ' + esc(chkInfo.updatedBy) + '</span>') : '')) : '<span style="color:#b45309;font-weight:700;">รอลงทะเบียนหน้างาน</span>')) + '</td>' +
-                '</tr>';
-              }).join('');
-
-          inspectHtml =
-            '<div class="card stack" style="border-color:#bae6fd;">' +
-              '<div class="row-between" style="border-bottom:1px solid #f1f5f9;padding-bottom:12px;">' +
-                '<div>' +
-                  '<div style="font-size:12px;font-weight:700;color:#0369a1;">รายละเอียดการลงทะเบียนเพื่อตรวจสอบ</div>' +
-                  '<h4 style="margin:2px 0 0;font-size:16px;">' + esc(inspComp.name) + (inspLvl !== 'ทั้งหมด' ? (' — ' + esc(inspLvl)) : (lvlFilter !== 'ทั้งหมด' ? (' — ' + esc(lvlFilter)) : ' (ทุกระดับชั้น)')) + '</h4>' +
-                  '<div style="font-size:12px;color:#64748b;margin-top:4px;" class="tabular-nums">ทั้งหมด ' + inspRegs.length + ' ทีม · ลงทะเบียนหน้างานแล้ว ' + inspChk + ' ทีม · รอลงทะเบียน ' + inspPend + ' ทีม · ไม่เข้าร่วม ' + inspAbs + ' ทีม</div>' +
-                '</div>' +
-                '<div class="row-wrap">' +
-                  '<button type="button" class="btn btn-amber btn-xs" id="btnInspPrintRegPdf" data-comp="' + esc(inspComp.id) + '" data-lvl="' + esc(inspLvl !== 'ทั้งหมด' ? inspLvl : lvlFilter) + '">🖨 พิมพ์ใบลงทะเบียน (PDF)</button>' +
-                  '<button type="button" class="btn btn-primary btn-xs" id="btnInspGoCheckin" data-comp="' + esc(inspComp.id) + '" data-lvl="' + esc(inspLvl !== 'ทั้งหมด' ? inspLvl : lvlFilter) + '">✅ ไปหน้าลงทะเบียนหน้างาน</button>' +
-                  '<button type="button" class="btn btn-outline btn-xs" id="btnCloseRegSumInspect">✕ ปิด</button>' +
-                '</div>' +
-              '</div>' +
-              levelBreakdownHtml +
-              '<div class="table-wrap"><table class="data-table tabular-nums"><thead><tr><th style="text-align:center;">ที่</th><th>ระดับชั้น</th><th>โรงเรียน</th><th>ผู้เข้าแข่งขัน</th><th>ครูผู้ฝึกสอน</th><th>สถานะการลงทะเบียน</th></tr></thead><tbody>' + inspRowsHtml + '</tbody></table></div>' +
-            '</div>';
-        }
-      }
 
       tabBodyHtml =
         '<div class="grid-5 tabular-nums">' +
@@ -4477,8 +4701,7 @@
             '<th style="text-align:right;">กรรมการ</th>' +
             '<th style="text-align:right;">ตรวจสอบ</th>' +
           '</tr></thead><tbody>' + rowsHtml + '</tbody>' + tfootHtml + '</table></div>' +
-        '</div>' +
-        inspectHtml;
+        '</div>';
     } else {
       tabBodyHtml =
         '<div class="card stack">' +
@@ -4496,22 +4719,21 @@
         '</div>';
     }
 
+    const activeCompSubMeta = COMP_MANAGE_SUBMENUS.find(function (s) { return s.id === activeTab; }) || COMP_MANAGE_SUBMENUS[0];
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">📄 การจัดการแข่งขัน (เอกสาร สรุปการลงทะเบียน & เกณฑ์การตัดสิน)</h2></div>' +
-          '<div class="tabs">' +
-            '<button type="button" class="tab-btn ' + (activeTab === 'sheets' ? 'active' : '') + '" id="tabAdmSheets">เอกสารลงทะเบียน / ใบคะแนน</button>' +
-            '<button type="button" class="tab-btn ' + (activeTab === 'summary' ? 'active-sky' : '') + '" id="tabAdmSummary">สรุปการลงทะเบียนทั้งหมด</button>' +
-            '<button type="button" class="tab-btn ' + (activeTab === 'criteria' ? 'active-amber' : '') + '" id="tabAdmCrit">กำหนดเกณฑ์การตัดสิน</button>' +
+          '<div style="display:flex;align-items:center;gap:12px;min-width:0;">' +
+            '<div style="width:40px;height:40px;border-radius:12px;background:#fffbeb;border:1px solid #fde68a;display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;">' + activeCompSubMeta.icon + '</div>' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:11px;font-weight:800;color:#b45309;text-transform:uppercase;">การจัดการแข่งขัน</div>' +
+              '<h2 style="margin:2px 0 0;font-size:18px;">' + esc(activeCompSubMeta.label) + (activeCompSubMeta.subtitle ? (' (' + esc(activeCompSubMeta.subtitle) + ')') : '') + '</h2>' +
+            '</div>' +
           '</div>' +
+          '<div style="font-size:12px;color:#64748b;">เลือกหัวข้อการจัดการได้จากเมนูย่อยด้านซ้าย</div>' +
         '</div>' +
         tabBodyHtml +
       '</div>';
-
-    document.getElementById('tabAdmSheets').onclick = function () { state.adminCompManageTab = 'sheets'; state.editingCriterionIdx = null; renderAll(); };
-    document.getElementById('tabAdmSummary').onclick = function () { state.adminCompManageTab = 'summary'; state.editingCriterionIdx = null; renderAll(); };
-    document.getElementById('tabAdmCrit').onclick = function () { state.adminCompManageTab = 'criteria'; renderAll(); };
     if (document.getElementById('admSheetComp')) {
       document.getElementById('admSheetComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.adminCompManageLevel = 'ทั้งหมด'; state.editingCriterionIdx = null; renderAll(); };
       document.getElementById('admSheetLvl').onchange = function (e) { state.adminCompManageLevel = e.target.value; renderAll(); };
@@ -4559,9 +4781,7 @@
         btn.onclick = function () {
           const cId = btn.getAttribute('data-comp');
           const lv = btn.getAttribute('data-lvl');
-          const same = state.regSummaryInspectTarget && state.regSummaryInspectTarget.compId === cId && state.regSummaryInspectTarget.level === lv;
-          state.regSummaryInspectTarget = same ? null : { compId: cId, level: lv };
-          renderAll();
+          openRegSummaryInspectModal(cId, lv);
         };
       });
       main.querySelectorAll('.reg-sum-go-sheets').forEach(function (btn) {
@@ -4572,25 +4792,6 @@
           renderAll();
         };
       });
-      if (document.getElementById('btnCloseRegSumInspect')) {
-        document.getElementById('btnCloseRegSumInspect').onclick = function () {
-          state.regSummaryInspectTarget = null;
-          renderAll();
-        };
-      }
-      if (document.getElementById('btnInspPrintRegPdf')) {
-        document.getElementById('btnInspPrintRegPdf').onclick = function (e) {
-          printAdminSheet('register', e.currentTarget.getAttribute('data-comp'), e.currentTarget.getAttribute('data-lvl'));
-        };
-      }
-      if (document.getElementById('btnInspGoCheckin')) {
-        document.getElementById('btnInspGoCheckin').onclick = function (e) {
-          state.adminCompManageId = e.currentTarget.getAttribute('data-comp');
-          state.adminCompManageLevel = e.currentTarget.getAttribute('data-lvl') || 'ทั้งหมด';
-          state.compManageRegForm = null;
-          selectMenu('competition-checkin');
-        };
-      }
     }
     if (document.getElementById('admCritComp')) {
       document.getElementById('admCritComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.editingCriterionIdx = null; renderAll(); };
@@ -4912,7 +5113,7 @@
       'coach-card': 'พิมพ์บัตรครูผู้ฝึกสอน',
       'judge-card': 'พิมพ์บัตรกรรมการตัดสิน',
       'judge-cert': 'เกียรติบัตรกรรมการ',
-      'school-cert': 'เกียรติบัตรนักเรียน/ครู/ผอ.',
+      'school-cert': 'เกียรติบัตรนักเรียน/ครู/ผอ./โรงเรียน',
       'school-results': 'ผลคะแนนของโรงเรียน',
       'results': 'ประกาศผลคะแนน',
     };
@@ -5113,12 +5314,22 @@
             '<input type="text" class="input" id="admSchName" value="' + esc(editSch ? editSch.name : '') + '" placeholder="ชื่อโรงเรียน *" required />' +
             '<input type="text" class="input" id="admSchDir" value="' + esc(editSch ? editSch.director : '') + '" placeholder="ชื่อผู้อำนวยการ *" required />' +
             '<input type="text" class="input" id="admSchPhone" value="' + esc(editSch ? editSch.phone : '') + '" placeholder="เบอร์โทรศัพท์" />' +
+            '<input type="text" class="input" id="admSchSubdistrict" value="' + esc(editSch && editSch.subdistrict ? editSch.subdistrict : '') + '" placeholder="ตำบล" />' +
+            '<input type="text" class="input" id="admSchDistrict" value="' + esc(editSch && editSch.district ? editSch.district : '') + '" placeholder="อำเภอ" />' +
+            '<input type="text" class="input" id="admSchProvince" value="' + esc(editSch && editSch.province ? editSch.province : '') + '" placeholder="จังหวัด" />' +
+            '<input type="text" class="input" id="admSchPostal" value="' + esc(editSch && editSch.postalCode ? editSch.postalCode : '') + '" placeholder="รหัสไปรษณีย์ (5 หลัก)" inputmode="numeric" maxlength="5" />' +
             '<input type="password" class="input" id="admSchPass" placeholder="' + (editSch ? 'รหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)' : 'รหัสผ่าน (ค่าเริ่มต้น 1234)') + '" />' +
             '<div class="row-wrap"><button type="submit" class="btn btn-primary">' + (editSch ? 'บันทึกแก้ไข' : '+ เพิ่มโรงเรียน') + '</button>' + (editSch ? '<button type="button" class="btn btn-outline" id="btnCancelSchEdit">ยกเลิก</button>' : '') + '</div>' +
           '</form>' +
-          '<div class="table-wrap"><table class="data-table"><thead><tr><th>รหัส</th><th>ชื่อโรงเรียน</th><th>ผู้อำนวยการ</th><th>จัดการ</th></tr></thead><tbody>' +
+          '<div class="table-wrap"><table class="data-table"><thead><tr><th>รหัส</th><th>ชื่อโรงเรียน</th><th>ผู้อำนวยการ</th><th>ที่อยู่โรงเรียน</th><th>จัดการ</th></tr></thead><tbody>' +
             state.schools.map(function (s) {
-              return '<tr><td>' + esc(s.schoolCode) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.director) + '</td><td><button type="button" class="btn btn-outline btn-xs adm-sch-edit" data-id="' + esc(s.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-sch-del" data-id="' + esc(s.id) + '">ลบ</button></td></tr>';
+              const addrParts = [];
+              if (s.subdistrict) addrParts.push('ต.' + s.subdistrict);
+              if (s.district) addrParts.push('อ.' + s.district);
+              if (s.province) addrParts.push('จ.' + s.province);
+              if (s.postalCode) addrParts.push(s.postalCode);
+              const addrText = addrParts.length ? addrParts.join(' ') : '-';
+              return '<tr><td>' + esc(s.schoolCode) + '</td><td><strong>' + esc(s.name) + '</strong></td><td>' + esc(s.director) + '</td><td style="font-size:12px;color:#475569;">' + esc(addrText) + '</td><td><button type="button" class="btn btn-outline btn-xs adm-sch-edit" data-id="' + esc(s.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-sch-del" data-id="' + esc(s.id) + '">ลบ</button></td></tr>';
             }).join('') +
           '</tbody></table></div>' +
         '</div>';
@@ -5501,9 +5712,20 @@
       };
     });
 
+    if (document.getElementById('admSchPostal')) {
+      document.getElementById('admSchPostal').oninput = function (e) {
+        e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 5);
+      };
+    }
     if (document.getElementById('admSchForm')) {
       document.getElementById('admSchForm').onsubmit = async function (e) {
         e.preventDefault();
+        const postalCode = document.getElementById('admSchPostal').value.trim();
+        if (postalCode && !/^\d{5}$/.test(postalCode)) {
+          showToast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', 'error');
+          document.getElementById('admSchPostal').focus();
+          return;
+        }
         try {
           const res = await apiCall('save_admin_school', {
             id: state.editingSchoolId,
@@ -5511,6 +5733,10 @@
             name: document.getElementById('admSchName').value,
             director: document.getElementById('admSchDir').value,
             phone: document.getElementById('admSchPhone').value,
+            subdistrict: document.getElementById('admSchSubdistrict').value,
+            district: document.getElementById('admSchDistrict').value,
+            province: document.getElementById('admSchProvince').value,
+            postalCode: postalCode,
             password: document.getElementById('admSchPass').value,
           });
           state.editingSchoolId = null; showToast(res.message); renderAll();
@@ -6477,6 +6703,15 @@
           '<div><label class="field-label">ชื่อโรงเรียน *</label><input type="text" class="input" id="suName" name="signup-school-name" autocomplete="off" required /></div>' +
           '<div><label class="field-label">ชื่อผู้อำนวยการโรงเรียน *</label><input type="text" class="input" id="suDir" name="signup-school-director" autocomplete="off" required /></div>' +
           '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="suPhone" name="signup-school-phone" autocomplete="off" /></div>' +
+          '<div style="padding:10px 12px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;">' +
+            '<div style="font-size:12.5px;font-weight:700;color:#334155;margin-bottom:8px;">📍 ที่อยู่ของโรงเรียน *</div>' +
+            '<div class="grid-2">' +
+              '<div><label class="field-label">ตำบล *</label><input type="text" class="input" id="suSubdistrict" name="signup-school-subdistrict" autocomplete="off" placeholder="เช่น ในเมือง" required /></div>' +
+              '<div><label class="field-label">อำเภอ *</label><input type="text" class="input" id="suDistrict" name="signup-school-district" autocomplete="off" placeholder="เช่น เมือง" required /></div>' +
+              '<div><label class="field-label">จังหวัด *</label><input type="text" class="input" id="suProvince" name="signup-school-province" autocomplete="off" placeholder="เช่น นครราชสีมา" required /></div>' +
+              '<div><label class="field-label">รหัสไปรษณีย์ *</label><input type="text" class="input" id="suPostal" name="signup-school-postal" autocomplete="off" inputmode="numeric" maxlength="5" placeholder="เช่น 30000" required /></div>' +
+            '</div>' +
+          '</div>' +
           '<div><label class="field-label">กำหนดรหัสผ่าน (อย่างน้อย 4 ตัว) *</label><input type="password" class="input" id="suPass" name="signup-school-password" autocomplete="new-password" required /></div>' +
           '<div class="row-wrap" style="margin-top:8px;">' +
             '<button type="submit" class="btn btn-amber" style="flex:1;">สมัครสมาชิกและเข้าสู่ระบบ</button>' +
@@ -6646,12 +6881,18 @@
       };
     }
 
+    if (document.getElementById('suPostal')) {
+      document.getElementById('suPostal').oninput = function (e) {
+        e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 5);
+      };
+    }
+
     if (document.getElementById('btnResetSignupForm')) {
       document.getElementById('btnResetSignupForm').onclick = function () {
         state.loginModalError = '';
         const formEl = document.getElementById('signupForm');
         if (formEl) formEl.reset();
-        ['suCode', 'suName', 'suDir', 'suPhone', 'suPass'].forEach(function (id) {
+        ['suCode', 'suName', 'suDir', 'suPhone', 'suSubdistrict', 'suDistrict', 'suProvince', 'suPostal', 'suPass'].forEach(function (id) {
           const el = document.getElementById(id);
           if (el) el.value = '';
         });
@@ -6663,16 +6904,33 @@
         e.preventDefault();
         const formEl = e.target;
         state.loginModalError = '';
+        const subdistrict = document.getElementById('suSubdistrict').value.trim();
+        const district = document.getElementById('suDistrict').value.trim();
+        const province = document.getElementById('suProvince').value.trim();
+        const postalCode = document.getElementById('suPostal').value.trim();
+        if (!subdistrict || !district || !province || !postalCode) {
+          showToast('กรุณากรอกข้อมูลที่อยู่ของโรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน', 'error');
+          return;
+        }
+        if (!/^\d{5}$/.test(postalCode)) {
+          showToast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', 'error');
+          document.getElementById('suPostal').focus();
+          return;
+        }
         try {
           const res = await apiCall('school_signup', {
             schoolCode: document.getElementById('suCode').value,
             name: document.getElementById('suName').value,
             director: document.getElementById('suDir').value,
             phone: document.getElementById('suPhone').value,
+            subdistrict: subdistrict,
+            district: district,
+            province: province,
+            postalCode: postalCode,
             password: document.getElementById('suPass').value,
           });
           if (formEl && typeof formEl.reset === 'function') formEl.reset();
-          ['suCode', 'suName', 'suDir', 'suPhone', 'suPass'].forEach(function (id) {
+          ['suCode', 'suName', 'suDir', 'suPhone', 'suSubdistrict', 'suDistrict', 'suProvince', 'suPostal', 'suPass'].forEach(function (id) {
             const el = document.getElementById(id);
             if (el) el.value = '';
           });
@@ -6778,7 +7036,7 @@
       '<div class="stack" style="max-width:760px;margin:0 auto;">' +
         '<div class="card" style="background:linear-gradient(135deg,#065f46,#0f766e);color:#fff;">' +
           '<div class="row-between">' +
-            '<div><h2 style="margin:0;color:#fff;">⚙️ ตั้งค่าและแก้ไขข้อมูลโรงเรียน</h2><p style="margin:6px 0 0;font-size:13px;color:#d1fae5;">ปรับปรุงชื่อสถานศึกษา ชื่อผู้อำนวยการ เบอร์โทรศัพท์ติดต่อ และรหัสผ่านเข้าสู่ระบบ</p></div>' +
+            '<div><h2 style="margin:0;color:#fff;">⚙️ ตั้งค่าและแก้ไขข้อมูลโรงเรียน</h2><p style="margin:6px 0 0;font-size:13px;color:#d1fae5;">ปรับปรุงชื่อสถานศึกษา ชื่อผู้อำนวยการ ที่อยู่ของโรงเรียน เบอร์โทรศัพท์ติดต่อ และรหัสผ่านเข้าสู่ระบบ</p></div>' +
             '<div style="background:rgba(255,255,255,0.15);border:1px solid rgba(255,255,255,0.25);padding:8px 14px;border-radius:12px;text-align:right;"><div style="font-size:11px;color:#d1fae5;">รหัสโรงเรียน</div><div style="font-size:16px;font-weight:800;">' + esc(school.schoolCode) + '</div></div>' +
           '</div>' +
         '</div>' +
@@ -6788,6 +7046,14 @@
           '<div class="grid-2">' +
             '<div><label class="field-label">ชื่อ-สกุล ผู้อำนวยการสถานศึกษา *</label><input type="text" class="input" id="ssDirector" required value="' + esc(school.director || '') + '" /></div>' +
             '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="ssPhone" value="' + esc(phoneVal) + '" placeholder="เช่น 081-234-5678" /></div>' +
+          '</div>' +
+          '<hr style="border:none;border-top:1px solid #e2e8f0;margin:4px 0;" />' +
+          '<div style="font-size:13px;font-weight:700;color:#334155;">📍 ที่อยู่ของโรงเรียน</div>' +
+          '<div class="grid-2">' +
+            '<div><label class="field-label">ตำบล *</label><input type="text" class="input" id="ssSubdistrict" required value="' + esc(school.subdistrict || '') + '" placeholder="เช่น ในเมือง" /></div>' +
+            '<div><label class="field-label">อำเภอ *</label><input type="text" class="input" id="ssDistrict" required value="' + esc(school.district || '') + '" placeholder="เช่น เมือง" /></div>' +
+            '<div><label class="field-label">จังหวัด *</label><input type="text" class="input" id="ssProvince" required value="' + esc(school.province || '') + '" placeholder="เช่น นครราชสีมา" /></div>' +
+            '<div><label class="field-label">รหัสไปรษณีย์ *</label><input type="text" class="input" id="ssPostal" required inputmode="numeric" maxlength="5" value="' + esc(school.postalCode || '') + '" placeholder="เช่น 30000" /></div>' +
           '</div>' +
           '<hr style="border:none;border-top:1px solid #e2e8f0;margin:4px 0;" />' +
           '<div style="font-size:13px;font-weight:700;color:#334155;">🔑 เปลี่ยนรหัสผ่านเข้าสู่ระบบ (เว้นว่างไว้หากไม่ต้องการเปลี่ยน)</div>' +
@@ -6801,20 +7067,32 @@
         '</form>' +
       '</div>';
 
+    if (document.getElementById('ssPostal')) {
+      document.getElementById('ssPostal').oninput = function (e) {
+        e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 5);
+      };
+    }
+
     document.getElementById('schoolSettingsForm').onsubmit = async function (e) {
       e.preventDefault();
       const name = document.getElementById('ssName').value.trim();
       const director = document.getElementById('ssDirector').value.trim();
       const phone = document.getElementById('ssPhone').value.trim();
+      const subdistrict = document.getElementById('ssSubdistrict').value.trim();
+      const district = document.getElementById('ssDistrict').value.trim();
+      const province = document.getElementById('ssProvince').value.trim();
+      const postalCode = document.getElementById('ssPostal').value.trim();
       const password = document.getElementById('ssPass').value.trim();
       const confirmPassword = document.getElementById('ssConfirmPass').value.trim();
       if (!name || !director) { showToast('กรุณากรอกชื่อโรงเรียนและชื่อผู้อำนวยการสถานศึกษาให้ครบถ้วน', 'error'); return; }
+      if (!subdistrict || !district || !province || !postalCode) { showToast('กรุณากรอกข้อมูลที่อยู่ของโรงเรียน (ตำบล อำเภอ จังหวัด รหัสไปรษณีย์) ให้ครบถ้วน', 'error'); return; }
+      if (!/^\d{5}$/.test(postalCode)) { showToast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', 'error'); document.getElementById('ssPostal').focus(); return; }
       if (password) {
         if (password.length < 4) { showToast('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 4 ตัวอักษร', 'error'); return; }
         if (password !== confirmPassword) { showToast('รหัสผ่านใหม่และการยืนยันรหัสผ่านไม่ตรงกัน', 'error'); return; }
       }
       try {
-        const res = await apiCall('save_school_profile', { name: name, director: director, phone: phone, password: password });
+        const res = await apiCall('save_school_profile', { name: name, director: director, phone: phone, subdistrict: subdistrict, district: district, province: province, postalCode: postalCode, password: password });
         showToast(res.message);
         renderAll();
       } catch (err) { showToast(err.message, 'error'); }
@@ -6913,6 +7191,11 @@
       }
       if (state.loginModalOpen) {
         closeLoginModal();
+      }
+      if (document.getElementById('regSumInspectBackdrop')) {
+        state.regSummaryInspectTarget = null;
+        const mc = document.getElementById('modalContainer');
+        if (mc) mc.innerHTML = '';
       }
     }
   });

@@ -33,6 +33,10 @@ export interface School {
   schoolName: string;
   directorName: string;
   phone?: string;
+  subdistrict?: string;
+  district?: string;
+  province?: string;
+  postalCode?: string;
   createdAt: string;
 }
 
