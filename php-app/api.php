@@ -1291,6 +1291,9 @@ switch ($action) {
         requireRoles(['admin', 'manager', 'registrar', 'school']);
         $role = currentRole();
         $editingIdPreview = isset($body['id']) && is_string($body['id']) && trim($body['id']) !== '' ? trim($body['id']) : null;
+        if ($role === 'registrar' && $editingIdPreview === null) {
+            jsonResponse(403, ['ok' => false, 'error' => 'เจ้าหน้าที่ลงทะเบียนไม่สามารถเพิ่มทีมใหม่ได้ (สามารถแก้ไขข้อมูลทีมเดิมได้เท่านั้น)']);
+        }
         if ($role === 'school' && empty($db['registrationOpen']) && $editingIdPreview === null) {
             jsonResponse(403, ['ok' => false, 'error' => 'ขณะนี้ระบบปิดรับสมัครแข่งขันแล้ว']);
         }
@@ -1378,6 +1381,16 @@ switch ($action) {
                 if (($existing['id'] ?? '') === $editingId) {
                     if ($role === 'school' && ($existing['schoolId'] ?? '') !== $schoolId) {
                         jsonResponse(403, ['ok' => false, 'error' => 'ไม่สามารถแก้ไขรายการของโรงเรียนอื่นได้']);
+                    }
+                    if ($role === 'registrar') {
+                        $maxAllowedStudents = max(1, is_array($existing['students'] ?? null) ? count($existing['students']) : 0);
+                        $maxAllowedCoaches = max(1, is_array($existing['coaches'] ?? null) ? count($existing['coaches']) : 0);
+                        if (count($students) > $maxAllowedStudents) {
+                            jsonResponse(403, ['ok' => false, 'error' => 'เจ้าหน้าที่ลงทะเบียนไม่สามารถเพิ่มจำนวนผู้เข้าแข่งขันได้ (แก้ไขข้อมูลรายชื่อเดิมได้เท่านั้น)']);
+                        }
+                        if (count($coaches) > $maxAllowedCoaches) {
+                            jsonResponse(403, ['ok' => false, 'error' => 'เจ้าหน้าที่ลงทะเบียนไม่สามารถเพิ่มจำนวนครูผู้ฝึกสอนได้ (แก้ไขข้อมูลรายชื่อเดิมได้เท่านั้น)']);
+                        }
                     }
                     foreach (($existing['students'] ?? []) as $ps) {
                         if (is_array($ps) && !empty($ps['name']) && !empty($ps['photoUrl'])) {

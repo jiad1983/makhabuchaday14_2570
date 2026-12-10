@@ -2103,6 +2103,10 @@ export function createAppStoreRouter(options: {
     }
 
     const editingId = typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : null;
+    if (user.role === 'registrar' && !editingId) {
+      res.status(403).json({ ok: false, error: 'เจ้าหน้าที่ลงทะเบียนไม่สามารถเพิ่มทีมใหม่ได้ (สามารถแก้ไขข้อมูลทีมเดิมได้เท่านั้น)' });
+      return;
+    }
     if (user.role === 'school' && !appState.registrationOpen && !editingId) {
       res.status(403).json({ ok: false, error: 'ขณะนี้ระบบปิดรับสมัครแข่งขันแล้ว' });
       return;
@@ -2170,6 +2174,18 @@ export function createAppStoreRouter(options: {
       if (user.role === 'school' && existing.schoolId !== schoolId) {
         res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์แก้ไขข้อมูลการสมัครของโรงเรียนอื่น' });
         return;
+      }
+      if (user.role === 'registrar') {
+        const maxAllowedStudents = Math.max(1, Array.isArray(existing.students) ? existing.students.length : 0);
+        const maxAllowedCoaches = Math.max(1, Array.isArray(existing.coaches) ? existing.coaches.length : 0);
+        if (students.length > maxAllowedStudents) {
+          res.status(403).json({ ok: false, error: 'เจ้าหน้าที่ลงทะเบียนไม่สามารถเพิ่มจำนวนผู้เข้าแข่งขันได้ (แก้ไขข้อมูลรายชื่อเดิมได้เท่านั้น)' });
+          return;
+        }
+        if (coaches.length > maxAllowedCoaches) {
+          res.status(403).json({ ok: false, error: 'เจ้าหน้าที่ลงทะเบียนไม่สามารถเพิ่มจำนวนครูผู้ฝึกสอนได้ (แก้ไขข้อมูลรายชื่อเดิมได้เท่านั้น)' });
+          return;
+        }
       }
       existingReg = existing;
       removedImages = collectRegImages(existing);

@@ -16,7 +16,7 @@
   }
 
   const MANAGER_ALLOWED_MENUS = ['home', 'register', 'competitions', 'schedule', 'documents', 'results', 'judge-card', 'judge-cert', 'admin-competition-manage', 'competition-checkin', 'score-entry'];
-  const REGISTRAR_ALLOWED_MENUS = ['home', 'register', 'competitions', 'schedule', 'documents', 'competition-checkin', 'results'];
+  const REGISTRAR_ALLOWED_MENUS = ['home', 'competitions', 'schedule', 'documents', 'competition-checkin', 'results'];
 
   const state = {
     csrfToken: initialState.csrfToken || '',
@@ -1045,7 +1045,7 @@
     const role = state.authSession.role;
     const all = [
       { id: 'home', baseLabel: 'หน้าแรก', icon: '🏠', roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
-      { id: 'register', baseLabel: 'ระบบสมัครแข่งขัน', icon: state.registrationOpen ? '📝' : '🔒', roles: ['guest', 'admin', 'manager', 'registrar', 'school'] },
+      { id: 'register', baseLabel: 'ระบบสมัครแข่งขัน', icon: state.registrationOpen ? '📝' : '🔒', roles: ['guest', 'admin', 'manager', 'school'] },
       { id: 'competitions', baseLabel: 'รายการแข่งขัน', icon: '📋', roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
       { id: 'schedule', baseLabel: 'ตารางการแข่งขัน', icon: '📅', roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
       { id: 'documents', baseLabel: 'ดาวน์โหลดเอกสาร', icon: '📥', roles: ['guest', 'admin', 'manager', 'registrar', 'school', 'judge'] },
@@ -2869,8 +2869,8 @@
 
   function renderRegister(main) {
     const role = state.authSession.role;
-    if (role !== 'admin' && role !== 'manager' && role !== 'registrar' && role !== 'school') {
-      main.innerHTML = '<div class="card" style="text-align:center;padding:40px;"><div style="font-size:32px;">🔒</div><h3>กรุณาเข้าสู่ระบบโรงเรียน เจ้าหน้าที่ลงทะเบียน ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเพื่อลงทะเบียนแข่งขัน</h3><button type="button" class="btn btn-primary" id="btnNeedLoginReg">เข้าสู่ระบบโรงเรียน</button></div>';
+    if (role !== 'admin' && role !== 'manager' && role !== 'school') {
+      main.innerHTML = '<div class="card" style="text-align:center;padding:40px;"><div style="font-size:32px;">🔒</div><h3>กรุณาเข้าสู่ระบบโรงเรียน ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเพื่อลงทะเบียนแข่งขัน</h3><button type="button" class="btn btn-primary" id="btnNeedLoginReg">เข้าสู่ระบบโรงเรียน</button></div>';
       document.getElementById('btnNeedLoginReg').onclick = function () { selectMenu('login-school'); };
       return;
     }
@@ -4052,11 +4052,286 @@
     document.getElementById('btnPrintFromResModal').onclick = function () { printResultsReport(compId, level); };
   }
 
+  function openCompManageEditModal(reg) {
+    if (!reg) return;
+    const role = state.authSession.role;
+    if (role !== 'admin' && role !== 'manager' && role !== 'registrar') return;
+    const isRegistrar = role === 'registrar';
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+
+    const initComp = getComp(reg.competitionId) || state.competitions[0];
+    const targetStuLen = isRegistrar
+      ? Math.max(1, (reg.students || []).length)
+      : Math.max(Number(initComp.teamSize) || 1, (reg.students || []).length, 1);
+    const initStudents = [];
+    for (let i = 0; i < targetStuLen; i += 1) {
+      const s = (reg.students || [])[i];
+      initStudents.push({ name: s ? (s.name || '') : '', photoUrl: s ? (s.photoUrl || '') : '' });
+    }
+    const initCoaches = (reg.coaches && reg.coaches.length > 0)
+      ? reg.coaches.map(function (c) {
+          return typeof c === 'string'
+            ? { name: c, photoUrl: '' }
+            : { name: c.name || '', photoUrl: c.photoUrl || '' };
+        })
+      : [{ name: '', photoUrl: '' }];
+
+    const draft = {
+      id: reg.id,
+      schoolId: reg.schoolId || (state.schools[0] ? state.schools[0].id : ''),
+      competitionId: reg.competitionId || initComp.id,
+      level: reg.level || (initComp.levels && initComp.levels[0]) || '',
+      students: initStudents,
+      coaches: initCoaches,
+      qualifyingSong: reg.qualifyingSong || '',
+      finalSong: reg.finalSong || '',
+    };
+
+    function closeAndCleanup() {
+      cleanupDraftUploads(
+        draft.students.map(function (s) { return s.photoUrl; }).concat(
+          draft.coaches.map(function (c) { return c.photoUrl; })
+        )
+      );
+      mc.innerHTML = '';
+    }
+
+    function renderEditModal() {
+      const editComp = getComp(draft.competitionId) || state.competitions[0];
+      const editSch = getSchool(draft.schoolId);
+      if (editComp.levels.indexOf(draft.level) === -1) {
+        draft.level = editComp.levels[0] || '';
+      }
+      const stuHtml = draft.students.map(function (st, idx) {
+        const thumb = safeImg(st.photoUrl);
+        return '<div class="card-compact stack-sm" style="background:#f8fafc;">' +
+          '<div class="row-between" style="gap:8px;">' +
+            '<input type="text" class="input cm-modal-stu-name" data-idx="' + idx + '" value="' + esc(st.name) + '" placeholder="ชื่อ-นามสกุล ผู้เข้าแข่งขันคนที่ ' + (idx + 1) + '"' + (idx === 0 ? ' required' : '') + ' />' +
+            (draft.students.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-modal-stu-del" data-idx="' + idx + '">ลบ</button>' : '') +
+          '</div>' +
+          '<div class="row-between" style="font-size:12px;">' +
+            '<div style="display:flex;align-items:center;gap:8px;">' +
+              '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (thumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-modal-stu-photo" data-idx="' + idx + '" /></label>' +
+              (thumb ? '<button type="button" class="btn btn-rose btn-xs cm-modal-stu-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
+            '</div>' +
+            (thumb ? '<img src="' + thumb + '" alt="" style="width:36px;height:36px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />' : '') +
+          '</div>' +
+        '</div>';
+      }).join('');
+
+      const coachHtml = draft.coaches.map(function (c, idx) {
+        const cThumb = safeImg(c.photoUrl);
+        return '<div class="card-compact stack-sm" style="background:#f8fafc;">' +
+          '<div class="row-between" style="gap:8px;">' +
+            '<input type="text" class="input cm-modal-coach-name" data-idx="' + idx + '" value="' + esc(c.name) + '" placeholder="ชื่อ-นามสกุล ครูผู้ฝึกสอนคนที่ ' + (idx + 1) + '"' + (idx === 0 ? ' required' : '') + ' />' +
+            (draft.coaches.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-modal-coach-del" data-idx="' + idx + '">ลบ</button>' : '') +
+          '</div>' +
+          '<div class="row-between" style="font-size:12px;">' +
+            '<div style="display:flex;align-items:center;gap:8px;">' +
+              '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (cThumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-modal-coach-photo" data-idx="' + idx + '" /></label>' +
+              (cThumb ? '<button type="button" class="btn btn-rose btn-xs cm-modal-coach-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
+            '</div>' +
+            (cThumb ? '<img src="' + cThumb + '" alt="" style="width:36px;height:36px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />' : '') +
+          '</div>' +
+        '</div>';
+      }).join('');
+
+      mc.innerHTML =
+        '<div class="modal-backdrop" id="cmEditModalBackdrop">' +
+          '<div class="modal-box" style="max-width:780px;">' +
+            '<div class="modal-header">' +
+              '<div style="min-width:0;">' +
+                '<div style="font-weight:800;font-size:16px;">✏ แก้ไขข้อมูลการสมัครแข่งขัน</div>' +
+                '<div style="font-size:12px;color:#d1fae5;">' + esc(editSch ? ('[' + editSch.schoolCode + '] ' + editSch.name) : 'สถานศึกษา') + '</div>' +
+              '</div>' +
+              '<button type="button" class="btn btn-rose btn-sm" id="btnCloseCmEditModal">✕ ปิด</button>' +
+            '</div>' +
+            '<div class="modal-body">' +
+              '<form id="cmEditModalForm" class="stack">' +
+                '<div class="grid-2">' +
+                  (!isRegistrar
+                    ? '<div style="grid-column:1 / -1;"><label class="field-label">โรงเรียนที่สมัคร</label><select class="select" id="cmEditSchSel">' +
+                        state.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + (s.id === draft.schoolId ? ' selected' : '') + '>[' + esc(s.schoolCode) + '] ' + esc(s.name) + '</option>'; }).join('') +
+                      '</select></div>'
+                    : '') +
+                  '<div><label class="field-label">รายการแข่งขัน *</label><select class="select" id="cmEditCompSel"' + (isRegistrar ? ' disabled style="background:#f1f5f9;color:#475569;cursor:not-allowed;"' : '') + '>' +
+                    state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (c.id === draft.competitionId ? ' selected' : '') + '>' + esc(c.name) + ' (' + esc(c.type) + ')</option>'; }).join('') +
+                  '</select></div>' +
+                  '<div><label class="field-label">ระดับชั้น *</label><select class="select" id="cmEditLvlSel">' +
+                    editComp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (l === draft.level ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') +
+                  '</select></div>' +
+                '</div>' +
+                '<div class="stack-sm">' +
+                  '<div class="row-between">' +
+                    '<label class="field-label" style="margin:0;">รายชื่อผู้เข้าแข่งขัน (' + esc(editComp.type) + ') *</label>' +
+                    (!isRegistrar && draft.students.length < (Number(editComp.teamSize) || 1)
+                      ? '<button type="button" class="btn btn-amber btn-xs" id="btnCmModalAddStu">+ เพิ่มผู้เข้าแข่งขัน</button>'
+                      : '') +
+                  '</div>' +
+                  '<div class="grid-2">' + stuHtml + '</div>' +
+                '</div>' +
+                '<div class="stack-sm">' +
+                  '<div class="row-between">' +
+                    '<label class="field-label" style="margin:0;">รายชื่อครูผู้ฝึกสอน (สูงสุด 3 ท่าน • ' + draft.coaches.length + '/3) *</label>' +
+                    (!isRegistrar && draft.coaches.length < 3
+                      ? '<button type="button" class="btn btn-primary btn-xs" id="btnCmModalAddCoach">+ เพิ่มครูผู้ฝึกสอน</button>'
+                      : '') +
+                  '</div>' +
+                  '<div class="grid-2">' + coachHtml + '</div>' +
+                '</div>' +
+                (editComp.requiresSongs
+                  ? '<div class="grid-2" style="background:#f0f9ff;padding:12px;border-radius:12px;border:1px solid #bae6fd;">' +
+                      '<div><label class="field-label">เพลงรอบคัดเลือก *</label><input type="text" class="input" id="cmModalQSong" value="' + esc(draft.qualifyingSong) + '" required placeholder="ระบุชื่อเพลงรอบคัดเลือก" /></div>' +
+                      '<div><label class="field-label">เพลงรอบตัดสิน *</label><input type="text" class="input" id="cmModalFSong" value="' + esc(draft.finalSong) + '" required placeholder="ระบุชื่อเพลงรอบตัดสิน" /></div>' +
+                    '</div>'
+                  : '') +
+                '<div class="row-between" style="justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                  '<button type="button" class="btn btn-outline btn-sm" id="btnCancelCmEditModal">ยกเลิก</button>' +
+                  '<button type="submit" class="btn btn-primary btn-sm">✓ บันทึกการแก้ไข</button>' +
+                '</div>' +
+              '</form>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+
+      document.getElementById('cmEditModalBackdrop').onclick = function (e) { if (e.target.id === 'cmEditModalBackdrop') closeAndCleanup(); };
+      document.getElementById('btnCloseCmEditModal').onclick = closeAndCleanup;
+      document.getElementById('btnCancelCmEditModal').onclick = closeAndCleanup;
+      if (document.getElementById('cmEditSchSel')) {
+        document.getElementById('cmEditSchSel').onchange = function (e) { draft.schoolId = e.target.value; };
+      }
+      document.getElementById('cmEditCompSel').onchange = function (e) {
+        if (isRegistrar) return;
+        const nextComp = getComp(e.target.value) || state.competitions[0];
+        draft.competitionId = nextComp.id;
+        draft.level = nextComp.levels[0] || '';
+        const targetSize = Math.max(1, Number(nextComp.teamSize) || 1);
+        const nextStu = [];
+        for (let i = 0; i < targetSize; i += 1) {
+          nextStu.push(draft.students[i] || { name: '', photoUrl: '' });
+        }
+        draft.students = nextStu;
+        if (!nextComp.requiresSongs) {
+          draft.qualifyingSong = '';
+          draft.finalSong = '';
+        }
+        renderEditModal();
+      };
+      document.getElementById('cmEditLvlSel').onchange = function (e) { draft.level = e.target.value; };
+      if (document.getElementById('btnCmModalAddStu')) {
+        document.getElementById('btnCmModalAddStu').onclick = function () {
+          if (isRegistrar) return;
+          if (draft.students.length < (Number(editComp.teamSize) || 1)) {
+            draft.students.push({ name: '', photoUrl: '' });
+            renderEditModal();
+          }
+        };
+      }
+      if (document.getElementById('btnCmModalAddCoach')) {
+        document.getElementById('btnCmModalAddCoach').onclick = function () {
+          if (isRegistrar) return;
+          if (draft.coaches.length < 3) {
+            draft.coaches.push({ name: '', photoUrl: '' });
+            renderEditModal();
+          }
+        };
+      }
+      mc.querySelectorAll('.cm-modal-stu-name').forEach(function (inp) {
+        inp.oninput = function () { draft.students[Number(inp.getAttribute('data-idx'))].name = inp.value; };
+      });
+      mc.querySelectorAll('.cm-modal-stu-del').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (draft.students.length <= 1) return;
+          if (draft.students[idx] && draft.students[idx].photoUrl) cleanupDraftUploads([draft.students[idx].photoUrl]);
+          draft.students.splice(idx, 1);
+          renderEditModal();
+        };
+      });
+      mc.querySelectorAll('.cm-modal-stu-photo').forEach(function (inp) {
+        inp.onchange = async function () {
+          const f0 = inp.files && inp.files[0]; if (!f0) return;
+          const idx = Number(inp.getAttribute('data-idx'));
+          try {
+            draft.students[idx].photoUrl = await uploadImageFile(f0, 'students', 600, 0.85, draft.students[idx] ? draft.students[idx].photoUrl : '');
+            showToast('อัปโหลดรูปถ่ายนักเรียนแล้ว');
+            renderEditModal();
+          } catch (err) { showToast(err.message, 'error'); }
+        };
+      });
+      mc.querySelectorAll('.cm-modal-stu-clear').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (draft.students[idx] && draft.students[idx].photoUrl) cleanupDraftUploads([draft.students[idx].photoUrl]);
+          draft.students[idx].photoUrl = '';
+          renderEditModal();
+        };
+      });
+      mc.querySelectorAll('.cm-modal-coach-name').forEach(function (inp) {
+        inp.oninput = function () { draft.coaches[Number(inp.getAttribute('data-idx'))].name = inp.value; };
+      });
+      mc.querySelectorAll('.cm-modal-coach-del').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (draft.coaches.length <= 1) return;
+          if (draft.coaches[idx] && draft.coaches[idx].photoUrl) cleanupDraftUploads([draft.coaches[idx].photoUrl]);
+          draft.coaches.splice(idx, 1);
+          renderEditModal();
+        };
+      });
+      mc.querySelectorAll('.cm-modal-coach-photo').forEach(function (inp) {
+        inp.onchange = async function () {
+          const f0 = inp.files && inp.files[0]; if (!f0) return;
+          const idx = Number(inp.getAttribute('data-idx'));
+          try {
+            draft.coaches[idx].photoUrl = await uploadImageFile(f0, 'coaches', 600, 0.85, draft.coaches[idx] ? draft.coaches[idx].photoUrl : '');
+            showToast('อัปโหลดรูปถ่ายครูแล้ว');
+            renderEditModal();
+          } catch (err) { showToast(err.message, 'error'); }
+        };
+      });
+      mc.querySelectorAll('.cm-modal-coach-clear').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (draft.coaches[idx] && draft.coaches[idx].photoUrl) cleanupDraftUploads([draft.coaches[idx].photoUrl]);
+          draft.coaches[idx].photoUrl = '';
+          renderEditModal();
+        };
+      });
+      if (document.getElementById('cmModalQSong')) {
+        document.getElementById('cmModalQSong').oninput = function (e) { draft.qualifyingSong = e.target.value; };
+        document.getElementById('cmModalFSong').oninput = function (e) { draft.finalSong = e.target.value; };
+      }
+      document.getElementById('cmEditModalForm').onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          const res = await apiCall('save_registration', {
+            id: draft.id,
+            schoolId: draft.schoolId,
+            competitionId: draft.competitionId,
+            level: draft.level,
+            students: draft.students,
+            coaches: draft.coaches,
+            qualifyingSong: draft.qualifyingSong,
+            finalSong: draft.finalSong,
+          });
+          mc.innerHTML = '';
+          showToast(res.message);
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+
+    renderEditModal();
+  }
+
   function renderCompetitionCheckin(main) {
     if (state.authSession.role !== 'admin' && state.authSession.role !== 'manager' && state.authSession.role !== 'registrar') {
       main.innerHTML = '<div class="card">สำหรับผู้ดูแลระบบ ผู้จัดการแข่งขัน หรือเจ้าหน้าที่ลงทะเบียนเท่านั้น</div>';
       return;
     }
+    const isRegistrar = state.authSession.role === 'registrar';
     const comp = getComp(state.adminCompManageId) || state.competitions[0];
     if (!state.compManageRegForm) resetCompManageRegForm(comp.id, state.adminCompManageLevel);
     const compRegs = state.registrations.filter(function (r) {
@@ -4150,7 +4425,7 @@
                     ? '<button type="button" class="btn btn-primary btn-xs cm-chk" data-id="' + esc(r.id) + '" data-st="checked_in">ลงทะเบียนเข้าร่วม</button>'
                     : '<button type="button" class="btn btn-amber btn-xs cm-chk" data-id="' + esc(r.id) + '" data-st="pending">ยกเลิกการลงทะเบียน</button>') +
                   (isAbs ? '<button type="button" class="btn btn-amber btn-xs cm-chk" data-id="' + esc(r.id) + '" data-st="pending">ยกเลิกไม่เข้าร่วม</button>' : '') +
-                  '<button type="button" class="btn btn-outline btn-xs cm-edit" data-id="' + esc(r.id) + '">✏</button>' +
+                  '<button type="button" class="btn btn-outline btn-xs cm-edit" data-id="' + esc(r.id) + '">✏ แก้ไข</button>' +
                   '<button type="button" class="btn btn-rose btn-xs cm-del" data-id="' + esc(r.id) + '"' + (metaApproved ? ' disabled' : '') + '>ถอนทีม</button>' +
                 '</div>' +
               '</div>';
@@ -4185,7 +4460,7 @@
             '<button type="button" class="btn ' + (isAbs ? 'btn-rose-solid' : 'btn-rose') + ' btn-xs cm-chk" data-id="' + esc(r.id) + '" data-st="absent"' + (metaApproved ? ' disabled' : '') + '>ไม่เข้าร่วม</button>' +
           '</td>' +
           '<td style="white-space:nowrap;">' +
-            '<button type="button" class="btn btn-outline btn-xs cm-edit" data-id="' + esc(r.id) + '">✏</button> ' +
+            '<button type="button" class="btn btn-outline btn-xs cm-edit" data-id="' + esc(r.id) + '">✏ แก้ไข</button> ' +
             '<button type="button" class="btn btn-rose btn-xs cm-del" data-id="' + esc(r.id) + '"' + (metaApproved ? ' disabled' : '') + '>ถอนทีม</button>' +
           '</td>' +
         '</tr>';
@@ -4196,28 +4471,12 @@
         '</tbody></table></div>';
     }
 
-    main.innerHTML =
-      '<div class="stack">' +
-        '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">✅ ลงทะเบียนเข้าร่วมแข่งขัน (รายงานตัวหน้างาน)</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">บันทึกสถานะการรายงานตัวเข้าร่วมแข่งขัน ยกเลิกการลงทะเบียน หรือแจ้งไม่เข้าร่วมแข่งขัน</p></div>' +
-          (pendingCount > 0
-            ? '<button type="button" class="btn btn-rose-solid btn-sm" id="btnBatchPendingAbsent"' + (anyPendingApproved ? ' disabled' : '') + '>🚫 แจ้งไม่เข้าร่วม (ทีมที่ยังไม่ลงทะเบียน ' + pendingCount + ' ทีม)</button>'
-            : '') +
-        '</div>' +
-        '<div class="grid-4">' +
-          '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ทั้งหมด</div><div class="kpi-val">' + compRegs.length + ' ทีม</div></div>' +
-          '<div class="kpi-card" style="background:#ecfdf5;border-color:#a7f3d0;"><div style="font-size:12px;color:#047857;font-weight:700;">ลงทะเบียนแล้ว</div><div class="kpi-val" style="color:#065f46;">' + checkedInCount + ' ทีม</div></div>' +
-          '<div class="kpi-card" style="background:#fffbeb;border-color:#fde68a;"><div style="font-size:12px;color:#b45309;font-weight:700;">รอลงทะเบียน</div><div class="kpi-val" style="color:#92400e;">' + pendingCount + ' ทีม</div></div>' +
-          '<div class="kpi-card" style="background:#fff1f2;border-color:#fecdd3;"><div style="font-size:12px;color:#be123c;font-weight:700;">ไม่เข้าร่วม</div><div class="kpi-val" style="color:#9f1239;">' + absentCompCount + ' ทีม</div></div>' +
-        '</div>' +
-        '<div class="card stack">' +
+    const addFormHtml = isRegistrar
+      ? ''
+      : '<div class="card stack">' +
           '<div class="row-between">' +
-            '<h3 style="margin:0;">' + (rf.editingId ? '✏ แก้ไขทีมเข้าแข่งขัน: ' : '➕ ลงทะเบียนเข้าร่วมแข่งขัน: ') + esc(comp.name) + '</h3>' +
-            (rf.editingId ? '<button type="button" class="btn btn-outline btn-xs" id="btnCancelCmEdit">ยกเลิกแก้ไข</button>' : '') +
-          '</div>' +
-          '<div class="row-wrap">' +
-            '<select class="select" style="width:auto;" id="cmRegComp">' + state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (comp.id === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select>' +
-            '<select class="select" style="width:auto;" id="cmRegFilterLvl"><option value="ทั้งหมด">ทุกระดับชั้น</option>' + comp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (state.adminCompManageLevel === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
+            '<div><h3 style="margin:0;">➕ เพิ่ม / ลงทะเบียนทีมเข้าแข่งขัน — ' + esc(comp.name) + '</h3>' +
+            '<p style="margin:2px 0 0;font-size:12px;color:#64748b;">ผู้ดูแลระบบและผู้จัดการแข่งขันสามารถเพิ่มทีมเข้าแข่งขันใหม่ได้ที่นี่ (หากต้องการแก้ไขทีมเดิมให้คลิกปุ่มแก้ไขในรายการด้านล่าง)</p></div>' +
           '</div>' +
           '<form id="cmRegForm" class="stack">' +
             '<div class="grid-2">' +
@@ -4232,9 +4491,31 @@
                   '<div><label class="field-label">เพลงรอบตัดสิน *</label><input type="text" class="input" id="cmFSong" value="' + esc(rf.finalSong) + '" required /></div>' +
                 '</div>'
               : '') +
-            '<div><button type="submit" class="btn btn-primary">✓ ' + (rf.editingId ? 'บันทึกการแก้ไขทีม' : 'บันทึกการลงทะเบียนเข้าร่วมแข่งขัน') + '</button></div>' +
+            '<div><button type="submit" class="btn btn-primary">✓ บันทึกการลงทะเบียนเข้าร่วมแข่งขัน</button></div>' +
           '</form>' +
+        '</div>';
+
+    main.innerHTML =
+      '<div class="stack">' +
+        '<div class="card stack">' +
+          '<div class="row-between">' +
+            '<div><h2 style="margin:0;">✅ ลงทะเบียนเข้าร่วมแข่งขัน (รายงานตัวหน้างาน)</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">บันทึกสถานะการรายงานตัวเข้าร่วมแข่งขัน ยกเลิกการลงทะเบียน หรือแจ้งไม่เข้าร่วมแข่งขัน</p></div>' +
+            (pendingCount > 0
+              ? '<button type="button" class="btn btn-rose-solid btn-sm" id="btnBatchPendingAbsent"' + (anyPendingApproved ? ' disabled' : '') + '>🚫 แจ้งไม่เข้าร่วม (ทีมที่ยังไม่ลงทะเบียน ' + pendingCount + ' ทีม)</button>'
+              : '') +
+          '</div>' +
+          '<div class="grid-2" style="padding-top:10px;border-top:1px solid #f1f5f9;">' +
+            '<div><label class="field-label">เลือกกิจกรรมการแข่งขัน</label><select class="select" id="cmRegComp">' + state.competitions.map(function (c, idx) { return '<option value="' + esc(c.id) + '"' + (comp.id === c.id ? ' selected' : '') + '>' + (idx + 1) + '. ' + esc(c.name) + ' (' + esc(c.type) + ')</option>'; }).join('') + '</select></div>' +
+            '<div><label class="field-label">เลือกระดับชั้น</label><select class="select" id="cmRegFilterLvl"><option value="ทั้งหมด">ทุกระดับชั้น (' + comp.levels.length + ' ระดับ)</option>' + comp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (state.adminCompManageLevel === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select></div>' +
+          '</div>' +
         '</div>' +
+        '<div class="grid-4">' +
+          '<div class="kpi-card"><div style="font-size:12px;color:#64748b;font-weight:700;">ทั้งหมด</div><div class="kpi-val">' + compRegs.length + ' ทีม</div></div>' +
+          '<div class="kpi-card" style="background:#ecfdf5;border-color:#a7f3d0;"><div style="font-size:12px;color:#047857;font-weight:700;">ลงทะเบียนแล้ว</div><div class="kpi-val" style="color:#065f46;">' + checkedInCount + ' ทีม</div></div>' +
+          '<div class="kpi-card" style="background:#fffbeb;border-color:#fde68a;"><div style="font-size:12px;color:#b45309;font-weight:700;">รอลงทะเบียน</div><div class="kpi-val" style="color:#92400e;">' + pendingCount + ' ทีม</div></div>' +
+          '<div class="kpi-card" style="background:#fff1f2;border-color:#fecdd3;"><div style="font-size:12px;color:#be123c;font-weight:700;">ไม่เข้าร่วม</div><div class="kpi-val" style="color:#9f1239;">' + absentCompCount + ' ทีม</div></div>' +
+        '</div>' +
+        addFormHtml +
         '<div class="card stack">' +
           '<div class="row-between">' +
             '<div><h3 style="margin:0;">📋 รายชื่อและสถานะการรายงานตัว</h3><p style="margin:2px 0 0;font-size:12px;color:#64748b;">เลือกจัดการลงทะเบียนเข้าร่วม ยกเลิก หรือแจ้งไม่เข้าร่วมได้ทั้งแบบรายทีมและแบบรายโรงเรียน</p></div>' +
@@ -4271,99 +4552,90 @@
         );
       };
     }
-    if (document.getElementById('btnCancelCmEdit')) {
-      document.getElementById('btnCancelCmEdit').onclick = function () {
-        cleanupDraftUploads(
-          (rf.students || []).map(function (s) { return s.photoUrl; }).concat(
-            (rf.coaches || []).map(function (c) { return c.photoUrl; })
-          )
-        );
-        resetCompManageRegForm(comp.id, state.adminCompManageLevel);
-        renderAll();
-      };
-    }
     document.getElementById('cmRegComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.adminCompManageLevel = 'ทั้งหมด'; resetCompManageRegForm(e.target.value, 'ทั้งหมด'); renderAll(); };
     document.getElementById('cmRegFilterLvl').onchange = function (e) { state.adminCompManageLevel = e.target.value; if (!rf.editingId && e.target.value !== 'ทั้งหมด') rf.level = e.target.value; renderAll(); };
-    document.getElementById('cmSchSel').onchange = function (e) { rf.schoolId = e.target.value; };
-    document.getElementById('cmLvlSel').onchange = function (e) { rf.level = e.target.value; };
-    document.getElementById('btnCmAddStu').onclick = function () { rf.students.push({ name: '', photoUrl: '' }); renderAll(); };
-    document.getElementById('btnCmAddCoach').onclick = function () { rf.coaches.push({ name: '', photoUrl: '' }); renderAll(); };
-    main.querySelectorAll('.cm-stu-name').forEach(function (inp) { inp.oninput = function () { rf.students[Number(inp.getAttribute('data-idx'))].name = inp.value; }; });
-    main.querySelectorAll('.cm-stu-del').forEach(function (btn) {
-      btn.onclick = function () {
-        const idx = Number(btn.getAttribute('data-idx'));
-        if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
-        rf.students.splice(idx, 1);
-        renderAll();
-      };
-    });
-    main.querySelectorAll('.cm-stu-photo').forEach(function (inp) {
-      inp.onchange = async function () {
-        const f0 = inp.files && inp.files[0]; if (!f0) return;
-        const idx = Number(inp.getAttribute('data-idx'));
+    if (!isRegistrar && document.getElementById('cmRegForm')) {
+      document.getElementById('cmSchSel').onchange = function (e) { rf.schoolId = e.target.value; };
+      document.getElementById('cmLvlSel').onchange = function (e) { rf.level = e.target.value; };
+      document.getElementById('btnCmAddStu').onclick = function () { rf.students.push({ name: '', photoUrl: '' }); renderAll(); };
+      document.getElementById('btnCmAddCoach').onclick = function () { rf.coaches.push({ name: '', photoUrl: '' }); renderAll(); };
+      main.querySelectorAll('.cm-stu-name').forEach(function (inp) { inp.oninput = function () { rf.students[Number(inp.getAttribute('data-idx'))].name = inp.value; }; });
+      main.querySelectorAll('.cm-stu-del').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
+          rf.students.splice(idx, 1);
+          renderAll();
+        };
+      });
+      main.querySelectorAll('.cm-stu-photo').forEach(function (inp) {
+        inp.onchange = async function () {
+          const f0 = inp.files && inp.files[0]; if (!f0) return;
+          const idx = Number(inp.getAttribute('data-idx'));
+          try {
+            rf.students[idx].photoUrl = await uploadImageFile(f0, 'students', 600, 0.85, rf.students[idx] ? rf.students[idx].photoUrl : '');
+            showToast('อัปโหลดรูปถ่ายนักเรียนแล้ว'); renderAll();
+          } catch (err) { showToast(err.message, 'error'); }
+        };
+      });
+      main.querySelectorAll('.cm-stu-photo-clear').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
+          rf.students[idx].photoUrl = '';
+          renderAll();
+        };
+      });
+      main.querySelectorAll('.cm-coach-name').forEach(function (inp) { inp.oninput = function () { rf.coaches[Number(inp.getAttribute('data-idx'))].name = inp.value; }; });
+      main.querySelectorAll('.cm-coach-del').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
+          rf.coaches.splice(idx, 1);
+          renderAll();
+        };
+      });
+      main.querySelectorAll('.cm-coach-photo').forEach(function (inp) {
+        inp.onchange = async function () {
+          const f0 = inp.files && inp.files[0]; if (!f0) return;
+          const idx = Number(inp.getAttribute('data-idx'));
+          try {
+            rf.coaches[idx].photoUrl = await uploadImageFile(f0, 'coaches', 600, 0.85, rf.coaches[idx] ? rf.coaches[idx].photoUrl : '');
+            showToast('อัปโหลดรูปถ่ายครูแล้ว'); renderAll();
+          } catch (err) { showToast(err.message, 'error'); }
+        };
+      });
+      main.querySelectorAll('.cm-coach-photo-clear').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
+          rf.coaches[idx].photoUrl = '';
+          renderAll();
+        };
+      });
+      if (document.getElementById('cmQSong')) {
+        document.getElementById('cmQSong').oninput = function (e) { rf.qualifyingSong = e.target.value; };
+        document.getElementById('cmFSong').oninput = function (e) { rf.finalSong = e.target.value; };
+      }
+      document.getElementById('cmRegForm').onsubmit = async function (e) {
+        e.preventDefault();
         try {
-          rf.students[idx].photoUrl = await uploadImageFile(f0, 'students', 600, 0.85, rf.students[idx] ? rf.students[idx].photoUrl : '');
-          showToast('อัปโหลดรูปถ่ายนักเรียนแล้ว'); renderAll();
+          const res = await apiCall('save_registration', {
+            id: null,
+            schoolId: rf.schoolId,
+            competitionId: comp.id,
+            level: rf.level,
+            students: rf.students,
+            coaches: rf.coaches,
+            qualifyingSong: rf.qualifyingSong,
+            finalSong: rf.finalSong,
+          });
+          resetCompManageRegForm(comp.id, state.adminCompManageLevel);
+          showToast(res.message);
+          renderAll();
         } catch (err) { showToast(err.message, 'error'); }
       };
-    });
-    main.querySelectorAll('.cm-stu-photo-clear').forEach(function (btn) {
-      btn.onclick = function () {
-        const idx = Number(btn.getAttribute('data-idx'));
-        if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
-        rf.students[idx].photoUrl = '';
-        renderAll();
-      };
-    });
-    main.querySelectorAll('.cm-coach-name').forEach(function (inp) { inp.oninput = function () { rf.coaches[Number(inp.getAttribute('data-idx'))].name = inp.value; }; });
-    main.querySelectorAll('.cm-coach-del').forEach(function (btn) {
-      btn.onclick = function () {
-        const idx = Number(btn.getAttribute('data-idx'));
-        if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
-        rf.coaches.splice(idx, 1);
-        renderAll();
-      };
-    });
-    main.querySelectorAll('.cm-coach-photo').forEach(function (inp) {
-      inp.onchange = async function () {
-        const f0 = inp.files && inp.files[0]; if (!f0) return;
-        const idx = Number(inp.getAttribute('data-idx'));
-        try {
-          rf.coaches[idx].photoUrl = await uploadImageFile(f0, 'coaches', 600, 0.85, rf.coaches[idx] ? rf.coaches[idx].photoUrl : '');
-          showToast('อัปโหลดรูปถ่ายครูแล้ว'); renderAll();
-        } catch (err) { showToast(err.message, 'error'); }
-      };
-    });
-    main.querySelectorAll('.cm-coach-photo-clear').forEach(function (btn) {
-      btn.onclick = function () {
-        const idx = Number(btn.getAttribute('data-idx'));
-        if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
-        rf.coaches[idx].photoUrl = '';
-        renderAll();
-      };
-    });
-    if (document.getElementById('cmQSong')) {
-      document.getElementById('cmQSong').oninput = function (e) { rf.qualifyingSong = e.target.value; };
-      document.getElementById('cmFSong').oninput = function (e) { rf.finalSong = e.target.value; };
     }
-    document.getElementById('cmRegForm').onsubmit = async function (e) {
-      e.preventDefault();
-      try {
-        const res = await apiCall('save_registration', {
-          id: rf.editingId,
-          schoolId: rf.schoolId,
-          competitionId: comp.id,
-          level: rf.level,
-          students: rf.students,
-          coaches: rf.coaches,
-          qualifyingSong: rf.qualifyingSong,
-          finalSong: rf.finalSong,
-        });
-        resetCompManageRegForm(comp.id, state.adminCompManageLevel);
-        showToast(res.message);
-        renderAll();
-      } catch (err) { showToast(err.message, 'error'); }
-    };
     document.getElementById('btnCmModeTeam').onclick = function () { state.compManageRegMode = 'team'; renderAll(); };
     document.getElementById('btnCmModeSchool').onclick = function () { state.compManageRegMode = 'school'; renderAll(); };
     document.getElementById('cmSearchInp').oninput = function (e) { state.compManageCheckinSearch = e.target.value; renderAll(); };
@@ -4393,16 +4665,7 @@
       btn.onclick = function () {
         const r = state.registrations.find(function (x) { return x.id === btn.getAttribute('data-id'); });
         if (!r) return;
-        state.compManageRegForm = {
-          editingId: r.id,
-          schoolId: r.schoolId,
-          level: r.level,
-          students: (r.students || []).map(function (s) { return { name: s.name || '', photoUrl: s.photoUrl || '' }; }),
-          coaches: (r.coaches || []).map(function (c) { return typeof c === 'string' ? { name: c, photoUrl: '' } : { name: c.name || '', photoUrl: c.photoUrl || '' }; }),
-          qualifyingSong: r.qualifyingSong || '',
-          finalSong: r.finalSong || '',
-        };
-        renderAll();
+        openCompManageEditModal(r);
       };
     });
     main.querySelectorAll('.cm-del').forEach(function (btn) {

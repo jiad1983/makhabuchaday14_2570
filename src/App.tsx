@@ -4584,6 +4584,7 @@ export default function App() {
     const canEdit =
       authSession.role === 'admin' ||
       authSession.role === 'manager' ||
+      authSession.role === 'registrar' ||
       (authSession.role === 'school' && authSession.schoolId === reg.schoolId);
     if (!canEdit) {
       showToast('ไม่มีสิทธิ์แก้ไขข้อมูลการสมัครของโรงเรียนอื่น', 'error');
@@ -4591,7 +4592,10 @@ export default function App() {
     }
 
     const comp = COMPETITIONS.find((c) => c.id === reg.competitionId) || COMPETITIONS[0];
-    const targetSize = Math.max(comp.teamSize, reg.students.length, 1);
+    const isRegistrarRole = authSession.role === 'registrar';
+    const targetSize = isRegistrarRole
+      ? Math.max(reg.students.length, 1)
+      : Math.max(comp.teamSize, reg.students.length, 1);
     const normalizedStudents = Array.from({ length: targetSize }, (_, idx) => ({
       name: reg.students[idx]?.name || '',
       photoUrl: reg.students[idx]?.photoUrl || ''
@@ -4702,7 +4706,7 @@ export default function App() {
         : comp?.levels[0] || draft.level;
 
     const targetSchoolId =
-      authSession.role === 'admin' || authSession.role === 'manager'
+      authSession.role === 'admin' || authSession.role === 'manager' || authSession.role === 'registrar'
         ? draft.schoolId
         : authSession.schoolId || draft.schoolId;
 
@@ -12379,32 +12383,7 @@ export default function App() {
       });
     };
 
-    const startEditCompManageReg = (reg: RegistrationItem) => {
-      const targetSize = Math.max(selectedComp.teamSize, reg.students.length, 1);
-      const normalizedStudents = Array.from({ length: targetSize }, (_, idx) => ({
-        name: reg.students[idx]?.name || '',
-        photoUrl: reg.students[idx]?.photoUrl || ''
-      }));
-      const normalizedCoaches =
-        reg.coaches.length > 0
-          ? reg.coaches.map((c) =>
-              typeof c === 'string'
-                ? { name: c, photoUrl: '' }
-                : { name: c.name || '', photoUrl: c.photoUrl || '' }
-            )
-          : [{ name: '', photoUrl: '' }];
-      setCompManageRegForm({
-        editingId: reg.id,
-        schoolId: reg.schoolId || schools[0]?.id || '',
-        level: selectedComp.levels.includes(reg.level) ? reg.level : selectedComp.levels[0],
-        studentNames: normalizedStudents.map((s) => s.name),
-        studentPhotos: normalizedStudents.map((s) => s.photoUrl),
-        coachNames: normalizedCoaches.map((c) => c.name),
-        coachPhotos: normalizedCoaches.map((c) => c.photoUrl),
-        qualifyingSong: reg.qualifyingSong || '',
-        finalSong: reg.finalSong || ''
-      });
-    };
+    const isRegistrar = authSession.role === 'registrar';
 
     const handleCompManagePhotoUpload = async (
       kind: 'student' | 'coach',
@@ -12705,6 +12684,7 @@ export default function App() {
           </div>
         </div>
 
+        {!isRegistrar && (
         <form
           onSubmit={handleCompManageRegSubmit}
           className="rounded-2xl bg-white p-6 shadow-sm border border-indigo-100 space-y-5"
@@ -12714,13 +12694,11 @@ export default function App() {
               <h3 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
                 <UserPlus className="w-5 h-5 text-indigo-600" />
                 <span>
-                  {compManageRegForm.editingId
-                    ? `แก้ไขข้อมูลทีมเข้าแข่งขัน — ${selectedComp.name}`
-                    : `เพิ่ม / ลงทะเบียนทีมเข้าแข่งขัน — ${selectedComp.name}`}
+                  {`เพิ่ม / ลงทะเบียนทีมเข้าแข่งขัน — ${selectedComp.name}`}
                 </span>
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                ผู้ดูแลระบบ ผู้จัดการแข่งขัน และเจ้าหน้าที่ลงทะเบียนสามารถเพิ่ม แก้ไข หรือยกเลิกการลงทะเบียนทีมเข้าแข่งขันได้ตลอดเวลา
+                ผู้ดูแลระบบและผู้จัดการแข่งขันสามารถเพิ่มทีมเข้าแข่งขันใหม่ได้ที่นี่ (หากต้องการแก้ไขทีมเดิมให้คลิกปุ่มแก้ไขในรายการด้านล่าง)
               </p>
             </div>
             {compManageRegForm.editingId && (
@@ -13019,6 +12997,7 @@ export default function App() {
             </button>
           </div>
         </form>
+        )}
 
         {/* Check-in & Registered Teams / Schools Panel */}
         <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100 space-y-4">
@@ -13208,7 +13187,10 @@ export default function App() {
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => startEditCompManageReg(reg)}
+                                  onClick={() => {
+                                    setConfirmDeleteRegId(null);
+                                    openBySchoolEditModal(reg);
+                                  }}
                                   className="p-1.5 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
                                   aria-label="แก้ไขทีม"
                                 >
@@ -13365,7 +13347,10 @@ export default function App() {
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => startEditCompManageReg(reg)}
+                              onClick={() => {
+                                setConfirmDeleteRegId(null);
+                                openBySchoolEditModal(reg);
+                              }}
                               className="p-1.5 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
                               aria-label="แก้ไขทีม"
                             >
@@ -19946,11 +19931,12 @@ export default function App() {
         </div>
       )}
 
-      {/* By-School Edit Registration Modal */}
+      {/* By-School / Checkin Edit Registration Modal */}
       {bySchoolEditForm && (() => {
         const editComp =
           COMPETITIONS.find((c) => c.id === bySchoolEditForm.competitionId) || COMPETITIONS[0];
         const editSchool = schools.find((s) => s.id === bySchoolEditForm.schoolId);
+        const isRegistrarEdit = authSession.role === 'registrar';
 
         return (
           <div
@@ -19997,7 +19983,7 @@ export default function App() {
 
               <form onSubmit={handleBySchoolEditSave} className="flex-1 overflow-y-auto p-6 space-y-5">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  {authSession.role === 'admin' && (
+                  {(authSession.role === 'admin' || authSession.role === 'manager') && (
                     <div className="sm:col-span-2">
                       <label className="block text-xs font-bold text-slate-600 mb-1">โรงเรียนที่สมัคร</label>
                       <select
@@ -20020,8 +20006,11 @@ export default function App() {
                     <label className="block text-xs font-bold text-slate-600 mb-1">รายการแข่งขัน *</label>
                     <select
                       value={bySchoolEditForm.competitionId}
+                      disabled={isRegistrarEdit}
                       onChange={(e) => handleBySchoolEditCompChange(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-slate-50 outline-none focus:border-emerald-500"
+                      className={`w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500 ${
+                        isRegistrarEdit ? 'bg-slate-100 text-slate-600 cursor-not-allowed' : 'bg-slate-50'
+                      }`}
                     >
                       {COMPETITIONS.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -20055,7 +20044,7 @@ export default function App() {
                     <label className="text-xs font-bold text-slate-700">
                       รายชื่อผู้เข้าแข่งขัน ({editComp.type}) *
                     </label>
-                    {bySchoolEditForm.studentNames.length < editComp.teamSize && (
+                    {!isRegistrarEdit && bySchoolEditForm.studentNames.length < editComp.teamSize && (
                       <button
                         type="button"
                         onClick={() =>
@@ -20180,30 +20169,32 @@ export default function App() {
                     <label className="text-xs font-bold text-slate-700">
                       รายชื่อครูผู้ฝึกสอน (สูงสุด 3 ท่านต่อกิจกรรม • {bySchoolEditForm.coachNames.length}/3) *
                     </label>
-                    <button
-                      type="button"
-                      disabled={bySchoolEditForm.coachNames.length >= 3}
-                      onClick={() =>
-                        setBySchoolEditForm((p) => {
-                          if (!p || p.coachNames.length >= 3) return p;
-                          return {
-                            ...p,
-                            coachNames: [...p.coachNames, ''],
-                            coachPhotos: [...p.coachPhotos, '']
-                          };
-                        })
-                      }
-                      className={`inline-flex items-center gap-1 text-xs font-bold ${
-                        bySchoolEditForm.coachNames.length >= 3
-                          ? 'text-slate-400 cursor-not-allowed'
-                          : 'text-emerald-700 hover:text-emerald-800 cursor-pointer'
-                      }`}
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>
-                        {bySchoolEditForm.coachNames.length >= 3 ? 'ครบ 3 ท่านแล้ว' : 'เพิ่มครูผู้ฝึกสอน'}
-                      </span>
-                    </button>
+                    {!isRegistrarEdit && (
+                      <button
+                        type="button"
+                        disabled={bySchoolEditForm.coachNames.length >= 3}
+                        onClick={() =>
+                          setBySchoolEditForm((p) => {
+                            if (!p || p.coachNames.length >= 3) return p;
+                            return {
+                              ...p,
+                              coachNames: [...p.coachNames, ''],
+                              coachPhotos: [...p.coachPhotos, '']
+                            };
+                          })
+                        }
+                        className={`inline-flex items-center gap-1 text-xs font-bold ${
+                          bySchoolEditForm.coachNames.length >= 3
+                            ? 'text-slate-400 cursor-not-allowed'
+                            : 'text-emerald-700 hover:text-emerald-800 cursor-pointer'
+                        }`}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>
+                          {bySchoolEditForm.coachNames.length >= 3 ? 'ครบ 3 ท่านแล้ว' : 'เพิ่มครูผู้ฝึกสอน'}
+                        </span>
+                      </button>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
