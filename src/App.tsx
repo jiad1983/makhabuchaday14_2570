@@ -7536,7 +7536,7 @@ export default function App() {
             setAnnouncementSlideIdx((safeAnnIdx + 1) % totalAnn);
           };
 
-          const renderAnnouncementCard = (item: AnnouncementItem, splitDesktop: boolean) => {
+          const renderAnnouncementCard = (item: AnnouncementItem) => {
             const resolvedUrl = safeMediaUrl(item.mediaUrl);
             const ytId = item.mediaType === 'video' ? parseYouTubeVideoId(item.mediaUrl) : null;
             const createdLabel = item.createdAt
@@ -7550,15 +7550,9 @@ export default function App() {
             return (
               <article
                 key={item.id}
-                className={`rounded-2xl border border-slate-200/80 bg-slate-50/60 overflow-hidden transition hover:border-amber-300 ${
-                  splitDesktop ? 'grid grid-cols-1 lg:grid-cols-12' : 'flex flex-col justify-between'
-                }`}
+                className="rounded-2xl border border-slate-200/80 bg-slate-50/60 overflow-hidden transition hover:border-amber-300 flex flex-col justify-between"
               >
-                <div
-                  className={`relative aspect-video w-full bg-slate-900/5 overflow-hidden ${
-                    splitDesktop ? 'lg:col-span-7' : ''
-                  }`}
-                >
+                <div className="relative aspect-video w-full bg-slate-900/5 overflow-hidden">
                   {item.mediaType === 'image' ? (
                     <button
                       type="button"
@@ -7596,12 +7590,8 @@ export default function App() {
                   )}
                 </div>
 
-                <div
-                  className={`p-4 sm:p-5 flex flex-col justify-between gap-3 ${
-                    splitDesktop ? 'lg:col-span-5' : 'flex-1'
-                  }`}
-                >
-                  <div className="space-y-2">
+                <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between gap-2">
+                  <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-slate-500">
                       <span className="inline-flex items-center gap-1 text-amber-700">
                         {item.mediaType === 'video' ? (
@@ -7703,7 +7693,7 @@ export default function App() {
                   <p className="text-xs text-slate-500">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; กระดานประกาศหน้าแรก</p>
                 </div>
               ) : !hasMultipleAnn ? (
-                renderAnnouncementCard(visibleAnnouncements[0], true)
+                renderAnnouncementCard(visibleAnnouncements[0])
               ) : (
                 <div className="space-y-3">
                   <div className="flex items-center gap-2 sm:gap-3">
@@ -7718,7 +7708,7 @@ export default function App() {
                     </button>
 
                     <div className="flex-1 min-w-0">
-                      {renderAnnouncementCard(visibleAnnouncements[safeAnnIdx], true)}
+                      {renderAnnouncementCard(visibleAnnouncements[safeAnnIdx])}
                     </div>
 
                     <button

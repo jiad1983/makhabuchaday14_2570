@@ -2730,7 +2730,7 @@
           dateLabel = new Date(it.createdAt).toLocaleDateString('th-TH', { year: 'numeric', month: 'short', day: 'numeric' });
         }
       } catch (_e) {}
-      return '<article class="ann-card ann-card-split">' +
+      return '<article class="ann-card">' +
         '<div class="ann-media-box">' + renderAnnouncementMediaHtml(it, true) + '</div>' +
         '<div class="ann-card-body">' +
           '<div>' +

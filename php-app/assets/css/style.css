@@ -2088,22 +2088,6 @@ button, input, select, textarea {
   background: #f59e0b;
 }
 
-.ann-card.ann-card-split {
-  display: grid;
-  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-  align-items: stretch;
-}
-
-.ann-card.ann-card-split .ann-card-body {
-  padding: 18px 20px;
-  justify-content: space-between;
-}
-
-@media (max-width: 960px) {
-  .ann-card.ann-card-split {
-    grid-template-columns: 1fr;
-  }
-}
 
 @media (max-width: 768px) {
   .ann-board-grid.multi {
