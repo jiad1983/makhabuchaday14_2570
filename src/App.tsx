@@ -63,11 +63,14 @@ import {
   Video,
   ArrowUp,
   ArrowDown,
-  Maximize2
+  Maximize2,
+  QrCode
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
 import { PdfCanvasViewer } from './components/PdfCanvasViewer';
+import { getTeamQrDataUrl } from './utils/qrCheckin';
+import { QrCheckinScannerModal } from './components/QrCheckinScannerModal';
 
 // ============================================================================
 // 1. MASTER DATA, TYPES & CONSTANTS (รายการแข่งขัน 10 รายการ & ระดับชั้น)
@@ -705,6 +708,115 @@ const COMPETITIONS: CompetitionItem[] = [
   }
 ];
 
+const TOP5_CHAMPION_PRIORITY_IDS = ['comp-1', 'comp-6', 'comp-7', 'comp-8', 'comp-9'];
+const TOP5_REMAINING_ORDER_IDS = [
+  'comp-1',
+  'comp-6',
+  'comp-7',
+  'comp-8',
+  'comp-9',
+  'comp-2',
+  'comp-3',
+  'comp-4',
+  'comp-5',
+  'comp-10',
+];
+
+interface Top5TrophySlot {
+  receiveOrder: number;
+  period: 1 | 2;
+  comp: CompetitionItem;
+  level: string;
+  rankNum: number;
+  isPrioritySplit: boolean;
+}
+
+interface Top5TrophyCategorySummary {
+  compId: string;
+  level: string;
+  isPrioritySplit: boolean;
+  rank1Order: number;
+  restStartOrder: number;
+  restEndOrder: number;
+  summaryLabel: string;
+}
+
+function buildTop5TrophySchedule(competitions: CompetitionItem[]) {
+  const remainingCompOrder = [
+    ...TOP5_REMAINING_ORDER_IDS,
+    ...competitions.map((c) => c.id).filter((id) => !TOP5_REMAINING_ORDER_IDS.includes(id)),
+  ];
+
+  const slots: Top5TrophySlot[] = [];
+  const lookupByKey: Record<string, number> = {};
+  const categorySummaryByKey: Record<string, Top5TrophyCategorySummary> = {};
+  let receiveOrder = 0;
+
+  // ช่วงที่ 1: รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)
+  TOP5_CHAMPION_PRIORITY_IDS.forEach((compId) => {
+    const comp = competitions.find((c) => c.id === compId);
+    if (!comp) return;
+    comp.levels.forEach((level) => {
+      receiveOrder += 1;
+      const normLvl = level.trim();
+      lookupByKey[`${comp.id}__${normLvl}__1`] = receiveOrder;
+      slots.push({
+        receiveOrder,
+        period: 1,
+        comp,
+        level,
+        rankNum: 1,
+        isPrioritySplit: true,
+      });
+    });
+  });
+
+  // ช่วงที่ 2: รางวัลลำดับที่ 2-5 และกิจกรรมอื่น ๆ (จองลำดับที่ 1-5 ครบทุกกิจกรรม ทุกระดับ)
+  remainingCompOrder.forEach((compId) => {
+    const comp = competitions.find((c) => c.id === compId);
+    if (!comp) return;
+    const isPrioritySplit = TOP5_CHAMPION_PRIORITY_IDS.includes(comp.id);
+    const minRank = isPrioritySplit ? 2 : 1;
+
+    comp.levels.forEach((level) => {
+      const normLvl = level.trim();
+      const startOrder = receiveOrder + 1;
+      for (let rankNum = minRank; rankNum <= 5; rankNum += 1) {
+        receiveOrder += 1;
+        lookupByKey[`${comp.id}__${normLvl}__${rankNum}`] = receiveOrder;
+        slots.push({
+          receiveOrder,
+          period: 2,
+          comp,
+          level,
+          rankNum,
+          isPrioritySplit,
+        });
+      }
+      const endOrder = receiveOrder;
+      const rank1Order = lookupByKey[`${comp.id}__${normLvl}__1`] || startOrder;
+      categorySummaryByKey[`${comp.id}__${normLvl}`] = {
+        compId: comp.id,
+        level,
+        isPrioritySplit,
+        rank1Order,
+        restStartOrder: startOrder,
+        restEndOrder: endOrder,
+        summaryLabel: isPrioritySplit
+          ? `ชนะเลิศ รับที่ ${rank1Order} • อันดับ 2–5 รับที่ ${startOrder}–${endOrder}`
+          : `อันดับ 1–5 รับที่ ${startOrder}–${endOrder}`,
+      };
+    });
+  });
+
+  return {
+    slots,
+    lookupByKey,
+    categorySummaryByKey,
+    totalReservedCount: receiveOrder,
+  };
+}
+
 // ============================================================================
 // 2. INITIAL SAMPLE DATA (โรงเรียน, กรรมการ, ตารางแข่ง, ใบสมัคร, คะแนน)
 // ============================================================================
@@ -1182,12 +1294,43 @@ function isChairmanJudgePosition(position?: string): boolean {
   return pos.includes('ประธาน') && !pos.includes('รองประธาน');
 }
 
+function isJudgeOwnSchoolRestricted(
+  judge?: Pick<JudgeItem, 'schoolId' | 'competitionId'> | null,
+  reg?: Pick<RegistrationItem, 'schoolId' | 'competitionId'> | null
+): boolean {
+  if (!judge || !reg) return false;
+  if (!judge.schoolId || !reg.schoolId) return false;
+  if (reg.competitionId === 'comp-7') return false;
+  return judge.schoolId === reg.schoolId;
+}
+
+function buildExcludedJudgesForReg(
+  reg: Pick<RegistrationItem, 'id' | 'schoolId' | 'competitionId'>,
+  recusedJudgesMap?: Record<string, Record<string, boolean>>,
+  judgesList?: JudgeItem[]
+): Record<string, boolean> | undefined {
+  const rec = recusedJudgesMap?.[reg.id];
+  if (!judgesList || reg.competitionId === 'comp-7' || !reg.schoolId) {
+    return rec;
+  }
+  let merged: Record<string, boolean> | undefined = rec ? { ...rec } : undefined;
+  judgesList.forEach((j) => {
+    if (isJudgeOwnSchoolRestricted(j, reg)) {
+      if (!merged) merged = {};
+      merged[j.id] = true;
+    }
+  });
+  return merged;
+}
+
 function getRegRoundBreakdown(
   compId: string,
   regId: string,
   scoresMap: ScoresMap,
   roundScoresMap: RoundScoresMap,
-  recusedJudgesMap?: Record<string, Record<string, boolean>>
+  recusedJudgesMap?: Record<string, Record<string, boolean>>,
+  regObj?: Pick<RegistrationItem, 'id' | 'schoolId' | 'competitionId'>,
+  judgesList?: JudgeItem[]
 ) {
   const isTwoRound = isTwoRoundCompetition(compId);
   if (!isTwoRound) {
@@ -1199,12 +1342,14 @@ function getRegRoundBreakdown(
       finalCalc: { average100: 0, judgeCount: 0, rawSum: 0 }
     };
   }
-  const recusedForReg = recusedJudgesMap?.[regId];
+  const excludedForReg = regObj
+    ? buildExcludedJudgesForReg(regObj, recusedJudgesMap, judgesList)
+    : recusedJudgesMap?.[regId];
   const rs = roundScoresMap[regId] || {};
   const finalScores = rs.final || {};
   const qualScores = rs.qualifying || (Object.keys(finalScores).length === 0 ? scoresMap[regId] || {} : {});
-  const qualifyingCalc = calculateNormalizedScore(qualScores, recusedForReg);
-  const finalCalc = calculateNormalizedScore(finalScores, recusedForReg);
+  const qualifyingCalc = calculateNormalizedScore(qualScores, excludedForReg);
+  const finalCalc = calculateNormalizedScore(finalScores, excludedForReg);
   const activeRound: SingingRound | null =
     finalCalc.judgeCount > 0 ? 'final' : qualifyingCalc.judgeCount > 0 ? 'qualifying' : null;
   const activeRoundLabel =
@@ -1267,11 +1412,11 @@ function buildCompetitionRankedList(
     const sorted = levelRegs
       .map((reg, idx) => {
         const isAbsent = Boolean(absentMap[reg.id]);
-        const recusedForReg = recusedJudgesMap?.[reg.id];
+        const excludedForReg = buildExcludedJudgesForReg(reg, recusedJudgesMap, judgesList);
         const rawJudgeScores = isAbsent ? {} : scoresMap[reg.id] || {};
         const filteredJudgeScores: Record<string, number> = {};
         Object.entries(rawJudgeScores).forEach(([jid, val]) => {
-          if (recusedForReg?.[jid]) return;
+          if (excludedForReg?.[jid]) return;
           if (dharmaChairmanIds && !dharmaChairmanIds.has(jid)) return;
           filteredJudgeScores[jid] = val;
         });
@@ -1288,12 +1433,20 @@ function buildCompetitionRankedList(
               hasScore = true;
             }
           } else {
-            const calc = calculateNormalizedScore(filteredJudgeScores, recusedForReg);
+            const calc = calculateNormalizedScore(filteredJudgeScores, excludedForReg);
             entryScore = calc.average100;
             hasScore = calc.judgeCount > 0;
           }
         }
-        const roundInfo = getRegRoundBreakdown(compId, reg.id, scoresMap, roundScoresMap, recusedJudgesMap);
+        const roundInfo = getRegRoundBreakdown(
+          compId,
+          reg.id,
+          scoresMap,
+          roundScoresMap,
+          recusedJudgesMap,
+          reg,
+          judgesList
+        );
         return {
           reg,
           idx,
@@ -1330,7 +1483,7 @@ function buildCompetitionRankedList(
 
   const baseItems = levelRegs.map((reg, idx) => {
     const isAbsent = Boolean(absentMap[reg.id]);
-    const recusedForReg = recusedJudgesMap?.[reg.id];
+    const excludedForReg = buildExcludedJudgesForReg(reg, recusedJudgesMap, judgesList);
     const rs = roundScoresMap[reg.id] || {};
     const rawFinalScores = isAbsent ? {} : rs.final || {};
     const hasRoundStore = Boolean(roundScoresMap[reg.id]);
@@ -1339,13 +1492,21 @@ function buildCompetitionRankedList(
       : rs.qualifying || (!hasRoundStore || Object.keys(rawFinalScores).length === 0 ? scoresMap[reg.id] || {} : {});
     const finalScores: Record<string, number> = {};
     Object.entries(rawFinalScores).forEach(([jid, val]) => {
-      if (!recusedForReg?.[jid]) finalScores[jid] = val;
+      if (!excludedForReg?.[jid]) finalScores[jid] = val;
     });
     const qualScores: Record<string, number> = {};
     Object.entries(rawQualScores).forEach(([jid, val]) => {
-      if (!recusedForReg?.[jid]) qualScores[jid] = val;
+      if (!excludedForReg?.[jid]) qualScores[jid] = val;
     });
-    const roundInfo = getRegRoundBreakdown(compId, reg.id, scoresMap, roundScoresMap, recusedJudgesMap);
+    const roundInfo = getRegRoundBreakdown(
+      compId,
+      reg.id,
+      scoresMap,
+      roundScoresMap,
+      recusedJudgesMap,
+      reg,
+      judgesList
+    );
     return {
       reg,
       idx,
@@ -1638,10 +1799,14 @@ function toThaiDigits(val: unknown) {
  * แปลงตัวเลขในข้อความ HTML ของเอกสารให้เป็นเลขไทย (ยกเว้นภายใน HTML tags และ attributes)
  */
 function convertHtmlTextToThaiDigits(htmlString: string) {
-  return String(htmlString || '').replace(/(<[^>]+>)|([^<]+)/g, (_match, tag, text) => {
-    if (tag) return tag;
-    return toThaiDigits(text);
-  });
+  return String(htmlString || '').replace(
+    /(<([a-z0-9-]+)[^>]*data-keep-ascii="1"[^>]*>[^<]*<\/\2>)|(<[^>]+>)|([^<]+)/gi,
+    (_match, keepBlock, _tagName, tag, text) => {
+      if (keepBlock) return keepBlock;
+      if (tag) return tag;
+      return toThaiDigits(text);
+    }
+  );
 }
 
 function formatCertificateNumber(roleCode: string, sequenceNum: number) {
@@ -2033,7 +2198,7 @@ export default function App() {
     icon: typeof Settings;
   }[] = [
     { id: 'permissions', label: 'เปิด-ปิดเมนูการใช้งาน', icon: Settings },
-    { id: 'announcements', label: 'กระดานประกาศหน้าแรก', icon: Megaphone },
+    { id: 'announcements', label: 'ข่าวสารและประกาศหน้าแรก', icon: Megaphone },
     { id: 'backgrounds', label: 'แบนเนอร์ & พื้นหลังบัตร/เกียรติบัตร', icon: ImageIcon },
     { id: 'documents', label: 'จัดการเอกสารดาวน์โหลด', icon: FileDown },
     { id: 'schools', label: 'จัดการข้อมูลโรงเรียน', icon: School },
@@ -2749,12 +2914,15 @@ export default function App() {
   const [compManageRegMode, setCompManageRegMode] = useState<'team' | 'school'>('team');
   const [compManageCheckinFilter, setCompManageCheckinFilter] = useState<'all' | 'checked_in' | 'pending' | 'absent'>('all');
   const [compManageCheckinSearch, setCompManageCheckinSearch] = useState<string>('');
+  const [showQrCheckinModal, setShowQrCheckinModal] = useState<boolean>(false);
   const [scoreEntryCompId, setScoreEntryCompId] = useState<string>(COMPETITIONS[0].id);
   const [scoreEntryLevel, setScoreEntryLevel] = useState<string>(COMPETITIONS[0].levels[0]);
   const [scoreEntryRound, setScoreEntryRound] = useState<SingingRound>('qualifying');
   const [scoreEntryDraft, setScoreEntryDraft] = useState<Record<string, Record<string, string>>>({});
   const [judgeScoringRound, setJudgeScoringRound] = useState<SingingRound>('qualifying');
   const [judgeScoringSchoolFilter, setJudgeScoringSchoolFilter] = useState<string>('all');
+  const [chairmanCompleteReviewOpen, setChairmanCompleteReviewOpen] = useState<boolean>(false);
+  const [chairmanCompleteSubmitting, setChairmanCompleteSubmitting] = useState<boolean>(false);
   const [cardPrintLayout, setCardPrintLayout] = useState<'4-up' | '1-up'>('4-up');
   const [certRecipientType, setCertRecipientType] = useState<'student' | 'coach' | 'director' | 'school'>('student');
   const [expandedScheduleKey, setExpandedScheduleKey] = useState<string | null>(null);
@@ -2770,6 +2938,10 @@ export default function App() {
     compId: string;
     level: string;
   } | null>(null);
+  const [trophyOrderModalOpen, setTrophyOrderModalOpen] = useState<boolean>(false);
+  const [trophyOrderCompFilter, setTrophyOrderCompFilter] = useState<string>('all');
+  const [trophyOrderLevelFilter, setTrophyOrderLevelFilter] = useState<string>('ทั้งหมด');
+  const [trophyOrderSearch, setTrophyOrderSearch] = useState<string>('');
   const [resultsModalSearch, setResultsModalSearch] = useState<string>('');
   const [resultsModalMedalFilter, setResultsModalMedalFilter] = useState<string>('all');
   const [viewingActivityTarget, setViewingActivityTarget] = useState<{
@@ -4409,6 +4581,9 @@ export default function App() {
       schoolId: null,
       judgeId: null
     });
+    setChairmanCompleteReviewOpen(false);
+    setChairmanCompleteSubmitting(false);
+    setTrophyOrderModalOpen(false);
     setPostLoginRedirect(null);
     setActiveMenu('home');
     scrollPageToTop();
@@ -4765,38 +4940,50 @@ export default function App() {
           ? `<img src="${escapeHtml(safeBgUrl)}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: 0; pointer-events: none;" />`
           : '';
         const safePhoto = safeImageUrl(st.photoUrl);
+        const qrDataUrl = getTeamQrDataUrl(reg.id, 180);
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 5px; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 7px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px; padding-left: 8px; padding-right: 8px;">
+            <div style="position: relative; z-index: 1; text-align: center; padding: 5px 8px 6px; background: rgba(255,255,255,0.68); border-radius: 8px; flex-shrink: 0;">
               ${logoImgHtml}
               <div style="font-size: 13.5px; font-weight: 700; color: #78350f;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
               <div style="font-size: 10px; font-weight: 700; color: #b45309; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
               <div style="font-size: 10px; font-weight: 700; color: #92400e; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
-            <div style="position: relative; z-index: 1; display: flex; justify-content: center; margin: 4px 0;">
-              <div style="width: 44mm; height: 56mm; border-radius: 10px; border: 2px solid rgba(255,255,255,0.92); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.75); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <div style="position: relative; z-index: 1; display: flex; justify-content: center; flex-shrink: 0; margin-top: 1px;">
+              <div style="width: 32mm; height: 40mm; border-radius: 8px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                 ${
                   safePhoto
                     ? `<img src="${escapeHtml(safePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
-                    : `<span style="font-size: 11px; color: #94a3b8; text-align: center; padding: 6px;">รูปภาพนักเรียน<br/>(คนที่ ${idx + 1})</span>`
+                    : `<span style="font-size: 10.5px; color: #94a3b8; text-align: center; padding: 6px;">รูปภาพนักเรียน<br/>(คนที่ ${idx + 1})</span>`
                 }
               </div>
             </div>
 
-            <div style="position: relative; z-index: 1; background: rgba(255,255,255,0.72); border-radius: 10px; padding: 8px 10px; font-size: 11px; line-height: 1.45;">
-              <div><strong>ชื่อ-สกุล:</strong> ${escapeHtml(st.name)}</div>
-              <div><strong>โรงเรียน:</strong> ${escapeHtml(school ? school.name : '-')}</div>
-              <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
-              <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
-              <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-              <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px;">
+              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #d97706 0%, #b45309 100%); border: 1.5px solid rgba(255,255,255,0.92); box-shadow: 0 2px 5px rgba(180,83,9,0.22); border-radius: 8px; padding: 3px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                ${escapeHtml(st.name)}
+              </div>
+
+              <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; background: rgba(255,255,255,0.82); border-radius: 10px; padding: 8px 12px; font-size: 11px; line-height: 1.62;">
+                <div><strong>โรงเรียน:</strong> ${escapeHtml(school ? school.name : '-')}</div>
+                <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
+                <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
+                <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
+                <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+              </div>
             </div>
 
-            <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 600; color: #78350f; background: rgba(255,255,255,0.6); padding: 4px; border-radius: 6px;">
-              กรุณาติดบัตรนี้ตลอดการแข่งขัน
+            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
+              ${
+                qrDataUrl
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 14mm; height: 14mm; margin: 0 auto;" />`
+                  : ''
+              }
+              <div style="font-size: 7.5px; font-weight: 700; color: #78350f; line-height: 1.15; margin-top: 1px; text-shadow: 0 0 4px rgba(255,255,255,0.95), 0 1px 2px rgba(255,255,255,0.95);">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 8px; font-weight: 600; color: #92400e; line-height: 1.15; margin-top: 0; text-shadow: 0 0 4px rgba(255,255,255,0.95);">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
             </div>
           </div>
         `);
@@ -4846,7 +5033,6 @@ export default function App() {
         venue: 'กำหนดในวันงาน',
         timeRange: '08.30 น. เป็นต้นไป'
       };
-      const competitorSummary = reg.students.map((st) => st.name).join(', ') || '-';
 
       reg.coaches.forEach((coachItem, cIdx) => {
         const coachName = typeof coachItem === 'string' ? coachItem : coachItem.name;
@@ -4855,39 +5041,49 @@ export default function App() {
         const bgImgHtml = safeBgUrl
           ? `<img src="${escapeHtml(safeBgUrl)}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: 0; pointer-events: none;" />`
           : '';
+        const qrDataUrl = getTeamQrDataUrl(reg.id, 180);
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 5px; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 7px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px; padding-left: 8px; padding-right: 8px;">
+            <div style="position: relative; z-index: 1; text-align: center; padding: 5px 8px 6px; background: rgba(255,255,255,0.68); border-radius: 8px; flex-shrink: 0;">
               ${logoImgHtml}
               <div style="font-size: 13.5px; font-weight: 700; color: #064e3b;">บัตรประจำตัวครูผู้ฝึกสอน</div>
               <div style="font-size: 10px; font-weight: 700; color: #047857; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
               <div style="font-size: 10px; font-weight: 700; color: #059669; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
-            <div style="position: relative; z-index: 1; display: flex; justify-content: center; margin: 4px 0;">
-              <div style="width: 42mm; height: 52mm; border-radius: 10px; border: 2px solid rgba(255,255,255,0.92); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.75); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <div style="position: relative; z-index: 1; display: flex; justify-content: center; flex-shrink: 0; margin-top: 1px;">
+              <div style="width: 32mm; height: 40mm; border-radius: 8px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                 ${
                   coachPhoto
                     ? `<img src="${escapeHtml(coachPhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
-                    : `<span style="font-size: 11px; color: #64748b; text-align: center; padding: 6px;">รูปภาพครูผู้ฝึกสอน<br/>(คนที่ ${cIdx + 1})</span>`
+                    : `<span style="font-size: 10.5px; color: #64748b; text-align: center; padding: 6px;">รูปภาพครูผู้ฝึกสอน<br/>(คนที่ ${cIdx + 1})</span>`
                 }
               </div>
             </div>
 
-            <div style="position: relative; z-index: 1; background: rgba(255,255,255,0.72); border-radius: 10px; padding: 8px 10px; font-size: 10.5px; line-height: 1.4;">
-              <div><strong>ครูผู้ฝึกสอน:</strong> ${escapeHtml(coachName)}</div>
-              <div><strong>โรงเรียน:</strong> ${escapeHtml(school ? school.name : '-')}</div>
-              <div><strong>ผู้แข่งขัน:</strong> ${escapeHtml(competitorSummary)}</div>
-              <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
-              <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
-              <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-              <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px;">
+              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: 1.5px solid rgba(255,255,255,0.92); box-shadow: 0 2px 5px rgba(4,120,87,0.22); border-radius: 8px; padding: 3px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                ${escapeHtml(coachName)}
+              </div>
+
+              <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; background: rgba(255,255,255,0.82); border-radius: 10px; padding: 8px 12px; font-size: 11px; line-height: 1.62;">
+                <div><strong>โรงเรียน:</strong> ${escapeHtml(school ? school.name : '-')}</div>
+                <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
+                <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
+                <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
+                <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+              </div>
             </div>
 
-            <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #065f46; background: rgba(255,255,255,0.6); padding: 4px; border-radius: 6px;">
-              ครูผู้ฝึกสอน
+            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
+              ${
+                qrDataUrl
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 14mm; height: 14mm; margin: 0 auto;" />`
+                  : ''
+              }
+              <div style="font-size: 7.5px; font-weight: 700; color: #065f46; line-height: 1.15; margin-top: 1px; text-shadow: 0 0 4px rgba(255,255,255,0.95), 0 1px 2px rgba(255,255,255,0.95);">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
             </div>
           </div>
         `);
@@ -4931,35 +5127,40 @@ export default function App() {
       const safeJudgePhoto = safeImageUrl(jdg.photoUrl);
 
       return `
-        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 14px; display: flex; flex-direction: column; justify-content: space-between; position: relative; overflow: hidden;">
+        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 5px; position: relative; overflow: hidden;">
           ${bgImgHtml}
-          <div style="position: relative; z-index: 1; text-align: center; padding-bottom: 7px; background: rgba(255,255,255,0.6); border-radius: 8px; padding-top: 6px; padding-left: 8px; padding-right: 8px;">
+          <div style="position: relative; z-index: 1; text-align: center; padding: 5px 8px 6px; background: rgba(255,255,255,0.68); border-radius: 8px; flex-shrink: 0;">
             ${logoImgHtml}
             <div style="font-size: 13.5px; font-weight: 700; color: #0c4a6e;">บัตรประจำตัวกรรมการตัดสิน</div>
             <div style="font-size: 10px; font-weight: 700; color: #0369a1; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
             <div style="font-size: 10px; font-weight: 700; color: #0284c7; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
           </div>
 
-          <div style="position: relative; z-index: 1; display: flex; justify-content: center; margin: 4px 0;">
-            <div style="width: 40mm; height: 50mm; border-radius: 10px; border: 2px solid rgba(255,255,255,0.92); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.75); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+          <div style="position: relative; z-index: 1; display: flex; justify-content: center; flex-shrink: 0; margin-top: 1px;">
+            <div style="width: 32mm; height: 40mm; border-radius: 8px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
               ${
                 safeJudgePhoto
                   ? `<img src="${escapeHtml(safeJudgePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
-                  : `<span style="font-size: 11px; color: #64748b; text-align: center; padding: 6px;">รูปภาพกรรมการ</span>`
+                  : `<span style="font-size: 10.5px; color: #64748b; text-align: center; padding: 6px;">รูปภาพกรรมการ</span>`
               }
             </div>
           </div>
 
-          <div style="position: relative; z-index: 1; background: rgba(255,255,255,0.72); border-radius: 10px; padding: 8px 10px; font-size: 10.5px; line-height: 1.38;">
-            <div><strong>ชื่อ-สกุล:</strong> ${escapeHtml(jdg.name)}</div>
-            <div><strong>ตำแหน่ง:</strong> ${escapeHtml(jdg.position)}</div>
-            <div><strong>กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
-            <div><strong>ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
-            <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-            <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px;">
+            <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%); border: 1.5px solid rgba(255,255,255,0.92); box-shadow: 0 2px 5px rgba(2,132,199,0.22); border-radius: 8px; padding: 3px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+              ${escapeHtml(jdg.name)}
+            </div>
+
+            <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; background: rgba(255,255,255,0.82); border-radius: 10px; padding: 10px 14px; font-size: 11.5px; line-height: 1.7;">
+              <div><strong>ตำแหน่ง:</strong> ${escapeHtml(jdg.position)}</div>
+              <div><strong>กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
+              <div><strong>ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
+              <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
+              <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+            </div>
           </div>
 
-          <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; background: rgba(255,255,255,0.6); padding: 4px; border-radius: 6px;">
+          <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; line-height: 1.2; padding-top: 2px; text-shadow: 0 0 4px rgba(255,255,255,0.95); flex-shrink: 0;">
             คณะกรรมการตัดสินการแข่งขัน
           </div>
         </div>
@@ -5148,11 +5349,21 @@ export default function App() {
       return !item.isAbsent && item.hasScore;
     });
 
+    const trophySchedule = buildTop5TrophySchedule(COMPETITIONS);
+    const categoryTrophySummary = trophySchedule.categorySummaryByKey[metaKey];
+
     const colSpanCount = canViewStaffResults ? 6 : 5;
     let lastGroup: TwoRoundGroup | null = null;
     const tableRowsHtml = visiblePdfRows
       .map((item) => {
         const rankLabel = getRankAwardLabel(item.rankNum || 0, item.isAbsent, item.hasScore, 'ลำดับที่');
+        const receiveOrder =
+          !item.isAbsent && item.hasScore && item.rankNum && item.rankNum >= 1 && item.rankNum <= 5
+            ? trophySchedule.lookupByKey[`${compId}__${normalizedLevel}__${item.rankNum}`]
+            : undefined;
+        const receiveOrderHtml = receiveOrder
+          ? `<div style="font-size:10.5px;color:#b45309;font-weight:700;margin-top:2px;">เข้ารับโล่ลำดับที่ ${receiveOrder}</div>`
+          : '';
         let groupHeaderHtml = '';
         if (isTwoRound && item.hasScore && item.roundGroup !== lastGroup) {
           lastGroup = item.roundGroup;
@@ -5203,7 +5414,7 @@ export default function App() {
 
         return `${groupHeaderHtml}
           <tr>
-            <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: center; font-weight: 700;">${escapeHtml(rankLabel)}</td>
+            <td style="padding: 8px; border: 1px solid #cbd5e1; text-align: center; font-weight: 700;">${escapeHtml(rankLabel)}${receiveOrderHtml}</td>
             <td style="padding: 8px; border: 1px solid #cbd5e1;">${escapeHtml(item.studentNames)}${roundTag}${tieNoteHtml}</td>
             <td style="padding: 8px; border: 1px solid #cbd5e1;">${escapeHtml(item.schoolName)}</td>
             ${judgeBreakdown}
@@ -5225,6 +5436,7 @@ export default function App() {
           <div style="font-size: 12px; color: #059669; margin-top: 4px;">
             สถานะ: ${meta.approved ? 'อนุมัติผลการแข่งขันอย่างเป็นทางการแล้ว' : 'ฉบับร่าง (รอผู้ดูแลระบบอนุมัติ)'}
           </div>
+          ${categoryTrophySummary ? `<div style="font-size:11.5px;color:#b45309;margin-top:4px;font-weight:700;">ลำดับเข้ารับโล่รางวัล (ลำดับที่ 1–5): ${escapeHtml(categoryTrophySummary.summaryLabel)}</div>` : ''}
           ${isTwoRound ? '<div style="font-size:11.5px;color:#0369a1;margin-top:4px;font-weight:700;">เกณฑ์ประกาศผล 2 รอบ: รอบตัดสิน (ลำดับที่ 1-10 จากรอบคัดเลือก) ต่อท้ายด้วยผลรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1-10</div>' : ''}
         </div>
         <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
@@ -5250,7 +5462,7 @@ export default function App() {
   };
 
   /**
-   * สร้างใบประกาศผลลำดับ 1-5 ของทุกกิจกรรม (สำหรับจัดลำดับเข้ารับโล่รางวัล)
+   * สร้างใบประกาศผลลำดับ 1-5 ของทุกกิจกรรม (จัดหน้ากระดาษ A4 ต่อเนื่องไม่ขาดช่วง แบบจองเลขครบทุกกิจกรรม ทุกระดับ)
    */
   const handlePrintTop5TrophyReport = () => {
     const canViewStaffResults = authSession.role === 'admin' || authSession.role === 'manager';
@@ -5259,51 +5471,13 @@ export default function App() {
       return;
     }
 
-    const TOP5_CHAMPION_PRIORITY_IDS = ['comp-1', 'comp-6', 'comp-7', 'comp-8', 'comp-9'];
-    const TOP5_REMAINING_ORDER_IDS = [
-      'comp-1',
-      'comp-6',
-      'comp-7',
-      'comp-8',
-      'comp-9',
-      'comp-2',
-      'comp-3',
-      'comp-4',
-      'comp-5',
-      'comp-10',
-    ];
-    const remainingCompOrder = [
-      ...TOP5_REMAINING_ORDER_IDS,
-      ...COMPETITIONS.map((c) => c.id).filter((id) => !TOP5_REMAINING_ORDER_IDS.includes(id)),
-    ];
-
-    const championSections: string[] = [];
-    const remainingSections: string[] = [];
-    let totalWinners = 0;
-    let totalSectionCount = 0;
-    let trophyOrderCounter = 0;
-
-    // ช่วงที่ 1: รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)
-    TOP5_CHAMPION_PRIORITY_IDS.forEach((compId) => {
-      const comp = COMPETITIONS.find((c) => c.id === compId);
-      if (!comp) return;
-
-      const champItems: Array<{
-        level: string;
-        approved: boolean;
-        entry: RankedCompetitionEntry;
-      }> = [];
-
-      comp.levels.forEach((level) => {
-        const normalizedLevel = level.trim();
-        const metaKey = `${comp.id}__${normalizedLevel}`;
-        const meta =
-          evalMeta[metaKey] ||
-          evalMeta[`${comp.id}__${level}`] || { status: 'pending', approved: false };
-        if (!meta.approved && !canViewStaffResults) return;
-
-        const rankedList = buildCompetitionRankedList(
-          comp.id,
+    const schedule = buildTop5TrophySchedule(COMPETITIONS);
+    const rankedCache: Record<string, RankedCompetitionEntry[]> = {};
+    const getCategoryRanked = (compId: string, level: string) => {
+      const k = `${compId}__${level.trim()}`;
+      if (!rankedCache[k]) {
+        rankedCache[k] = buildCompetitionRankedList(
+          compId,
           level,
           registrations,
           scores,
@@ -5312,82 +5486,130 @@ export default function App() {
           recusedJudges,
           judges
         );
-        rankedList
-          .filter((entry) => !entry.isAbsent && entry.hasScore && entry.rankNum === 1)
-          .forEach((entry) => {
-            champItems.push({ level, approved: Boolean(meta.approved), entry });
-          });
-      });
+      }
+      return rankedCache[k];
+    };
 
-      if (champItems.length === 0) return;
+    interface TrophySectionBlock {
+      period: 1 | 2;
+      html: string;
+    }
+
+    const sectionBlocks: TrophySectionBlock[] = [];
+    let filledWinners = 0;
+    let totalSectionCount = 0;
+
+    // ช่วงที่ 1: รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ) - จองเลขครบทุกระดับ
+    TOP5_CHAMPION_PRIORITY_IDS.forEach((compId) => {
+      const comp = COMPETITIONS.find((c) => c.id === compId);
+      if (!comp) return;
+
+      const compPeriod1Slots = schedule.slots.filter(
+        (s) => s.period === 1 && s.comp.id === comp.id
+      );
+      if (compPeriod1Slots.length === 0) return;
+
       totalSectionCount += 1;
-      totalWinners += champItems.length;
-      const startOrder = trophyOrderCounter + 1;
+      const startOrder = compPeriod1Slots[0].receiveOrder;
+      const endOrder = compPeriod1Slots[compPeriod1Slots.length - 1].receiveOrder;
 
-      const rowsHtml = champItems
-        .map(({ level, approved, entry }, idx) => {
-          trophyOrderCounter += 1;
-          const receiveOrder = trophyOrderCounter;
-          const sch = schools.find((s) => s.id === entry.reg.schoolId);
-          const medal = getMedalTier(entry.score, true);
-          const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
-          const studentNames = entry.reg.students.map((s) => s.name).join(', ') || '-';
-          const tieNoteText = canViewStaffResults ? (tieBreakNotes[entry.reg.id] || '').trim() : '';
-          const tieNoteHtml = tieNoteText
-            ? `<div style="font-size:10.5px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ${escapeHtml(tieNoteText)}</div>`
-            : '';
-          const statusSub = `<div style="font-size:10px;font-weight:700;color:${approved ? '#047857' : '#b45309'};margin-top:2px;">${
-            approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)'
+      const rowsHtml = compPeriod1Slots
+        .map((slot, idx) => {
+          const normalizedLevel = slot.level.trim();
+          const metaKey = `${slot.comp.id}__${normalizedLevel}`;
+          const meta =
+            evalMeta[metaKey] ||
+            evalMeta[`${slot.comp.id}__${slot.level}`] || { status: 'pending', approved: false };
+          const rankedList = getCategoryRanked(slot.comp.id, slot.level);
+          const entry = rankedList.find((e) => !e.isAbsent && e.hasScore && e.rankNum === 1) || null;
+          const awardLabel = getRankAwardLabel(1, false, true, 'ลำดับที่');
+
+          if (entry) {
+            filledWinners += 1;
+            const sch = schools.find((s) => s.id === entry.reg.schoolId);
+            const medal = getMedalTier(entry.score, true);
+            const studentNames = entry.reg.students.map((s) => s.name).join(', ') || '-';
+            const tieNoteText = (tieBreakNotes[entry.reg.id] || '').trim();
+            const tieNoteHtml = tieNoteText
+              ? `<div style="font-size:9.5px;color:#92400e;font-weight:600;margin-top:1px;">หมายเหตุการตัดสิน: ${escapeHtml(tieNoteText)}</div>`
+              : '';
+            const statusSub = `<div style="font-size:9.5px;font-weight:700;color:${meta.approved ? '#047857' : '#b45309'};margin-top:1px;">${
+              meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)'
+            }</div>`;
+            return `
+              <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
+                <td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${slot.receiveOrder}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:600;color:#334155;">${escapeHtml(slot.level)}${statusSub}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}${tieNoteHtml}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">${entry.score.toFixed(2)}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:${medal.printColor};">${escapeHtml(medal.label)}</td>
+                <td style="padding:4px 6px;border:1px solid #cbd5e1;text-align:left;color:#475569;font-size:10px;line-height:1.35;white-space:nowrap;"><div>☐ พร้อมรับโล่</div><div>☐ รับทุนไปแล้ว</div></td>
+              </tr>
+            `;
+          }
+
+          const emptyStatusText = meta.approved
+            ? 'ไม่มีผู้ได้รับรางวัลในอันดับนี้ (สงวนเลขลำดับ)'
+            : `รอผลการแข่งขัน (จองลำดับเข้ารับที่ ${slot.receiveOrder})`;
+          const statusSub = `<div style="font-size:9.5px;font-weight:700;color:${meta.approved ? '#64748b' : '#0369a1'};margin-top:1px;">${
+            meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'จองเลขลำดับเข้ารับแล้ว'
           }</div>`;
           return `
-            <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
-              <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${receiveOrder}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;color:#334155;">${escapeHtml(level)}${statusSub}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}${tieNoteHtml}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">${entry.score.toFixed(2)}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:${medal.printColor};">${escapeHtml(medal.label)}</td>
-              <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;color:#64748b;">☐ พร้อมรับโล่</td>
+            <tr style="background:${idx % 2 === 0 ? '#f8fafc' : '#f1f5f9'};">
+              <td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${slot.receiveOrder}</td>
+              <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:600;color:#334155;">${escapeHtml(slot.level)}${statusSub}</td>
+              <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
+              <td colspan="2" style="padding:5px 6px;border:1px solid #cbd5e1;color:#64748b;font-style:italic;">${escapeHtml(emptyStatusText)}</td>
+              <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:right;color:#94a3b8;">-</td>
+              <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:center;color:#94a3b8;">-</td>
+              <td style="padding:4px 6px;border:1px solid #cbd5e1;text-align:left;color:#94a3b8;font-size:10px;line-height:1.35;white-space:nowrap;"><div>☐ จองลำดับ</div><div>☐ รับทุนไปแล้ว</div></td>
             </tr>
           `;
         })
         .join('');
 
-      const endOrder = trophyOrderCounter;
       const rangeText = startOrder === endOrder ? `ลำดับเข้ารับที่ ${startOrder}` : `ลำดับเข้ารับที่ ${startOrder}–${endOrder}`;
 
-      championSections.push(`
-        <div style="margin-bottom:18px;break-inside:avoid;">
-          <div style="background:linear-gradient(90deg,#fde68a,#fef3c7);color:#78350f;padding:8px 12px;border:1px solid #f59e0b;border-bottom:none;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;">
-            <div><strong>🏆 ชนะเลิศ ${escapeHtml(comp.name)}</strong> — <strong>ทุกระดับ</strong></div>
-            <div style="font-size:11px;font-weight:700;color:#92400e;">${rangeText} (${champItems.length} รางวัล)</div>
+      sectionBlocks.push({
+        period: 1,
+        html: `
+          <div style="margin-bottom:10px;break-inside:avoid;page-break-inside:avoid;">
+            <div style="background:linear-gradient(90deg,#fde68a,#fef3c7);color:#78350f;padding:6px 10px;border:1px solid #f59e0b;border-bottom:none;border-radius:6px 6px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
+              <div><strong>🏆 ชนะเลิศ ${escapeHtml(comp.name)}</strong> — <strong>ทุกระดับ</strong></div>
+              <div style="font-size:10.5px;font-weight:700;color:#92400e;">${rangeText} (จอง ${compPeriod1Slots.length} ลำดับ)</div>
+            </div>
+            <table style="width:100%;border-collapse:collapse;font-size:11px;line-height:1.3;">
+              <thead>
+                <tr style="background:#f8fafc;color:#334155;">
+                  <th style="padding:5px 4px;border:1px solid #cbd5e1;width:58px;text-align:center;">ลำดับเข้ารับ</th>
+                  <th style="padding:5px 6px;border:1px solid #cbd5e1;width:130px;text-align:left;">ระดับชั้น</th>
+                  <th style="padding:5px 6px;border:1px solid #cbd5e1;width:96px;text-align:left;">รางวัล</th>
+                  <th style="padding:5px 6px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
+                  <th style="padding:5px 6px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>
+                  <th style="padding:5px 6px;border:1px solid #cbd5e1;width:52px;text-align:right;">คะแนน</th>
+                  <th style="padding:5px 6px;border:1px solid #cbd5e1;width:76px;text-align:center;">เหรียญรางวัล</th>
+                  <th style="padding:5px 6px;border:1px solid #cbd5e1;width:96px;text-align:center;">หมายเหตุ</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
           </div>
-          <table style="width:100%;border-collapse:collapse;font-size:12px;">
-            <thead>
-              <tr style="background:#f8fafc;color:#334155;">
-                <th style="padding:7px 6px;border:1px solid #cbd5e1;width:64px;text-align:center;">ลำดับเข้ารับ</th>
-                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:140px;text-align:left;">ระดับชั้น</th>
-                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:102px;text-align:left;">รางวัล</th>
-                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
-                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>
-                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:58px;text-align:right;">คะแนน</th>
-                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:82px;text-align:center;">เหรียญรางวัล</th>
-                <th style="padding:7px 8px;border:1px solid #cbd5e1;width:86px;text-align:center;">จัดลำดับรับโล่</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-        </div>
-      `);
+        `
+      });
     });
 
-    // ช่วงที่ 2: ส่วนที่เหลือเรียงตามลำดับกิจกรรมที่กำหนด
+    // ช่วงที่ 2: ส่วนที่เหลือเรียงตามลำดับกิจกรรมที่กำหนด - จองเลขครบทุกกิจกรรม ทุกระดับ
+    const remainingCompOrder = [
+      ...TOP5_REMAINING_ORDER_IDS,
+      ...COMPETITIONS.map((c) => c.id).filter((id) => !TOP5_REMAINING_ORDER_IDS.includes(id)),
+    ];
+
     remainingCompOrder.forEach((compId) => {
       const comp = COMPETITIONS.find((c) => c.id === compId);
       if (!comp) return;
       const isPrioritySplit = TOP5_CHAMPION_PRIORITY_IDS.includes(comp.id);
-      const minRank = isPrioritySplit ? 2 : 1;
 
       comp.levels.forEach((level) => {
         const normalizedLevel = level.trim();
@@ -5395,135 +5617,196 @@ export default function App() {
         const meta =
           evalMeta[metaKey] ||
           evalMeta[`${comp.id}__${level}`] || { status: 'pending', approved: false };
-        if (!meta.approved && !canViewStaffResults) return;
-
-        const rankedList = buildCompetitionRankedList(
-          comp.id,
-          level,
-          registrations,
-          scores,
-          roundScores,
-          absentRegs,
-          recusedJudges,
-          judges
+        const categorySlots = schedule.slots.filter(
+          (s) => s.period === 2 && s.comp.id === comp.id && s.level.trim() === normalizedLevel
         );
-        const topEntries = rankedList.filter(
-          (entry) =>
-            !entry.isAbsent &&
-            entry.hasScore &&
-            entry.rankNum !== null &&
-            entry.rankNum >= minRank &&
-            entry.rankNum <= 5
-        );
-        if (topEntries.length === 0) return;
+        if (categorySlots.length === 0) return;
 
         totalSectionCount += 1;
-        totalWinners += topEntries.length;
-        const startOrder = trophyOrderCounter + 1;
+        const rankedList = getCategoryRanked(comp.id, level);
+        const startOrder = categorySlots[0].receiveOrder;
+        const endOrder = categorySlots[categorySlots.length - 1].receiveOrder;
+        let categoryHasAnyWinner = false;
 
-        const rowsHtml = topEntries
-          .map((entry, idx) => {
-            trophyOrderCounter += 1;
-            const receiveOrder = trophyOrderCounter;
-            const sch = schools.find((s) => s.id === entry.reg.schoolId);
-            const medal = getMedalTier(entry.score, true);
-            const awardLabel = getRankAwardLabel(entry.rankNum, false, true, 'ลำดับที่');
-            const studentNames = entry.reg.students.map((s) => s.name).join(', ') || '-';
-            const tieNoteText = canViewStaffResults ? (tieBreakNotes[entry.reg.id] || '').trim() : '';
-            const tieNoteHtml = tieNoteText
-              ? `<div style="font-size:10.5px;color:#92400e;font-weight:600;margin-top:2px;">หมายเหตุการตัดสิน: ${escapeHtml(tieNoteText)}</div>`
-              : '';
+        const rowsHtml = categorySlots
+          .map((slot, idx) => {
+            const entry =
+              rankedList.find(
+                (e) => !e.isAbsent && e.hasScore && e.rankNum === slot.rankNum
+              ) || null;
+            const awardLabel = getRankAwardLabel(slot.rankNum, false, true, 'ลำดับที่');
+
+            if (entry) {
+              filledWinners += 1;
+              categoryHasAnyWinner = true;
+              const sch = schools.find((s) => s.id === entry.reg.schoolId);
+              const medal = getMedalTier(entry.score, true);
+              const studentNames = entry.reg.students.map((s) => s.name).join(', ') || '-';
+              const tieNoteText = (tieBreakNotes[entry.reg.id] || '').trim();
+              const tieNoteHtml = tieNoteText
+                ? `<div style="font-size:9.5px;color:#92400e;font-weight:600;margin-top:1px;">หมายเหตุการตัดสิน: ${escapeHtml(tieNoteText)}</div>`
+                : '';
+              return `
+                <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
+                  <td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${slot.receiveOrder}</td>
+                  <td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:#92400e;">${slot.rankNum}</td>
+                  <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
+                  <td style="padding:5px 6px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}${tieNoteHtml}</td>
+                  <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
+                  <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">${entry.score.toFixed(2)}</td>
+                  <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:${medal.printColor};">${escapeHtml(medal.label)}</td>
+                  <td style="padding:4px 6px;border:1px solid #cbd5e1;text-align:left;color:#475569;font-size:10px;line-height:1.35;white-space:nowrap;"><div>☐ พร้อมรับโล่</div><div>☐ รับทุนไปแล้ว</div></td>
+                </tr>
+              `;
+            }
+
+            const emptyStatusText = meta.approved
+              ? 'ไม่มีผู้ได้รับรางวัลในอันดับนี้ (สงวนเลขลำดับ)'
+              : `รอผลการแข่งขัน (จองลำดับเข้ารับที่ ${slot.receiveOrder})`;
             return `
-              <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#fffbeb'};">
-                <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${receiveOrder}</td>
-                <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:#92400e;">${entry.rankNum}</td>
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">${escapeHtml(awardLabel)}</td>
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;">${escapeHtml(studentNames)}${tieNoteHtml}</td>
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;font-weight:600;">${escapeHtml(sch ? sch.name : '-')}</td>
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;color:#b45309;">${entry.score.toFixed(2)}</td>
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:${medal.printColor};">${escapeHtml(medal.label)}</td>
-                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;color:#64748b;">☐ พร้อมรับโล่</td>
+              <tr style="background:${idx % 2 === 0 ? '#f8fafc' : '#f1f5f9'};">
+                <td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:800;color:#78350f;background:#fef3c7;">${slot.receiveOrder}</td>
+                <td style="padding:5px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:700;color:#94a3b8;">${slot.rankNum}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;font-weight:700;color:#64748b;">${escapeHtml(awardLabel)}</td>
+                <td colspan="2" style="padding:5px 6px;border:1px solid #cbd5e1;color:#64748b;font-style:italic;">${escapeHtml(emptyStatusText)}</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:right;color:#94a3b8;">-</td>
+                <td style="padding:5px 6px;border:1px solid #cbd5e1;text-align:center;color:#94a3b8;">-</td>
+                <td style="padding:4px 6px;border:1px solid #cbd5e1;text-align:left;color:#94a3b8;font-size:10px;line-height:1.35;white-space:nowrap;"><div>☐ จองลำดับ</div><div>☐ รับทุนไปแล้ว</div></td>
               </tr>
             `;
           })
           .join('');
 
-        const endOrder = trophyOrderCounter;
         const rangeText = startOrder === endOrder ? `ลำดับเข้ารับที่ ${startOrder}` : `ลำดับเข้ารับที่ ${startOrder}–${endOrder}`;
+        const statusText = meta.approved
+          ? 'อนุมัติประกาศผลแล้ว'
+          : categoryHasAnyWinner
+          ? 'ฉบับร่าง (รออนุมัติ)'
+          : 'จองเลขลำดับเข้ารับแล้ว (รอผล)';
 
-        remainingSections.push(`
-          <div style="margin-bottom:18px;break-inside:avoid;">
-            <div style="background:#fef3c7;color:#78350f;padding:8px 12px;border:1px solid #fcd34d;border-bottom:none;border-radius:8px 8px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:13px;">
-              <div><strong>${escapeHtml(comp.name)}</strong> — ระดับ: <strong>${escapeHtml(level)}</strong> <span style="font-size:11px;font-weight:700;color:#92400e;">(${isPrioritySplit ? 'ลำดับที่ 2–5' : 'ลำดับที่ 1–5'})</span></div>
-              <div style="font-size:11px;font-weight:700;color:${meta.approved ? '#047857' : '#b45309'};">
-                ${rangeText} • ${meta.approved ? 'อนุมัติประกาศผลแล้ว' : 'ฉบับร่าง (รออนุมัติ)'}
+        sectionBlocks.push({
+          period: 2,
+          html: `
+            <div style="margin-bottom:10px;break-inside:avoid;page-break-inside:avoid;">
+              <div style="background:#fef3c7;color:#78350f;padding:6px 10px;border:1px solid #fcd34d;border-bottom:none;border-radius:6px 6px 0 0;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;">
+                <div><strong>${escapeHtml(comp.name)}</strong> — ระดับ: <strong>${escapeHtml(level)}</strong> <span style="font-size:10.5px;font-weight:700;color:#92400e;">(${isPrioritySplit ? 'ลำดับที่ 2–5' : 'ลำดับที่ 1–5'})</span></div>
+                <div style="font-size:10.5px;font-weight:700;color:${meta.approved ? '#047857' : '#b45309'};">
+                  ${rangeText} • ${statusText}
+                </div>
               </div>
+              <table style="width:100%;border-collapse:collapse;font-size:11px;line-height:1.3;">
+                <thead>
+                  <tr style="background:#f8fafc;color:#334155;">
+                    <th style="padding:5px 4px;border:1px solid #cbd5e1;width:58px;text-align:center;">ลำดับเข้ารับ</th>
+                    <th style="padding:5px 4px;border:1px solid #cbd5e1;width:36px;text-align:center;">อันดับ</th>
+                    <th style="padding:5px 6px;border:1px solid #cbd5e1;width:106px;text-align:left;">รางวัล</th>
+                    <th style="padding:5px 6px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
+                    <th style="padding:5px 6px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>
+                    <th style="padding:5px 6px;border:1px solid #cbd5e1;width:52px;text-align:right;">คะแนน</th>
+                    <th style="padding:5px 6px;border:1px solid #cbd5e1;width:76px;text-align:center;">เหรียญรางวัล</th>
+                    <th style="padding:5px 6px;border:1px solid #cbd5e1;width:96px;text-align:center;">หมายเหตุ</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
             </div>
-            <table style="width:100%;border-collapse:collapse;font-size:12px;">
-              <thead>
-                <tr style="background:#f8fafc;color:#334155;">
-                  <th style="padding:7px 6px;border:1px solid #cbd5e1;width:64px;text-align:center;">ลำดับเข้ารับ</th>
-                  <th style="padding:7px 6px;border:1px solid #cbd5e1;width:42px;text-align:center;">อันดับ</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:118px;text-align:left;">รางวัล</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:58px;text-align:right;">คะแนน</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:82px;text-align:center;">เหรียญรางวัล</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;width:86px;text-align:center;">จัดลำดับรับโล่</th>
-                </tr>
-              </thead>
-              <tbody>${rowsHtml}</tbody>
-            </table>
-          </div>
-        `);
+          `
+        });
       });
     });
 
-    if (totalSectionCount === 0) {
-      showToast(
-        canViewStaffResults
-          ? 'ยังไม่มีผลคะแนนลำดับที่ 1–5 ในระบบ'
-          : 'ยังไม่มีรายการที่อนุมัติประกาศผลคะแนนลำดับที่ 1–5',
-        'error'
-      );
-      return;
-    }
-
-    const championBlockHtml =
-      championSections.length > 0
-        ? `
-          <div style="margin-bottom:20px;">
-            <div style="background:#78350f;color:#ffffff;padding:7px 12px;border-radius:8px;font-size:13px;font-weight:700;margin-bottom:10px;">
-              ช่วงที่ 1 : รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)
-            </div>
-            ${championSections.join('')}
-          </div>
-        `
-        : '';
-
-    const remainingBlockHtml =
-      remainingSections.length > 0
-        ? `
-          <div>
-            <div style="background:#1e293b;color:#ffffff;padding:7px 12px;border-radius:8px;font-size:13px;font-weight:700;margin-bottom:10px;">
-              ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ (เรียงตามลำดับการรับโล่รางวัล)
-            </div>
-            ${remainingSections.join('')}
-          </div>
-        `
-        : '';
-
-    const bodyHtml = `
-      <div style="width:210mm;min-height:297mm;background:white;padding:22px;border:1px solid #e2e8f0;">
-        <div style="text-align:center;border-bottom:2px solid #d97706;padding-bottom:12px;margin-bottom:16px;">
-          <h2 style="margin:0;color:#78350f;font-size:18px;">ใบประกาศผลรางวัลลำดับที่ 1–5 ทุกกิจกรรม (สำหรับจัดลำดับเข้ารับโล่รางวัล)</h2>
-          <div style="font-size:14px;font-weight:700;margin-top:4px;color:#0f172a;">${escapeHtml(EVENT_TITLE_TH)}</div>
-          <div style="font-size:12px;color:#475569;margin-top:3px;">จำนวนชุดรายการรางวัล: ${totalSectionCount} รายการ • รวมผู้รับรางวัลลำดับ 1–5 จำนวน ${totalWinners} ทีม (ลำดับเข้ารับที่ 1–${totalWinners})</div>
-        </div>
-        ${championBlockHtml}
-        ${remainingBlockHtml}
+    const firstPageHeaderHtml = `
+      <div style="text-align:center;border-bottom:2px solid #d97706;padding-bottom:8px;margin-bottom:10px;">
+        <h2 style="margin:0;color:#78350f;font-size:16px;line-height:1.3;">ใบประกาศผลรางวัลลำดับที่ 1–5 ทุกกิจกรรม (กำหนดลำดับเข้ารับโล่รางวัลแบบจองเลขทั้งหมด)</h2>
+        <div style="font-size:12.5px;font-weight:700;margin-top:3px;color:#0f172a;">${escapeHtml(EVENT_TITLE_TH)}</div>
+        <div style="font-size:11px;color:#475569;margin-top:2px;">จำนวนชุดรายการรางวัล: ${totalSectionCount} รายการ • จองเลขลำดับเข้ารับทั้งหมด ${schedule.totalReservedCount} ลำดับ (ลำดับเข้ารับที่ 1–${schedule.totalReservedCount}) • มีผลคะแนนแล้ว ${filledWinners} ทีม</div>
       </div>
     `;
+
+    const continuationHeaderHtml = `
+      <div style="border-bottom:1.5px solid #d97706;padding-bottom:5px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#78350f;">
+        <strong>ใบประกาศผลรางวัลลำดับที่ 1–5 ทุกกิจกรรม (ต่อ) — จัดลำดับรับโล่รางวัล</strong>
+        <span style="color:#475569;">${escapeHtml(EVENT_TITLE_TH)}</span>
+      </div>
+    `;
+
+    const periodBannerHtml = (period: 1 | 2, isCont: boolean) => {
+      if (period === 1) {
+        return `<div style="background:#78350f;color:#ffffff;padding:5px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;">ช่วงที่ 1 : รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)${isCont ? ' — ต่อ' : ''}</div>`;
+      }
+      return `<div style="background:#1e293b;color:#ffffff;padding:5px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;">ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ (เรียงตามลำดับการรับโล่รางวัล)${isCont ? ' — ต่อ' : ''}</div>`;
+    };
+
+    const paginatedPages: { headerHtml: string; contentHtml: string }[] = [];
+    const probeHost = document.createElement('div');
+    probeHost.style.cssText =
+      'position:fixed;left:-24000px;top:0;visibility:hidden;pointer-events:none;width:188mm;font-family:"Sarabun","Noto Sans Thai","TH Sarabun New","Tahoma",sans-serif;box-sizing:border-box;';
+    document.body.appendChild(probeHost);
+
+    try {
+      const mmProbe = document.createElement('div');
+      mmProbe.style.cssText = 'width:188mm;height:270mm;';
+      document.body.appendChild(mmProbe);
+      const maxInnerPx = Math.max(760, Math.floor(mmProbe.getBoundingClientRect().height) - 24);
+      document.body.removeChild(mmProbe);
+
+      let curHeader = firstPageHeaderHtml;
+      let curChunks: string[] = [];
+      let lastShownPeriod: 0 | 1 | 2 = 0;
+
+      sectionBlocks.forEach((block) => {
+        const needBannerOnSamePage = curChunks.length === 0 || block.period !== lastShownPeriod;
+        const bannerForSamePage = needBannerOnSamePage
+          ? periodBannerHtml(block.period, curChunks.length === 0 && lastShownPeriod === block.period)
+          : '';
+        const candidateChunk = bannerForSamePage + block.html;
+
+        probeHost.innerHTML = convertHtmlTextToThaiDigits(
+          curHeader + curChunks.join('') + candidateChunk
+        );
+        const testHeight = probeHost.getBoundingClientRect().height;
+
+        if (curChunks.length > 0 && testHeight > maxInnerPx) {
+          paginatedPages.push({
+            headerHtml: curHeader,
+            contentHtml: curChunks.join('')
+          });
+          curHeader = continuationHeaderHtml;
+          const freshBanner = periodBannerHtml(block.period, lastShownPeriod === block.period);
+          curChunks = [freshBanner + block.html];
+          lastShownPeriod = block.period;
+        } else {
+          curChunks.push(candidateChunk);
+          lastShownPeriod = block.period;
+        }
+      });
+
+      if (curChunks.length > 0) {
+        paginatedPages.push({
+          headerHtml: curHeader,
+          contentHtml: curChunks.join('')
+        });
+      }
+    } finally {
+      if (probeHost.parentNode) {
+        probeHost.parentNode.removeChild(probeHost);
+      }
+    }
+
+    const totalPages = paginatedPages.length;
+    const bodyHtml = paginatedPages
+      .map(
+        (page, pageIdx) => `
+          <div class="page-break" style="width:210mm;height:297mm;background:#ffffff;padding:10mm 11mm;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;">
+            <div>${page.headerHtml}${page.contentHtml}</div>
+            <div style="border-top:1px solid #cbd5e1;padding-top:5px;margin-top:4px;display:flex;justify-content:space-between;align-items:center;font-size:10px;color:#475569;">
+              <span>${escapeHtml(EVENT_TITLE_TH)} • ใบประกาศผลรางวัลลำดับที่ 1–5 (จัดลำดับรับโล่รางวัล)</span>
+              <span style="font-weight:700;">หน้า ${pageIdx + 1} / ${totalPages}</span>
+            </div>
+          </div>
+        `
+      )
+      .join('');
 
     const res = openPrintableDocument(
       'ใบประกาศผลลำดับที่ 1-5 ทุกกิจกรรม (จัดลำดับรับโล่รางวัล)',
@@ -5700,6 +5983,8 @@ export default function App() {
                 ? `<div style="font-size: 11px; color: #475569; margin-top: 2px;">หมายเหตุ: ${escapeHtml(schedule.notes)}</div>`
                 : '';
 
+            const qrDataUrl = getTeamQrDataUrl(reg.id, 140);
+
             return `
               <tr style="background: ${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
                 <td style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: center; vertical-align: top; font-weight: 700;">${idx + 1}</td>
@@ -5716,6 +6001,13 @@ export default function App() {
                   <div><strong>วันที่:</strong> ${escapeHtml(schedule.dateLabel || EVENT_DATE_TH)}</div>
                   <div><strong>เวลา:</strong> ${escapeHtml(schedule.timeRange)}</div>
                   ${notesHtml}
+                </td>
+                <td style="padding: 6px; border: 1px solid #cbd5e1; text-align: center; vertical-align: middle; width: 62px;">
+                  ${
+                    qrDataUrl
+                      ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 48px; height: 48px; margin: 0 auto;" />`
+                      : '-'
+                  }
                 </td>
               </tr>
             `;
@@ -5750,16 +6042,17 @@ export default function App() {
                 <tr style="background: #f1f5f9; color: #1e293b;">
                   <th style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: center; width: 34px;">ที่</th>
                   <th style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: left;">กิจกรรมการแข่งขัน</th>
-                  <th style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: left; width: 105px;">ระดับชั้น</th>
+                  <th style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: left; width: 96px;">ระดับชั้น</th>
                   <th style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: left;">ผู้เข้าแข่งขัน</th>
                   <th style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: left;">ครูผู้ฝึกสอน</th>
-                  <th style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: left; width: 155px;">สถานที่และเวลาแข่งขัน</th>
+                  <th style="padding: 7px 8px; border: 1px solid #cbd5e1; text-align: left; width: 145px;">สถานที่และเวลาแข่งขัน</th>
+                  <th style="padding: 7px 6px; border: 1px solid #cbd5e1; text-align: center; width: 62px;">QR เช็กอิน</th>
                 </tr>
               </thead>
               <tbody>
                 ${
                   rowsHtml ||
-                  '<tr><td colspan="6" style="padding: 18px; text-align: center; border: 1px solid #cbd5e1; color: #64748b;">ยังไม่มีรายการสมัครแข่งขันของโรงเรียนนี้</td></tr>'
+                  '<tr><td colspan="7" style="padding: 18px; text-align: center; border: 1px solid #cbd5e1; color: #64748b;">ยังไม่มีรายการสมัครแข่งขันของโรงเรียนนี้</td></tr>'
                 }
               </tbody>
             </table>
@@ -5864,6 +6157,8 @@ export default function App() {
               .filter(Boolean)
               .join('');
 
+            const qrDataUrl = getTeamQrDataUrl(reg.id, 140);
+
             return `
               <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
                 <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;vertical-align:top;font-weight:700;">${idx + 1}</td>
@@ -5874,6 +6169,13 @@ export default function App() {
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;">${studentsHtml}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;">${coachesHtml}</td>
                 <td style="padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;font-size:11.5px;">${extraDetailHtml}</td>
+                <td style="padding:6px;border:1px solid #cbd5e1;text-align:center;vertical-align:middle;width:60px;">
+                  ${
+                    qrDataUrl
+                      ? `<img src="${qrDataUrl}" alt="QR" style="display:block;width:46px;height:46px;margin:0 auto;" />`
+                      : '-'
+                  }
+                </td>
               </tr>
             `;
           })
@@ -5908,16 +6210,17 @@ export default function App() {
               <thead>
                 <tr style="background:#f1f5f9;color:#1e293b;">
                   <th style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;width:34px;">ที่</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;width:165px;">โรงเรียน</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;width:155px;">โรงเรียน</th>
                   <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>
                   <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">ครูผู้ฝึกสอน</th>
-                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;width:145px;">รายละเอียด / สถานะ</th>
+                  <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;width:135px;">รายละเอียด / สถานะ</th>
+                  <th style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;width:60px;">QR เช็กอิน</th>
                 </tr>
               </thead>
               <tbody>
                 ${
                   rowsHtml ||
-                  '<tr><td colspan="5" style="padding:18px;text-align:center;border:1px solid #cbd5e1;color:#64748b;">ยังไม่มีผู้สมัครในกิจกรรมและระดับชั้นนี้</td></tr>'
+                  '<tr><td colspan="6" style="padding:18px;text-align:center;border:1px solid #cbd5e1;color:#64748b;">ยังไม่มีผู้สมัครในกิจกรรมและระดับชั้นนี้</td></tr>'
                 }
               </tbody>
             </table>
@@ -6197,13 +6500,22 @@ export default function App() {
               ? `<div style="font-size:11px;color:#0369a1;margin-top:4px;">คัดเลือก: ${escapeHtml(reg.qualifyingSong || '-')}<br/>ตัดสิน: ${escapeHtml(reg.finalSong || '-')}</div>`
               : '';
 
+            const qrDataUrl = getTeamQrDataUrl(reg.id, 130);
+
             return `
               <tr>
                 <td style="padding: 8px; border: 1px solid #94a3b8; text-align: center; font-weight: 700;">${idx + 1}</td>
                 <td style="padding: 8px; border: 1px solid #94a3b8;">${escapeHtml(sch ? sch.name : '-')}</td>
                 <td style="padding: 8px; border: 1px solid #94a3b8;">${studentLines}${songNote}</td>
-                <td style="padding: 8px; border: 1px solid #94a3b8; width: 48mm;"></td>
-                <td style="padding: 8px; border: 1px solid #94a3b8; width: 20mm;"></td>
+                <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; width: 18mm;">
+                  ${
+                    qrDataUrl
+                      ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 42px; height: 42px; margin: 0 auto;" />`
+                      : ''
+                  }
+                </td>
+                <td style="padding: 8px; border: 1px solid #94a3b8; width: 42mm;"></td>
+                <td style="padding: 8px; border: 1px solid #94a3b8; width: 18mm;"></td>
               </tr>
             `;
           })
@@ -6229,14 +6541,15 @@ export default function App() {
                     <th style="padding: 8px; border: 1px solid #94a3b8; width: 12mm;">ที่</th>
                     <th style="padding: 8px; border: 1px solid #94a3b8;">โรงเรียน</th>
                     <th style="padding: 8px; border: 1px solid #94a3b8;">รายชื่อผู้เข้าแข่งขัน</th>
-                    <th style="padding: 8px; border: 1px solid #94a3b8; width: 48mm;">ลงชื่อรายงานตัว</th>
-                    <th style="padding: 8px; border: 1px solid #94a3b8; width: 20mm;">หมายเหตุ</th>
+                    <th style="padding: 8px; border: 1px solid #94a3b8; width: 18mm; text-align: center;">QR เช็กอิน</th>
+                    <th style="padding: 8px; border: 1px solid #94a3b8; width: 42mm;">ลงชื่อรายงานตัว</th>
+                    <th style="padding: 8px; border: 1px solid #94a3b8; width: 18mm;">หมายเหตุ</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${
                     rowsHtml ||
-                    '<tr><td colspan="5" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>'
+                    '<tr><td colspan="6" style="padding: 18px; border: 1px solid #94a3b8; text-align: center; color: #64748b;">ยังไม่มีผู้สมัครในระดับชั้นนี้</td></tr>'
                   }
                 </tbody>
               </table>
@@ -7166,8 +7479,8 @@ export default function App() {
                     if (isAbsent) {
                       return `<td style="padding: 6px 4px; border: 1px solid #94a3b8; text-align: center; color: #be123c; font-size: 10px;">ไม่เข้าร่วม</td>`;
                     }
-                    if (recusedJudges[reg.id]?.[j.id]) {
-                      return `<td style="padding: 6px 4px; border: 1px solid #94a3b8; text-align: center; background: #fffbeb; color: #b45309; font-size: 9.5px; font-weight: 700;">งดเว้น<br/>(โรงเรียนตน)</td>`;
+                    if (recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)) {
+                      return `<td style="padding: 6px 4px; border: 1px solid #94a3b8; text-align: center; background: #fffbeb; color: #b45309; font-size: 9.5px; font-weight: 700;">จำกัดสิทธิ์<br/>(โรงเรียนตน)</td>`;
                     }
                     if (isTwoRound) {
                       const rs = roundScores[reg.id] || {};
@@ -7521,7 +7834,7 @@ export default function App() {
           </div>
         </div>
 
-        {/* Announcement Board (กระดานประกาศ) - วางถัดจากสรุป */}
+        {/* Announcement Board (ข่าวสารและประกาศ) - วางถัดจากสรุป */}
         {(() => {
           const visibleAnnouncements = announcementBoard.items.filter((it) => it.visible !== false);
           const shouldRenderBoard =
@@ -7643,7 +7956,7 @@ export default function App() {
                     <Megaphone className="w-5 h-5" />
                   </span>
                   <div>
-                    <h2 className="text-lg font-bold text-slate-900">กระดานประกาศ</h2>
+                    <h2 className="text-lg font-bold text-slate-900">ข่าวสารและประกาศ</h2>
                     <p className="text-xs text-slate-500">ข่าวสาร ภาพประชาสัมพันธ์ และสื่อวีดีโอสำคัญจากคณะผู้จัดงาน</p>
                   </div>
                 </div>
@@ -7693,8 +8006,8 @@ export default function App() {
               {totalAnn === 0 ? (
                 <div className="rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-8 text-center space-y-2">
                   <Megaphone className="w-7 h-7 text-amber-500 mx-auto" />
-                  <div className="text-sm font-semibold text-slate-700">ยังไม่มีประกาศบนกระดานหน้าแรก</div>
-                  <p className="text-xs text-slate-500">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; กระดานประกาศหน้าแรก</p>
+                  <div className="text-sm font-semibold text-slate-700">ยังไม่มีข่าวสารและประกาศในหน้าแรก</div>
+                  <p className="text-xs text-slate-500">ผู้ดูแลระบบสามารถเพิ่มประกาศแบบรูปภาพหรือวีดีโอได้ที่เมนู จัดการระบบ &gt; ข่าวสารและประกาศหน้าแรก</p>
                 </div>
               ) : !hasMultipleAnn ? (
                 renderAnnouncementCard(visibleAnnouncements[0])
@@ -9676,7 +9989,7 @@ export default function App() {
               return (
               <div
                 key={`${reg.id}-${sIdx}`}
-                className="relative overflow-hidden w-[265px] min-h-[375px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-3.5 flex flex-col justify-between gap-2 shadow-md"
+                className="relative overflow-hidden w-[265px] min-h-[395px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-3 flex flex-col gap-1.5 shadow-md"
               >
                 {safeStuBg && (
                   <img
@@ -9685,7 +9998,7 @@ export default function App() {
                     className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                   />
                 )}
-                <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2">
+                <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2 shrink-0">
                   {safeCardLogo && (
                     <img
                       src={safeCardLogo}
@@ -9698,27 +10011,43 @@ export default function App() {
                   <div className="text-[9.5px] font-bold text-amber-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
                 </div>
 
-                <div className="relative z-10 flex justify-center">
-                  <div className="w-[112px] h-[140px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
+                <div className="relative z-10 flex justify-center shrink-0">
+                  <div className="w-[86px] h-[108px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
                     {safeStuPhoto ? (
                       <img src={safeStuPhoto} alt={st.name} className="w-full h-full object-cover object-top" />
                     ) : (
-                      <span className="text-[11px] text-slate-400 text-center px-2">รูปภาพนักเรียน</span>
+                      <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพนักเรียน</span>
                     )}
                   </div>
                 </div>
 
-                <div className="relative z-10 bg-white/70 rounded-xl p-2 text-[11px] space-y-0.5 leading-snug">
-                  <div><strong>ชื่อ:</strong> {st.name}</div>
-                  <div><strong>โรงเรียน:</strong> {sch?.name}</div>
-                  <div><strong>กิจกรรม:</strong> {comp?.name}</div>
-                  <div><strong>ระดับ:</strong> {reg.level}</div>
-                  <div><strong>สถานที่:</strong> {sched.venue}</div>
-                  <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
+                <div className="relative z-10 flex-1 flex flex-col gap-1 min-h-0">
+                  <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 border border-white/90 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shadow-sm shrink-0">
+                    {st.name}
+                  </div>
+
+                  <div className="flex-1 flex flex-col justify-center bg-white/80 rounded-xl p-2.5 text-[11px] space-y-1 leading-snug">
+                    <div><strong>โรงเรียน:</strong> {sch?.name}</div>
+                    <div><strong>กิจกรรม:</strong> {comp?.name}</div>
+                    <div><strong>ระดับ:</strong> {reg.level}</div>
+                    <div><strong>สถานที่:</strong> {sched.venue}</div>
+                    <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
+                  </div>
                 </div>
 
-                <div className="relative z-10 text-center text-[12px] font-bold text-amber-800 bg-white/60 rounded-lg py-1">
-                  ผู้เข้าแข่งขัน
+                <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
+                  {(() => {
+                    const qrUrl = getTeamQrDataUrl(reg.id, 140);
+                    return qrUrl ? (
+                      <img src={qrUrl} alt="QR" className="w-11 h-11 block mx-auto" />
+                    ) : null;
+                  })()}
+                  <div className="text-[9px] font-bold text-amber-900 leading-tight mt-[1px] whitespace-nowrap [text-shadow:0_0_4px_rgba(255,255,255,0.95)]">
+                    รหัสทีม: {reg.id}
+                  </div>
+                  <div className="text-[8.5px] font-semibold text-amber-800 leading-tight [text-shadow:0_0_4px_rgba(255,255,255,0.95)]">
+                    กรุณาติดบัตรนี้ตลอดการแข่งขัน
+                  </div>
                 </div>
               </div>
               );
@@ -9838,7 +10167,6 @@ export default function App() {
               venue: 'กำหนดในวันงาน',
               timeRange: '08.30 น. เป็นต้นไป'
             };
-            const competitorNames = reg.students.map((st) => st.name).join(', ') || '-';
 
             return reg.coaches.map((coachItem, cIdx) => {
               const coachName = typeof coachItem === 'string' ? coachItem : coachItem.name;
@@ -9849,7 +10177,7 @@ export default function App() {
               return (
                 <div
                   key={`${reg.id}-coach-${cIdx}`}
-                  className="relative overflow-hidden w-[265px] min-h-[385px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-3.5 flex flex-col justify-between gap-2 shadow-md"
+                  className="relative overflow-hidden w-[265px] min-h-[395px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-3 flex flex-col gap-1.5 shadow-md"
                 >
                   {safeCoachBg && (
                     <img
@@ -9858,7 +10186,7 @@ export default function App() {
                       className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                     />
                   )}
-                  <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2">
+                  <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2 shrink-0">
                     {safeCardLogo && (
                       <img
                         src={safeCardLogo}
@@ -9871,28 +10199,40 @@ export default function App() {
                     <div className="text-[9.5px] font-bold text-emerald-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
                   </div>
 
-                  <div className="relative z-10 flex flex-col items-center gap-1.5">
-                    <div className="w-[108px] h-[134px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
+                  <div className="relative z-10 flex justify-center shrink-0">
+                    <div className="w-[86px] h-[108px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
                       {coachPhoto ? (
                         <img src={coachPhoto} alt={coachName} className="w-full h-full object-cover object-top" />
                       ) : (
-                        <span className="text-[11px] text-slate-400 text-center px-2">รูปภาพครูผู้ฝึกสอน</span>
+                        <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพครูผู้ฝึกสอน</span>
                       )}
                     </div>
                   </div>
 
-                  <div className="relative z-10 bg-white/70 rounded-xl p-2 text-[11px] space-y-0.5 leading-snug">
-                    <div><strong className="text-slate-800">ครูผู้ฝึกสอน:</strong> {coachName}</div>
-                    <div><strong className="text-slate-800">โรงเรียน:</strong> {sch?.name}</div>
-                    <div className="truncate"><strong className="text-slate-800">ผู้แข่งขัน:</strong> {competitorNames}</div>
-                    <div><strong className="text-slate-800">กิจกรรม:</strong> {comp?.name}</div>
-                    <div><strong className="text-slate-800">ระดับ:</strong> {reg.level}</div>
-                    <div><strong className="text-slate-800">สถานที่:</strong> {sched.venue}</div>
-                    <div><strong className="text-slate-800">วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong className="text-slate-800">เวลา:</strong> {sched.timeRange}</div>
+                  <div className="relative z-10 flex-1 flex flex-col gap-1 min-h-0">
+                    <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-700 border border-white/90 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shadow-sm shrink-0">
+                      {coachName}
+                    </div>
+
+                    <div className="flex-1 flex flex-col justify-center bg-white/80 rounded-xl p-2.5 text-[11px] space-y-1 leading-snug">
+                      <div><strong className="text-slate-800">โรงเรียน:</strong> {sch?.name}</div>
+                      <div><strong className="text-slate-800">กิจกรรม:</strong> {comp?.name}</div>
+                      <div><strong className="text-slate-800">ระดับ:</strong> {reg.level}</div>
+                      <div><strong className="text-slate-800">สถานที่:</strong> {sched.venue}</div>
+                      <div><strong className="text-slate-800">วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong className="text-slate-800">เวลา:</strong> {sched.timeRange}</div>
+                    </div>
                   </div>
 
-                  <div className="relative z-10 text-center text-[12px] font-bold text-emerald-800 bg-white/60 rounded-lg py-1">
-                    ครูผู้ฝึกสอน
+                  <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
+                    {(() => {
+                      const qrUrl = getTeamQrDataUrl(reg.id, 140);
+                      return qrUrl ? (
+                        <img src={qrUrl} alt="QR" className="w-11 h-11 block mx-auto" />
+                      ) : null;
+                    })()}
+                    <div className="text-[9px] font-bold text-emerald-900 leading-tight mt-[1px] whitespace-nowrap [text-shadow:0_0_4px_rgba(255,255,255,0.95)]">
+                      รหัสทีม: {reg.id}
+                    </div>
                   </div>
                 </div>
               );
@@ -9989,7 +10329,7 @@ export default function App() {
             return (
               <div
                 key={jdg.id}
-                className="relative overflow-hidden w-[265px] min-h-[385px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-3.5 flex flex-col justify-between gap-2 shadow-md"
+                className="relative overflow-hidden w-[265px] min-h-[395px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-3 flex flex-col gap-1.5 shadow-md"
               >
                 {safeJudgeBg && (
                   <img
@@ -9998,7 +10338,7 @@ export default function App() {
                     className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                   />
                 )}
-                <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2">
+                <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2 shrink-0">
                   {safeCardLogo && (
                     <img
                       src={safeCardLogo}
@@ -10011,26 +10351,31 @@ export default function App() {
                   <div className="text-[9.5px] font-bold text-sky-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
                 </div>
 
-                <div className="relative z-10 flex justify-center">
-                  <div className="w-[102px] h-[126px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
+                <div className="relative z-10 flex justify-center shrink-0">
+                  <div className="w-[86px] h-[108px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
                     {safeJudgePhoto ? (
                       <img src={safeJudgePhoto} alt={jdg.name} className="w-full h-full object-cover object-top" />
                     ) : (
-                      <span className="text-[11px] text-slate-400 text-center px-2">รูปภาพกรรมการ</span>
+                      <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพกรรมการ</span>
                     )}
                   </div>
                 </div>
 
-                <div className="relative z-10 bg-white/70 rounded-xl p-2 text-[11px] space-y-0.5 leading-snug">
-                  <div><strong>ชื่อ:</strong> {jdg.name}</div>
-                  <div><strong>ตำแหน่ง:</strong> {jdg.position}</div>
-                  <div><strong>กิจกรรม:</strong> {comp?.name}</div>
-                  <div><strong>ระดับ:</strong> {jdg.level}</div>
-                  <div><strong>สถานที่:</strong> {sched.venue}</div>
-                  <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
+                <div className="relative z-10 flex-1 flex flex-col gap-1 min-h-0">
+                  <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-sky-600 to-indigo-600 border border-white/90 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shadow-sm shrink-0">
+                    {jdg.name}
+                  </div>
+
+                  <div className="flex-1 flex flex-col justify-center bg-white/80 rounded-xl p-2.5 text-[11px] space-y-1 leading-snug">
+                    <div><strong>ตำแหน่ง:</strong> {jdg.position}</div>
+                    <div><strong>กิจกรรม:</strong> {comp?.name}</div>
+                    <div><strong>ระดับ:</strong> {jdg.level}</div>
+                    <div><strong>สถานที่:</strong> {sched.venue}</div>
+                    <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
+                  </div>
                 </div>
 
-                <div className="relative z-10 text-center text-[12px] font-bold text-sky-800 bg-white/60 rounded-lg py-1">
+                <div className="relative z-10 text-center text-[11px] font-bold text-sky-800 leading-tight pt-0.5 [text-shadow:0_0_4px_rgba(255,255,255,0.95)] shrink-0">
                   กรรมการตัดสิน
                 </div>
               </div>
@@ -10651,6 +10996,12 @@ export default function App() {
                       }
                     : getMedalTier(myCalc.average100, isApproved && myCalc.judgeCount > 0);
 
+                  const schoolTrophySchedule = buildTop5TrophySchedule(COMPETITIONS);
+                  const receiveOrder =
+                    !isAbsent && isApproved && myRankedEntry?.hasScore && myRankedEntry.rankNum && myRankedEntry.rankNum >= 1 && myRankedEntry.rankNum <= 5
+                      ? schoolTrophySchedule.lookupByKey[`${reg.competitionId}__${reg.level.trim()}__${myRankedEntry.rankNum}`]
+                      : undefined;
+
                   return (
                     <div
                       key={reg.id}
@@ -10675,6 +11026,12 @@ export default function App() {
                             <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200">
                               <Clock className="w-3.5 h-3.5" />
                               <span>รออนุมัติผล</span>
+                            </span>
+                          )}
+                          {receiveOrder && (
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-900 bg-amber-100 px-2.5 py-0.5 rounded-full border border-amber-300">
+                              <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                              <span>เข้ารับโล่ลำดับที่ {receiveOrder}</span>
                             </span>
                           )}
                         </div>
@@ -11312,6 +11669,7 @@ export default function App() {
   const renderResultsPage = () => {
     const isAdmin = authSession.role === 'admin';
     const isAdminOrManager = authSession.role === 'admin' || authSession.role === 'manager';
+    const trophySchedule = buildTop5TrophySchedule(COMPETITIONS);
     const selectedCompObj = COMPETITIONS.find((c) => c.id === selectedCompFilter) || null;
     const levelFilters = [
       'ทั้งหมด',
@@ -11607,14 +11965,24 @@ export default function App() {
               </span>
             </div>
             {isAdminOrManager && (
-              <button
-                type="button"
-                onClick={handlePrintTop5TrophyReport}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-95 text-white px-3.5 py-2 font-bold shadow-sm transition cursor-pointer"
-              >
-                <Award className="w-4 h-4" />
-                <span>พิมพ์ใบประกาศผลลำดับ 1–5 (รับโล่รางวัล)</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setTrophyOrderModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 px-3.5 py-2 font-bold shadow-2xs transition cursor-pointer"
+                >
+                  <Trophy className="w-4 h-4 text-amber-600" />
+                  <span>แจ้งลำดับเข้ารับโล่รางวัล (ลำดับ 1–5)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintTop5TrophyReport}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-95 text-white px-3.5 py-2 font-bold shadow-sm transition cursor-pointer"
+                >
+                  <Award className="w-4 h-4" />
+                  <span>พิมพ์ใบประกาศผลลำดับ 1–5 (รับโล่รางวัล)</span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -12111,6 +12479,24 @@ export default function App() {
 
               {/* Modal Body */}
               <div className="p-4 sm:p-5 overflow-y-auto space-y-4">
+                {isAdminOrManager && trophySchedule.categorySummaryByKey[activeModalRow.metaKey] && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="inline-flex items-center gap-2 font-bold text-amber-900">
+                      <Award className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>
+                        แจ้งลำดับเข้ารับโล่รางวัล (จองเลขลำดับ 1–5):{' '}
+                        {trophySchedule.categorySummaryByKey[activeModalRow.metaKey].summaryLabel}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTrophyOrderModalOpen(true)}
+                      className="font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer"
+                    >
+                      ดูตารางรับโล่รวมทุกกิจกรรม →
+                    </button>
+                  </div>
+                )}
                 {!activeModalRow.isApproved && !isAdminOrManager ? (
                   <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-8 text-center space-y-2.5">
                     <Clock className="w-10 h-10 text-amber-500 mx-auto" />
@@ -12222,21 +12608,34 @@ export default function App() {
                                           ไม่เข้าร่วม
                                         </span>
                                       ) : item.hasScore && item.rankNum ? (
-                                        <span
-                                          className={`inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${
-                                            item.rankNum === 1
-                                              ? 'bg-amber-100 text-amber-900 border-amber-300'
-                                              : item.rankNum === 2
-                                              ? 'bg-slate-100 text-slate-800 border-slate-300'
-                                              : item.rankNum === 3
-                                              ? 'bg-orange-100 text-orange-900 border-orange-300'
-                                              : item.rankNum === 4 || item.rankNum === 5
-                                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                              : 'bg-slate-50 text-slate-700 border-slate-200'
-                                          }`}
-                                        >
-                                          {getRankAwardLabel(item.rankNum, false, true, 'อันดับที่')}
-                                        </span>
+                                        <div className="flex flex-col items-start gap-1">
+                                          <span
+                                            className={`inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                                              item.rankNum === 1
+                                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                                : item.rankNum === 2
+                                                ? 'bg-slate-100 text-slate-800 border-slate-300'
+                                                : item.rankNum === 3
+                                                ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                                : item.rankNum === 4 || item.rankNum === 5
+                                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                                            }`}
+                                          >
+                                            {getRankAwardLabel(item.rankNum, false, true, 'อันดับที่')}
+                                          </span>
+                                          {item.rankNum >= 1 &&
+                                            item.rankNum <= 5 &&
+                                            trophySchedule.lookupByKey[`${activeModalRow.metaKey}__${item.rankNum}`] && (
+                                              <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                                <Award className="w-3 h-3 text-amber-600 shrink-0" />
+                                                <span>
+                                                  เข้ารับโล่ลำดับที่{' '}
+                                                  {trophySchedule.lookupByKey[`${activeModalRow.metaKey}__${item.rankNum}`]}
+                                                </span>
+                                              </span>
+                                            )}
+                                        </div>
                                       ) : (
                                         <span className="text-xs font-semibold text-slate-400">
                                           รอคะแนน
@@ -12336,6 +12735,312 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Modal: แจ้งลำดับเข้ารับโล่รางวัล ลำดับที่ 1–5 ทุกกิจกรรม ทุกระดับ */}
+        {isAdminOrManager && trophyOrderModalOpen && (() => {
+          const categoryMap: Record<string, ActivityLevelResultRow> = {};
+          allCategoryRows.forEach((r) => {
+            categoryMap[r.metaKey] = r;
+          });
+          const modalCompObj = COMPETITIONS.find((c) => c.id === trophyOrderCompFilter) || null;
+          const modalLevelFilters = [
+            'ทั้งหมด',
+            ...(modalCompObj
+              ? modalCompObj.levels
+              : Array.from(new Set(COMPETITIONS.flatMap((c) => c.levels)))),
+          ];
+          const tq = trophyOrderSearch.trim().toLowerCase();
+          const filteredSlots = trophySchedule.slots.filter((slot) => {
+            if (trophyOrderCompFilter !== 'all' && slot.comp.id !== trophyOrderCompFilter) {
+              return false;
+            }
+            if (
+              trophyOrderLevelFilter !== 'ทั้งหมด' &&
+              slot.level.trim() !== trophyOrderLevelFilter.trim()
+            ) {
+              return false;
+            }
+            if (tq) {
+              const catRow = categoryMap[`${slot.comp.id}__${slot.level.trim()}`];
+              const canShowWinner = Boolean(catRow && (catRow.isApproved || isAdminOrManager));
+              const entry =
+                canShowWinner && catRow
+                  ? catRow.rankedItems.find(
+                      (e) => !e.isAbsent && e.hasScore && e.rankNum === slot.rankNum
+                    )
+                  : null;
+              const hay = `${slot.receiveOrder} ${slot.comp.name} ${slot.level} ${getRankAwardLabel(
+                slot.rankNum,
+                false,
+                true,
+                'ลำดับที่'
+              )} ${entry ? `${entry.studentNames} ${entry.schoolName}` : ''}`.toLowerCase();
+              if (!hay.includes(tq)) return false;
+            }
+            return true;
+          });
+          const period1Slots = filteredSlots.filter((s) => s.period === 1);
+          const period2Slots = filteredSlots.filter((s) => s.period === 2);
+
+          const renderTrophySlotRows = (slotList: Top5TrophySlot[]) =>
+            slotList.map((slot) => {
+              const catRow = categoryMap[`${slot.comp.id}__${slot.level.trim()}`];
+              const isCatApproved = Boolean(catRow?.isApproved);
+              const canRevealWinner = isCatApproved || isAdminOrManager;
+              const winner =
+                canRevealWinner && catRow
+                  ? catRow.rankedItems.find(
+                      (e) => !e.isAbsent && e.hasScore && e.rankNum === slot.rankNum
+                    ) || null
+                  : null;
+              const awardLabel = getRankAwardLabel(slot.rankNum, false, true, 'ลำดับที่');
+
+              return (
+                <tr key={slot.receiveOrder} className="hover:bg-amber-50/40 transition-colors">
+                  <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                    <span className="inline-flex items-center justify-center min-w-[44px] rounded-lg bg-amber-100 border border-amber-300 px-2 py-0.5 text-xs font-extrabold text-amber-900 tabular-nums">
+                      {slot.receiveOrder}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <div className="font-bold text-slate-800 text-xs">{slot.comp.name}</div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">{slot.level}</div>
+                  </td>
+                  <td className="py-2.5 px-3 whitespace-nowrap">
+                    <span
+                      className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                        slot.rankNum === 1
+                          ? 'bg-amber-100 text-amber-900 border-amber-300'
+                          : slot.rankNum <= 3
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-slate-50 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {awardLabel}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-xs">
+                    {!canRevealWinner ? (
+                      <span className="text-slate-500 italic">
+                        รอผู้ดูแลระบบอนุมัติประกาศผล (สงวนลำดับเข้ารับที่ {slot.receiveOrder})
+                      </span>
+                    ) : winner ? (
+                      <div>
+                        <div className="font-bold text-slate-800">{winner.studentNames || '-'}</div>
+                        <div className="text-[11px] text-slate-600">{winner.schoolName}</div>
+                      </div>
+                    ) : isCatApproved ? (
+                      <span className="text-slate-400 italic">
+                        ไม่มีผู้ได้รับรางวัลในอันดับนี้ (สงวนเลขลำดับ)
+                      </span>
+                    ) : (
+                      <span className="text-sky-700 italic">
+                        รอผลการแข่งขัน (จองลำดับเข้ารับที่ {slot.receiveOrder})
+                      </span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 text-right whitespace-nowrap text-xs font-bold tabular-nums">
+                    {canRevealWinner && winner ? (
+                      <span className="text-amber-700">{winner.score.toFixed(2)}</span>
+                    ) : (
+                      <span className="text-slate-400">-</span>
+                    )}
+                  </td>
+                  <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                    {isCatApproved ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>อนุมัติผลแล้ว</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                        <Clock className="w-3 h-3" />
+                        <span>จองลำดับเข้ารับแล้ว</span>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              );
+            });
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
+              <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden">
+                {/* Modal Header */}
+                <div className="px-5 py-4 border-b border-slate-100 bg-gradient-to-r from-amber-50 via-white to-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-extrabold text-slate-800 flex items-center gap-2">
+                      <Award className="w-5 h-5 text-amber-500 shrink-0" />
+                      <span>แจ้งลำดับเข้ารับโล่รางวัล ลำดับที่ 1–5 (ทุกกิจกรรม ทุกระดับ)</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      กำหนดจองเลขลำดับเข้ารับโล่รางวัลล่วงหน้าครบทั้ง {trophySchedule.totalReservedCount} ลำดับ (ช่วงที่ 1 ชนะเลิศ 5 กิจกรรมหลัก ลำดับ 1–15 • ช่วงที่ 2 ลำดับที่เหลือ 16–{trophySchedule.totalReservedCount})
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {isAdminOrManager && (
+                      <button
+                        type="button"
+                        onClick={handlePrintTop5TrophyReport}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-xs cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4" />
+                        <span>พิมพ์ใบประกาศผลลำดับ 1–5</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setTrophyOrderModalOpen(false)}
+                      className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50 cursor-pointer"
+                      aria-label="ปิดหน้าต่าง"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filter Bar */}
+                <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/70 grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={trophyOrderSearch}
+                      onChange={(e) => setTrophyOrderSearch(e.target.value)}
+                      placeholder="ค้นหาเลขลำดับ / กิจกรรม / โรงเรียน / ชื่อ..."
+                      className="w-full rounded-xl border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <select
+                    value={trophyOrderCompFilter}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setTrophyOrderCompFilter(nextId);
+                      if (nextId !== 'all') {
+                        const c = COMPETITIONS.find((item) => item.id === nextId);
+                        if (c && !c.levels.includes(trophyOrderLevelFilter)) {
+                          setTrophyOrderLevelFilter('ทั้งหมด');
+                        }
+                      }
+                    }}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500 cursor-pointer"
+                  >
+                    <option value="all">กิจกรรม: ทั้งหมด</option>
+                    {COMPETITIONS.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={trophyOrderLevelFilter}
+                    onChange={(e) => setTrophyOrderLevelFilter(e.target.value)}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-amber-500 cursor-pointer"
+                  >
+                    {modalLevelFilters.map((lvl) => (
+                      <option key={lvl} value={lvl}>
+                        {lvl === 'ทั้งหมด' ? 'ระดับชั้น: ทั้งหมด' : lvl}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Body */}
+                <div className="p-4 sm:p-5 overflow-y-auto space-y-5">
+                  {filteredSlots.length === 0 ? (
+                    <div className="rounded-2xl border border-slate-100 bg-slate-50 p-8 text-center text-sm text-slate-400">
+                      ไม่พบข้อมูลลำดับเข้ารับโล่รางวัลตามเงื่อนไขที่เลือก
+                    </div>
+                  ) : (
+                    <>
+                      {period1Slots.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="rounded-xl bg-amber-900 text-white px-4 py-2 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2">
+                            <span>ช่วงที่ 1 : รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)</span>
+                            <span className="text-amber-200 text-xs">
+                              จำนวน {period1Slots.length} ลำดับ
+                            </span>
+                          </div>
+                          <div className="rounded-xl border border-slate-200 overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
+                              <thead>
+                                <tr className="bg-slate-50 text-slate-700 border-b border-slate-200 text-[11px]">
+                                  <th className="py-2 px-3 text-center font-bold whitespace-nowrap">
+                                    ลำดับเข้ารับ
+                                  </th>
+                                  <th className="py-2 px-3 font-bold">กิจกรรม / ระดับชั้น</th>
+                                  <th className="py-2 px-3 font-bold whitespace-nowrap">รางวัล</th>
+                                  <th className="py-2 px-3 font-bold">ผู้ได้รับรางวัล / สถานศึกษา</th>
+                                  <th className="py-2 px-3 text-right font-bold whitespace-nowrap">
+                                    คะแนน
+                                  </th>
+                                  <th className="py-2 px-3 text-center font-bold whitespace-nowrap">
+                                    สถานะ
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 bg-white">
+                                {renderTrophySlotRows(period1Slots)}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
+                      {period2Slots.length > 0 && (
+                        <div className="space-y-2">
+                          <div className="rounded-xl bg-slate-800 text-white px-4 py-2 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2">
+                            <span>
+                              ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ (เรียงตามลำดับการรับโล่รางวัล)
+                            </span>
+                            <span className="text-slate-300 text-xs">
+                              จำนวน {period2Slots.length} ลำดับ
+                            </span>
+                          </div>
+                          <div className="rounded-xl border border-slate-200 overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
+                              <thead>
+                                <tr className="bg-slate-50 text-slate-700 border-b border-slate-200 text-[11px]">
+                                  <th className="py-2 px-3 text-center font-bold whitespace-nowrap">
+                                    ลำดับเข้ารับ
+                                  </th>
+                                  <th className="py-2 px-3 font-bold">กิจกรรม / ระดับชั้น</th>
+                                  <th className="py-2 px-3 font-bold whitespace-nowrap">รางวัล</th>
+                                  <th className="py-2 px-3 font-bold">ผู้ได้รับรางวัล / สถานศึกษา</th>
+                                  <th className="py-2 px-3 text-right font-bold whitespace-nowrap">
+                                    คะแนน
+                                  </th>
+                                  <th className="py-2 px-3 text-center font-bold whitespace-nowrap">
+                                    สถานะ
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 bg-white">
+                                {renderTrophySlotRows(period2Slots)}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Modal Footer */}
+                <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/70 flex items-center justify-between gap-2 text-xs text-slate-500">
+                  <span>แสดง {filteredSlots.length} จาก {trophySchedule.totalReservedCount} ลำดับเข้ารับที่จองไว้</span>
+                  <button
+                    type="button"
+                    onClick={() => setTrophyOrderModalOpen(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                  >
+                    ปิดหน้าต่าง
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -12605,19 +13310,29 @@ export default function App() {
                 บันทึกการรายงานตัวเข้าร่วมแข่งขันแบบรายทีมหรือรายโรงเรียน ยกเลิกการลงทะเบียน และแจ้งไม่เข้าร่วมแข่งขัน (เชื่อมโยงกับหน้าลงคะแนนกรรมการ)
               </p>
             </div>
-            <button
-              type="button"
-              disabled={pendingCheckinCount === 0}
-              onClick={handleMarkAllPendingAbsent}
-              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition ${
-                pendingCheckinCount === 0
-                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
-                  : 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
-              }`}
-            >
-              <UserX className="w-4 h-4" />
-              <span>แจ้งไม่เข้าร่วมทีมที่ยังไม่ลงทะเบียนทั้งหมด ({pendingCheckinCount})</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowQrCheckinModal(true)}
+                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:opacity-95 text-white px-4 py-2.5 text-xs sm:text-sm font-bold shadow-md transition cursor-pointer"
+              >
+                <QrCode className="w-4 h-4" />
+                <span>สแกน QR Code</span>
+              </button>
+              <button
+                type="button"
+                disabled={pendingCheckinCount === 0}
+                onClick={handleMarkAllPendingAbsent}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition ${
+                  pendingCheckinCount === 0
+                    ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                    : 'bg-rose-600 hover:bg-rose-700 text-white cursor-pointer'
+                }`}
+              >
+                <UserX className="w-4 h-4" />
+                <span>แจ้งไม่เข้าร่วมทีมที่ยังไม่ลงทะเบียนทั้งหมด ({pendingCheckinCount})</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
@@ -13730,7 +14445,7 @@ export default function App() {
                             ).find((entry) => entry.reg.id === reg.id);
                             const roundInfo =
                               rankedEntry?.roundInfo ||
-                              getRegRoundBreakdown(selectedComp.id, reg.id, scores, roundScores, recusedJudges);
+                              getRegRoundBreakdown(selectedComp.id, reg.id, scores, roundScores, recusedJudges, reg, judges);
                             const hasScore = !isAbsent && Boolean(rankedEntry?.hasScore);
                             const displayScore = rankedEntry?.score || 0;
                             return (
@@ -14574,7 +15289,7 @@ export default function App() {
       const entries = targetRegs.map((reg) => {
         const judgeScoresPayload: Record<string, string | number> = {};
         scoreEntryJudges.forEach((j) => {
-          if (recusedJudges[reg.id]?.[j.id]) return;
+          if (recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)) return;
           const raw = getDraftValue(reg.id, j.id).trim();
           if (raw === '') {
             judgeScoresPayload[j.id] = '';
@@ -14901,7 +15616,7 @@ export default function App() {
                     let validCount = 0;
                     const validScores: number[] = [];
                     scoreEntryJudges.forEach((j) => {
-                      if (recusedJudges[reg.id]?.[j.id]) return;
+                      if (recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)) return;
                       const vStr = getDraftValue(reg.id, j.id).trim();
                       if (vStr !== '') {
                         const n = Number(vStr);
@@ -14976,12 +15691,14 @@ export default function App() {
                           )}
                         </td>
                         {scoreEntryJudges.map((j) => {
-                          const isRecused = Boolean(recusedJudges[reg.id]?.[j.id]);
+                          const isRestrictedJudge = Boolean(
+                            recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)
+                          );
                           return (
                             <td key={j.id} className="py-3 px-2.5 text-center">
-                              {isRecused ? (
+                              {isRestrictedJudge ? (
                                 <span className="inline-block rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-2 py-1 text-[11px] font-bold">
-                                  งดเว้น (โรงเรียนตน)
+                                  จำกัดสิทธิ์ (โรงเรียนตน)
                                 </span>
                               ) : (
                                 <input
@@ -15510,15 +16227,15 @@ export default function App() {
               </div>
             </div>
 
-            {/* เปิด-ปิด กระดานประกาศหน้าแรก */}
+            {/* เปิด-ปิด ข่าวสารและประกาศหน้าแรก */}
             <div className="pt-4 mt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="flex items-center gap-2">
                   <Megaphone className="w-4 h-4 text-orange-600 shrink-0" />
-                  <span className="text-sm font-bold text-slate-800">กระดานประกาศหน้าแรก (ภาพ / วีดีโอ)</span>
+                  <span className="text-sm font-bold text-slate-800">ข่าวสารและประกาศหน้าแรก (ภาพ / วีดีโอ)</span>
                 </div>
                 <p className="text-xs text-slate-500">
-                  เปิดหรือปิดการแสดงผลกระดานประกาศถัดจากส่วนสรุปในหน้าแรก (มีประกาศทั้งหมด {announcementBoard.items.length} รายการ)
+                  เปิดหรือปิดการแสดงผลข่าวสารและประกาศถัดจากส่วนสรุปในหน้าแรก (มีประกาศทั้งหมด {announcementBoard.items.length} รายการ)
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -15535,33 +16252,33 @@ export default function App() {
                     const nextEnabled = !announcementBoard.enabled;
                     try {
                       await appApiCall('/admin/settings', { announcementBoardEnabled: nextEnabled });
-                      showToast(nextEnabled ? 'เปิดแสดงกระดานประกาศหน้าแรกแล้ว' : 'ปิดการแสดงกระดานประกาศหน้าแรกแล้ว');
+                      showToast(nextEnabled ? 'เปิดแสดงข่าวสารและประกาศหน้าแรกแล้ว' : 'ปิดการแสดงข่าวสารและประกาศหน้าแรกแล้ว');
                     } catch (err) {
-                      showToast(err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนสถานะกระดานประกาศได้', 'error');
+                      showToast(err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนสถานะข่าวสารและประกาศได้', 'error');
                     }
                   }}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold text-white cursor-pointer ${
                     announcementBoard.enabled ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'
                   }`}
                 >
-                  {announcementBoard.enabled ? 'ปิดกระดานประกาศ' : 'เปิดกระดานประกาศ'}
+                  {announcementBoard.enabled ? 'ปิดข่าวสารและประกาศ' : 'เปิดข่าวสารและประกาศ'}
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* 1.2 จัดการกระดานประกาศหน้าแรก */}
+        {/* 1.2 จัดการข่าวสารและประกาศหน้าแรก */}
         {activeAdminSubmenu === 'announcements' && (
           <div className="space-y-6">
             <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
                   <Megaphone className="w-5 h-5 text-amber-600" />
-                  <span>กระดานประกาศหน้าแรก (ภาพ / วีดีโอ)</span>
+                  <span>ข่าวสารและประกาศหน้าแรก (ภาพ / วีดีโอ)</span>
                 </h3>
                 <p className="text-sm text-slate-500 mt-0.5">
-                  แสดงผลถัดลงมาจากส่วนสรุปยอดหน้าแรก รองรับการเปิด-ปิดกระดานและการเพิ่มสื่อรูปภาพหรือวีดีโอ
+                  แสดงผลถัดลงมาจากส่วนสรุปยอดหน้าแรก รองรับการเปิด-ปิดการแสดงผลและการเพิ่มสื่อรูปภาพหรือวีดีโอ
                 </p>
               </div>
               <div className="flex items-center gap-2.5 shrink-0">
@@ -15574,7 +16291,7 @@ export default function App() {
                     const nextEnabled = !announcementBoard.enabled;
                     try {
                       await appApiCall('/admin/settings', { announcementBoardEnabled: nextEnabled });
-                      showToast(nextEnabled ? 'เปิดแสดงกระดานประกาศหน้าแรกแล้ว' : 'ปิดการแสดงกระดานประกาศหน้าแรกแล้ว');
+                      showToast(nextEnabled ? 'เปิดแสดงข่าวสารและประกาศหน้าแรกแล้ว' : 'ปิดการแสดงข่าวสารและประกาศหน้าแรกแล้ว');
                     } catch (err) {
                       showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะได้', 'error');
                     }
@@ -15584,7 +16301,7 @@ export default function App() {
                   }`}
                 >
                   {announcementBoard.enabled ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  <span>{announcementBoard.enabled ? 'ปิดกระดานประกาศ' : 'เปิดกระดานประกาศ'}</span>
+                  <span>{announcementBoard.enabled ? 'ปิดข่าวสารและประกาศ' : 'เปิดข่าวสารและประกาศ'}</span>
                 </button>
               </div>
             </div>
@@ -16574,7 +17291,7 @@ export default function App() {
                 value={adminJudgeForm.schoolId}
                 onChange={(e) => setAdminJudgeForm((p) => ({ ...p, schoolId: e.target.value }))}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
-                title="ระบุสังกัดโรงเรียนของกรรมการ เพื่อรองรับการกดไม่ตัดสินลงคะแนนทีมโรงเรียนตนเอง"
+                title="ระบุสังกัดโรงเรียนของกรรมการ เพื่อจำกัดสิทธิ์ไม่ให้ลงคะแนนทีมโรงเรียนตนเองอัตโนมัติ (ยกเว้นกิจกรรมตอบปัญหาธรรมะ)"
               >
                 <option value="">สังกัดโรงเรียน (ถ้ามี / ไม่ระบุ)</option>
                 {schools.map((s) => (
@@ -17163,7 +17880,7 @@ export default function App() {
               </div>
             </div>
             <div className="rounded-xl border border-orange-200 bg-orange-50/50 p-3">
-              <div className="text-xs text-orange-800">สื่อกระดานประกาศ</div>
+              <div className="text-xs text-orange-800">สื่อข่าวสารและประกาศ</div>
               <div className="text-lg font-extrabold text-orange-900 mt-0.5">
                 {storageStats?.categories?.announcements?.files ?? 0}
               </div>
@@ -17259,8 +17976,14 @@ export default function App() {
       });
     };
 
+    const isTeamExcludedForJudge = (regItem: RegistrationItem) =>
+      Boolean(recusedJudges[regItem.id]?.[currentJudge.id] || isJudgeOwnSchoolRestricted(currentJudge, regItem));
+
     const handleCriterionInputChange = (regId: string, critKey: string, maxScore: number, rawVal: string) => {
       const targetReg = assignedRegs.find((x) => x.id === regId);
+      if (targetReg && isTeamExcludedForJudge(targetReg)) {
+        return;
+      }
       if (targetReg && !checkIns[regId]?.checkedIn) {
         openUncheckedCheckinModal(targetReg);
         return;
@@ -17304,10 +18027,17 @@ export default function App() {
       const entries: Array<{ registrationId: string; criteria: Record<string, number | ''> }> = [];
       const newlySavedIds: string[] = [];
       let firstUncheckedActive: RegistrationItem | null = null;
+      let hasEligibleActiveTeam = false;
+      let hasRestrictedTeam = false;
 
       for (const r of assignedRegs) {
-        if (absentRegs[r.id] || recusedJudges[r.id]?.[currentJudge.id]) continue;
         if (activeJudgeSchoolFilter !== 'all' && r.schoolId !== activeJudgeSchoolFilter) continue;
+        if (absentRegs[r.id]) continue;
+        if (isTeamExcludedForJudge(r)) {
+          hasRestrictedTeam = true;
+          continue;
+        }
+        hasEligibleActiveTeam = true;
         const isRowCheckedIn = Boolean(checkIns[r.id]?.checkedIn);
         const { total, hasAny } = computeRowTotal(r.id);
         if (!isRowCheckedIn) {
@@ -17338,6 +18068,13 @@ export default function App() {
       if (entries.length === 0) {
         if (firstUncheckedActive) {
           openUncheckedCheckinModal(firstUncheckedActive);
+          return;
+        }
+        if (!hasEligibleActiveTeam && hasRestrictedTeam) {
+          showToast(
+            'กรรมการที่สังกัดโรงเรียนเดียวกับผู้เข้าแข่งขันไม่มีสิทธิ์ลงคะแนนให้ทีมโรงเรียนของตนเอง (ยกเว้นกิจกรรมตอบปัญหาธรรมะ)',
+            'error'
+          );
           return;
         }
         showToast('กรุณากรอกคะแนนอย่างน้อย 1 รายการก่อนบันทึก', 'error');
@@ -17373,6 +18110,13 @@ export default function App() {
     const handleSaveSingleTeamScore = async (regItem: RegistrationItem) => {
       if (isApprovedByAdmin) {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้', 'error');
+        return;
+      }
+      if (isTeamExcludedForJudge(regItem)) {
+        showToast(
+          'กรรมการที่สังกัดโรงเรียนเดียวกับผู้เข้าแข่งขันไม่มีสิทธิ์ลงคะแนนให้ทีมโรงเรียนของตนเอง (ยกเว้นกิจกรรมตอบปัญหาธรรมะ)',
+          'error'
+        );
         return;
       }
       if (absentRegs[regItem.id]) {
@@ -17479,46 +18223,6 @@ export default function App() {
       }
     };
 
-    const handleToggleRecuseTeam = async (regItem: RegistrationItem) => {
-      if (isApprovedByAdmin) {
-        showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถเปลี่ยนแปลงการงดเว้นลงคะแนนได้', 'error');
-        return;
-      }
-      if (absentRegs[regItem.id]) {
-        showToast('ทีมนี้ถูกแจ้งไม่เข้าร่วมแข่งขันแล้ว', 'error');
-        return;
-      }
-      const currentlyRecused = Boolean(recusedJudges[regItem.id]?.[currentJudge.id]);
-      const nextRecused = !currentlyRecused;
-      const teamSchool = schools.find((s) => s.id === regItem.schoolId);
-      const teamLabel =
-        regItem.students.map((s) => s.name).join(', ') || teamSchool?.name || 'ทีมผู้เข้าแข่งขัน';
-
-      try {
-        await appApiCall('/judge/recuse', { registrationId: regItem.id, recused: nextRecused });
-        if (nextRecused) {
-          setDraftCriteriaScores((prev) => {
-            const emptyRow: Record<string, number | ''> = {};
-            criteriaList.forEach((c) => {
-              emptyRow[c.key] = '';
-            });
-            return { ...prev, [regItem.id]: emptyRow };
-          });
-          setUnlockedScoreCards((prev) => {
-            if (!prev[regItem.id]) return prev;
-            const next = { ...prev };
-            delete next[regItem.id];
-            return next;
-          });
-          showToast(`งดเว้นไม่ตัดสินลงคะแนนให้ "${teamLabel}" เรียบร้อยแล้ว (ระบบจะไม่นำคะแนนของท่านไปคิดคำนวณในทีมนี้)`);
-        } else {
-          showToast(`ยกเลิกงดเว้นการตัดสิน "${teamLabel}" แล้ว สามารถลงคะแนนได้ตามปกติ`);
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนสถานะงดเว้นลงคะแนนได้', 'error');
-      }
-    };
-
     const handleToggleChairmanComplete = async () => {
       if (!isChairman) return;
       if (isApprovedByAdmin) {
@@ -17526,23 +18230,60 @@ export default function App() {
         return;
       }
       const nextCompleted = !isJudgeCompleted;
-      if (nextCompleted && top5Ties.hasTop5Tie) {
+      if (nextCompleted) {
+        if (assignedRegs.length === 0) {
+          showToast('ยังไม่มีผู้เข้าแข่งขันในรายการและระดับชั้นนี้', 'error');
+          return;
+        }
+        setChairmanCompleteReviewOpen(true);
+        return;
+      }
+      try {
+        const res = await appApiCall('/judge/complete', { completed: false });
+        showToast(res.message || 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'ไม่สามารถส่งแจ้งสถานะการตัดสินได้', 'error');
+      }
+    };
+
+    const handleConfirmChairmanComplete = async () => {
+      if (!isChairman || isApprovedByAdmin || chairmanCompleteSubmitting) return;
+      if (assignedRegs.length === 0) {
+        showToast('ยังไม่มีผู้เข้าแข่งขันในรายการและระดับชั้นนี้', 'error');
+        return;
+      }
+      if (pendingReviewTeams.length > 0) {
         showToast(
-          'พบคะแนนลำดับที่ 1–5 เท่ากัน กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันก่อนแจ้งเสร็จสมบูรณ์',
+          `ยังมีทีมที่ยังไม่ได้บันทึกคะแนนจำนวน ${pendingReviewTeams.length} ทีม กรุณาบันทึกคะแนนหรือแจ้งไม่เข้าร่วมแข่งขันให้ครบทุกโรงเรียนก่อนยืนยัน`,
           'error'
         );
         return;
       }
-      try {
-        const res = await appApiCall('/judge/complete', { completed: nextCompleted });
+      if (missingFinalTop10ReviewTeams.length > 0) {
         showToast(
-          res.message ||
-            (nextCompleted
-              ? 'แจ้งผลการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
-              : 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว')
+          `ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ${missingFinalTop10ReviewTeams.length} ทีม กรุณาบันทึกคะแนนให้ครบก่อนยืนยัน`,
+          'error'
+        );
+        return;
+      }
+      if (top5Ties.hasTop5Tie) {
+        showToast(
+          'พบคะแนนลำดับที่ 1–5 เท่ากัน กรุณาจัดลำดับ 1–5 โดยคะแนนไม่เท่ากัน และระบุหมายเหตุการตัดสินในทีมที่คะแนนเท่ากันก่อนยืนยัน',
+          'error'
+        );
+        return;
+      }
+      setChairmanCompleteSubmitting(true);
+      try {
+        const res = await appApiCall('/judge/complete', { completed: true });
+        setChairmanCompleteReviewOpen(false);
+        showToast(
+          res.message || 'แจ้งผลการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
         );
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'ไม่สามารถส่งแจ้งสถานะการตัดสินได้', 'error');
+      } finally {
+        setChairmanCompleteSubmitting(false);
       }
     };
 
@@ -17550,13 +18291,13 @@ export default function App() {
       ? assignedRegs.filter((r) => {
           const hasRoundStore = Boolean(roundScores[r.id] || roundScoreCriteriaDetails[r.id]);
           const val = roundScores[r.id]?.qualifying?.[currentJudge.id] ?? (!hasRoundStore ? scores[r.id]?.[currentJudge.id] : undefined);
-          return !absentRegs[r.id] && !recusedJudges[r.id]?.[currentJudge.id] && val !== undefined && val !== null;
+          return !absentRegs[r.id] && !isTeamExcludedForJudge(r) && val !== undefined && val !== null;
         }).length
       : 0;
     const finalScoredCount = isTwoRound
       ? assignedRegs.filter((r) => {
           const val = roundScores[r.id]?.final?.[currentJudge.id];
-          return !absentRegs[r.id] && !recusedJudges[r.id]?.[currentJudge.id] && val !== undefined && val !== null;
+          return !absentRegs[r.id] && !isTeamExcludedForJudge(r) && val !== undefined && val !== null;
         }).length
       : 0;
 
@@ -17571,6 +18312,59 @@ export default function App() {
       judges
     );
     const top5Ties = detectTop5Ties(allRankedForLevel);
+    const levelReviewJudges = judges
+      .filter(
+        (j) =>
+          j.competitionId === currentJudge.competitionId &&
+          String(j.level || '').trim() === String(currentJudge.level || '').trim() &&
+          (!isDharmaQuiz || isChairmanJudgePosition(j.position))
+      )
+      .sort((a, b) => {
+        const ac = isChairmanJudgePosition(a.position) ? 0 : 1;
+        const bc = isChairmanJudgePosition(b.position) ? 0 : 1;
+        return ac - bc;
+      });
+    const pendingReviewTeams = allRankedForLevel.filter((e) => !e.isAbsent && !e.hasScore);
+    const absentReviewTeams = allRankedForLevel.filter((e) => e.isAbsent);
+    const scoredReviewTeams = allRankedForLevel.filter((e) => !e.isAbsent && e.hasScore);
+    const someFinalScoredForReview =
+      isTwoRound &&
+      allRankedForLevel.some((e) => e.roundGroup === 'final_top10' && e.roundInfo.finalCalc.judgeCount > 0);
+    const missingFinalTop10ReviewTeams = someFinalScoredForReview
+      ? allRankedForLevel.filter((e) => e.roundGroup === 'final_top10' && e.roundInfo.finalCalc.judgeCount === 0)
+      : [];
+    const chairmanUnscoredReviewCount = allRankedForLevel.filter((e) => {
+      if (e.isAbsent || isTeamExcludedForJudge(e.reg)) return false;
+      if (isTwoRound) {
+        const hasRS = Boolean(roundScores[e.reg.id] || roundScoreCriteriaDetails[e.reg.id]);
+        if (someFinalScoredForReview && e.roundGroup === 'final_top10') {
+          const fv = roundScores[e.reg.id]?.final?.[currentJudge.id];
+          return fv === undefined || fv === null;
+        }
+        const qv =
+          roundScores[e.reg.id]?.qualifying?.[currentJudge.id] ??
+          (!hasRS ? scores[e.reg.id]?.[currentJudge.id] : undefined);
+        return qv === undefined || qv === null;
+      }
+      const sv = scores[e.reg.id]?.[currentJudge.id];
+      return sv === undefined || sv === null;
+    }).length;
+    const reviewMedalCounts = scoredReviewTeams.reduce(
+      (acc, e) => {
+        const lbl = getMedalTier(e.score, true).label;
+        if (lbl === 'เหรียญทอง') acc.gold += 1;
+        else if (lbl === 'เหรียญเงิน') acc.silver += 1;
+        else if (lbl === 'เหรียญทองแดง') acc.bronze += 1;
+        else acc.participant += 1;
+        return acc;
+      },
+      { gold: 0, silver: 0, bronze: 0, participant: 0 }
+    );
+    const canConfirmChairmanComplete =
+      allRankedForLevel.length > 0 &&
+      pendingReviewTeams.length === 0 &&
+      missingFinalTop10ReviewTeams.length === 0 &&
+      !top5Ties.hasTop5Tie;
     const twoRoundRankedEntries = isTwoRound ? allRankedForLevel : [];
     const qualRankByRegId: Record<string, number> = {};
     twoRoundRankedEntries.forEach((e) => {
@@ -17622,7 +18416,7 @@ export default function App() {
       }
       item.teamCount += 1;
       const isAb = Boolean(absentRegs[r.id]);
-      const isRec = Boolean(recusedJudges[r.id]?.[currentJudge.id]);
+      const isRec = isTeamExcludedForJudge(r);
       const hasRoundStore = Boolean(roundScores[r.id] || roundScoreCriteriaDetails[r.id]);
       const savedScoreVal = isTwoRound
         ? roundScores[r.id]?.[judgeScoringRound]?.[currentJudge.id] ??
@@ -17682,7 +18476,7 @@ export default function App() {
                 ? 'ประธานกรรมการตัดสินกรอกจำนวนข้อสอบที่ตอบถูกต้องคนเดียวเท่านั้น (ไม่ต้องเฉลี่ยคะแนน) หรือแจ้งไม่เข้าร่วมแข่งขันหากไม่ปรากฏผู้เข้าแข่งขัน'
                 : isTwoRound
                 ? 'รอบตัดสินคัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก และประกาศผลรวมโดยนำรอบตัดสิน 1–10 ต่อท้ายด้วยรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1–10'
-                : 'กรอกคะแนนแยกตามเกณฑ์ในใบลงคะแนน หรือกดปุ่ม "ไม่ตัดสินลงคะแนน" หากเป็นทีมโรงเรียนของตน'}
+                : 'กรอกคะแนนแยกตามเกณฑ์ในใบลงคะแนน (หากเป็นทีมโรงเรียนเดียวกับกรรมการ ระบบจะจำกัดสิทธิ์ไม่ให้ลงคะแนนให้โรงเรียนของตนเองโดยอัตโนมัติ ยกเว้นกิจกรรมตอบปัญหาธรรมะ)'}
             </p>
           </div>
           <div className="flex flex-col sm:items-end gap-2 shrink-0">
@@ -18000,7 +18794,7 @@ export default function App() {
                     const activeTeamCount = Math.max(0, opt.teamCount - opt.absentCount - opt.recusedCount);
                     let statusText = `รอลงคะแนน (${opt.scoredCount}/${activeTeamCount} ทีม)`;
                     if (opt.absentCount === opt.teamCount) statusText = 'ไม่เข้าร่วมแข่งขัน';
-                    else if (opt.recusedCount === opt.teamCount) statusText = 'งดเว้นลงคะแนน';
+                    else if (opt.recusedCount === opt.teamCount) statusText = 'จำกัดสิทธิ์ (โรงเรียนของตน)';
                     else if (activeTeamCount > 0 && opt.scoredCount >= activeTeamCount) statusText = `ลงคะแนนแล้ว (${opt.scoredCount}/${activeTeamCount})`;
                     return (
                       <option key={opt.schoolId} value={opt.schoolId}>
@@ -18067,7 +18861,7 @@ export default function App() {
                       </span>
                     )}
                     {isAllRecused && !isDone && (
-                      <span className={`text-[10px] ${isSelected ? 'text-amber-200' : 'text-amber-600'}`}>งดเว้น</span>
+                      <span className={`text-[10px] ${isSelected ? 'text-amber-200' : 'text-amber-600'}`}>จำกัดสิทธิ์</span>
                     )}
                     {isAllAbsent && !isDone && (
                       <span className={`text-[10px] ${isSelected ? 'text-rose-200' : 'text-rose-600'}`}>ไม่มา</span>
@@ -18100,8 +18894,8 @@ export default function App() {
                 const sch = schools.find((s) => s.id === r.schoolId);
                 const isAbsent = Boolean(absentRegs[r.id]);
                 const isCheckedIn = Boolean(checkIns[r.id]?.checkedIn);
-                const isRecused = Boolean(recusedJudges[r.id]?.[currentJudge.id]);
                 const isOwnSchool = Boolean(currentJudge.schoolId && r.schoolId === currentJudge.schoolId);
+                const isRecused = isTeamExcludedForJudge(r);
                 const qRank = qualRankByRegId[r.id] ?? null;
                 const isTop10Qual = qRank !== null && qRank <= 10;
                 const { total, hasAny } = computeRowTotal(r.id);
@@ -18176,7 +18970,7 @@ export default function App() {
                           )}
                           {isRecused && (
                             <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-600 text-white">
-                              งดเว้นลงคะแนน (ทีมโรงเรียนของตน)
+                              จำกัดสิทธิ์ลงคะแนน (โรงเรียนของตน)
                             </span>
                           )}
                           {isTwoRound && (
@@ -18264,7 +19058,7 @@ export default function App() {
                           {isAbsent
                             ? 'ไม่เข้าร่วมแข่งขัน'
                             : isRecused
-                            ? 'ไม่ตัดสิน (งดเว้น)'
+                            ? 'จำกัดสิทธิ์ (โรงเรียนตน)'
                             : hasAny
                             ? `${total} ${isDharmaQuiz ? 'ข้อ/คะแนน' : 'คะแนน'}`
                             : '-'}
@@ -18273,8 +19067,11 @@ export default function App() {
                     </div>
 
                     {!isAbsent && isRecused && (
-                      <div className="rounded-xl bg-amber-100/70 border border-amber-200 px-4 py-3 text-xs sm:text-sm font-semibold text-amber-900">
-                        ท่านเลือก &quot;ไม่ตัดสินลงคะแนน (ทีมโรงเรียนของตน)&quot; ระบบจะไม่นำคะแนนของท่านไปคิดคำนวณรวมสำหรับทีมนี้ (ใช้คะแนนจากกรรมการท่านอื่นแทน)
+                      <div className="rounded-xl bg-amber-100/80 border border-amber-300 px-4 py-3 text-xs sm:text-sm font-semibold text-amber-950 flex items-start gap-2.5">
+                        <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        <span>
+                          จำกัดสิทธิ์การลงคะแนน: ท่านสังกัดโรงเรียนเดียวกับผู้เข้าแข่งขัน จึงไม่มีสิทธิ์ลงคะแนนตัดสินให้ทีมโรงเรียนของตนเองในกิจกรรมนี้ (ยกเว้นกิจกรรมตอบปัญหาธรรมะ) ระบบจะคำนวณผลจากคะแนนของกรรมการท่านอื่นแทน
+                        </span>
                       </div>
                     )}
 
@@ -18369,28 +19166,6 @@ export default function App() {
                             </>
                           )}
                         </button>
-
-                        {!isAbsent && (
-                          <button
-                            type="button"
-                            disabled={isApprovedByAdmin}
-                            onClick={() => void handleToggleRecuseTeam(r)}
-                            className={`inline-flex items-center gap-1.5 rounded-xl font-bold px-3.5 py-2 text-xs sm:text-sm border transition ${
-                              isApprovedByAdmin
-                                ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                : isRecused
-                                ? 'bg-amber-600 hover:bg-amber-700 text-white border-amber-700 cursor-pointer'
-                                : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 cursor-pointer'
-                            }`}
-                          >
-                            <ShieldCheck className="w-4 h-4" />
-                            <span>
-                              {isRecused
-                                ? 'ยกเลิกไม่ตัดสินลงคะแนน'
-                                : 'ไม่ตัดสินลงคะแนน (ทีมโรงเรียนของตน)'}
-                            </span>
-                          </button>
-                        )}
                       </div>
 
                       {!isAbsent && !isRecused && (
@@ -18496,6 +19271,436 @@ export default function App() {
           )}
         </form>
           </>
+        )}
+
+        {isChairman && chairmanCompleteReviewOpen && !isApprovedByAdmin && !isJudgeCompleted && (
+          <div
+            onClick={() => {
+              if (!chairmanCompleteSubmitting) setChairmanCompleteReviewOpen(false);
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-fadeIn"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden"
+            >
+              {/* Modal Header */}
+              <div className="px-5 py-4 bg-gradient-to-r from-sky-600 via-indigo-600 to-emerald-600 text-white flex items-start justify-between gap-3 shrink-0">
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 rounded-full bg-white/20 px-2.5 py-0.5 text-[11px] font-bold">
+                    <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>ตรวจสอบผลคะแนนก่อนแจ้งอนุมัติผลไปยังผู้ดูแลระบบ</span>
+                  </div>
+                  <h3 className="text-base sm:text-lg font-extrabold leading-snug">
+                    {assignedComp?.name || '-'} ({currentJudge.level})
+                  </h3>
+                  <div className="text-xs text-sky-100">
+                    ประธานกรรมการตัดสิน: <strong>{currentJudge.name}</strong>
+                    {isDharmaQuiz
+                      ? ' • ตอบปัญหาธรรมะ (ประธานกรรมการเป็นผู้ลงคะแนนคนเดียว)'
+                      : isTwoRound
+                      ? ' • ระบบการแข่งขัน 2 รอบ (รอบตัดสิน 1–10 + รอบคัดเลือกต่อท้าย)'
+                      : ' • คะแนนเฉลี่ยจากคณะกรรมการตัดสิน (เต็ม 100)'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={chairmanCompleteSubmitting}
+                  onClick={() => setChairmanCompleteReviewOpen(false)}
+                  aria-label="ปิดหน้าต่าง"
+                  className="rounded-xl bg-white/15 hover:bg-white/25 p-2 text-white transition cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Modal Scrollable Content */}
+              <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+                {/* KPI Summary */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <div className="text-[11px] font-semibold text-slate-500">ทีม / โรงเรียนทั้งหมด</div>
+                    <div className="text-lg font-extrabold text-slate-900 mt-0.5">
+                      {allRankedForLevel.length} ทีม
+                    </div>
+                    <div className="text-[11px] text-slate-500">{schoolStatsMap.size} โรงเรียน</div>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3">
+                    <div className="text-[11px] font-semibold text-emerald-800">ตัดสินมีคะแนนแล้ว</div>
+                    <div className="text-lg font-extrabold text-emerald-900 mt-0.5">
+                      {scoredReviewTeams.length} ทีม
+                    </div>
+                    <div className="text-[11px] text-emerald-700">
+                      ไม่เข้าร่วม {absentReviewTeams.length} • รอคะแนน {pendingReviewTeams.length}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3">
+                    <div className="text-[11px] font-semibold text-amber-800">สรุประดับเหรียญรางวัล</div>
+                    <div className="text-xs font-extrabold text-amber-950 mt-1 leading-relaxed">
+                      ทอง {reviewMedalCounts.gold} • เงิน {reviewMedalCounts.silver}
+                      <br />
+                      ทองแดง {reviewMedalCounts.bronze} • เข้าร่วม {reviewMedalCounts.participant}
+                    </div>
+                  </div>
+                  <div
+                    className={`rounded-2xl border p-3 ${
+                      canConfirmChairmanComplete
+                        ? 'border-sky-200 bg-sky-50/70'
+                        : 'border-rose-200 bg-rose-50/70'
+                    }`}
+                  >
+                    <div
+                      className={`text-[11px] font-semibold ${
+                        canConfirmChairmanComplete ? 'text-sky-800' : 'text-rose-800'
+                      }`}
+                    >
+                      สถานะความพร้อม
+                    </div>
+                    <div
+                      className={`text-sm font-extrabold mt-1 ${
+                        canConfirmChairmanComplete ? 'text-sky-900' : 'text-rose-800'
+                      }`}
+                    >
+                      {canConfirmChairmanComplete ? '✓ พร้อมแจ้งอนุมัติผล' : '⚠️ ยังไม่พร้อมยืนยัน'}
+                    </div>
+                    <div
+                      className={`text-[11px] mt-0.5 ${
+                        canConfirmChairmanComplete ? 'text-sky-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {canConfirmChairmanComplete
+                        ? 'ตรวจสอบผลคะแนนทั้งหมดด้านล่าง'
+                        : 'กรุณาตรวจสอบรายการที่ค้างด้านล่าง'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Validation / Readiness Alerts */}
+                {pendingReviewTeams.length > 0 && (
+                  <div className="rounded-2xl border border-rose-300 bg-rose-50 p-3.5 text-xs sm:text-sm text-rose-900 space-y-1.5">
+                    <div className="font-extrabold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>
+                        ยังตัดสินไม่ครบทุกโรงเรียน: พบ {pendingReviewTeams.length} ทีมที่ยังไม่ได้บันทึกคะแนน (และยังไม่ได้แจ้งไม่เข้าร่วมแข่งขัน)
+                      </span>
+                    </div>
+                    <div className="text-xs text-rose-800">
+                      โรงเรียนที่ค้าง:{' '}
+                      {pendingReviewTeams
+                        .map((e) => schools.find((s) => s.id === e.reg.schoolId)?.name || '-')
+                        .join(', ')}
+                    </div>
+                  </div>
+                )}
+
+                {missingFinalTop10ReviewTeams.length > 0 && (
+                  <div className="rounded-2xl border border-rose-300 bg-rose-50 p-3.5 text-xs sm:text-sm text-rose-900 space-y-1">
+                    <div className="font-extrabold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>
+                        ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน{' '}
+                        {missingFinalTop10ReviewTeams.length} ทีม
+                      </span>
+                    </div>
+                    <div className="text-xs text-rose-800">
+                      โรงเรียนที่ค้างรอบตัดสิน:{' '}
+                      {missingFinalTop10ReviewTeams
+                        .map((e) => schools.find((s) => s.id === e.reg.schoolId)?.name || '-')
+                        .join(', ')}
+                    </div>
+                  </div>
+                )}
+
+                {top5Ties.hasTop5Tie && (
+                  <div className="rounded-2xl border border-rose-300 bg-rose-50 p-3.5 text-xs sm:text-sm text-rose-900 space-y-1">
+                    <div className="font-extrabold flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                      <span>
+                        พบคะแนนลำดับที่ 1–5 เท่ากัน ({top5Ties.groups.map((g) => `${g.scoreText} คะแนน (อันดับ ${g.ranks.join(', ')})`).join(' / ')})
+                      </span>
+                    </div>
+                    <div className="text-xs text-rose-800">
+                      กรุณากลับไปปรับคะแนนให้ลำดับที่ 1–5 มีคะแนนไม่เท่ากัน และบันทึกหมายเหตุการตัดสินก่อนยืนยันแจ้งอนุมัติผล
+                    </div>
+                  </div>
+                )}
+
+                {canConfirmChairmanComplete && chairmanUnscoredReviewCount > 0 && !isDharmaQuiz && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      หมายเหตุ: พบ {chairmanUnscoredReviewCount} ทีมที่ท่าน (ประธานกรรมการ) ยังไม่ได้บันทึกคะแนนส่วนตัว แต่มีคะแนนจากกรรมการท่านอื่นแล้ว ท่านสามารถตรวจสอบผลคะแนนรวมและยืนยันแจ้งอนุมัติผลได้ หรือปิดหน้าต่างเพื่อกลับไปบันทึกคะแนนเพิ่มเติม
+                    </span>
+                  </div>
+                )}
+
+                {canConfirmChairmanComplete && (
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs sm:text-sm font-bold text-emerald-900 flex items-center gap-2">
+                    <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                    <span>
+                      ตัดสินครบทุกโรงเรียนแล้ว กรุณาตรวจสอบรายละเอียดผลคะแนนทั้งหมดด้านล่าง แล้วกดปุ่ม “ยืนยันแจ้งอนุมัติผลไปยังผู้ดูแลระบบ”
+                    </span>
+                  </div>
+                )}
+
+                {/* Full Scoreboard Table */}
+                <div className="rounded-2xl border border-slate-200 overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-700 border-b border-slate-200 text-xs">
+                        <th className="py-2.5 px-3 font-bold whitespace-nowrap">ลำดับที่</th>
+                        <th className="py-2.5 px-3 font-bold">โรงเรียน / ผู้เข้าแข่งขัน</th>
+                        <th className="py-2.5 px-3 font-bold">
+                          {isDharmaQuiz ? 'คะแนนประธานกรรมการ' : 'คะแนนกรรมการแต่ละท่าน'}
+                        </th>
+                        <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
+                          {isDharmaQuiz ? 'คะแนน (ข้อที่ถูก)' : 'คะแนนรวม (เต็ม 100)'}
+                        </th>
+                        <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">ระดับรางวัล</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {allRankedForLevel.map((entry, idx) => {
+                        const sch = schools.find((s) => s.id === entry.reg.schoolId);
+                        const isOwnTeam = Boolean(currentJudge.schoolId && entry.reg.schoolId === currentJudge.schoolId);
+                        const medal = entry.isAbsent
+                          ? { label: 'ไม่เข้าร่วมแข่งขัน', badgeCls: 'bg-rose-50 text-rose-700 border-rose-200' }
+                          : getMedalTier(entry.score, entry.hasScore);
+                        const prevEntry = idx > 0 ? allRankedForLevel[idx - 1] : null;
+                        const showFinalHeader =
+                          isTwoRound &&
+                          entry.hasScore &&
+                          entry.roundGroup === 'final_top10' &&
+                          (!prevEntry || prevEntry.roundGroup !== 'final_top10');
+                        const showQualRestHeader =
+                          isTwoRound &&
+                          entry.hasScore &&
+                          entry.roundGroup === 'qualifying_rest' &&
+                          (!prevEntry || prevEntry.roundGroup !== 'qualifying_rest');
+                        const tieNoteText = (tieBreakNotes[entry.reg.id] || '').trim();
+
+                        return (
+                          <React.Fragment key={entry.reg.id}>
+                            {showFinalHeader && (
+                              <tr className="bg-emerald-50/90 text-emerald-900 border-y border-emerald-200">
+                                <td colSpan={5} className="py-2 px-3 text-xs font-extrabold">
+                                  รอบตัดสิน (คัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)
+                                </td>
+                              </tr>
+                            )}
+                            {showQualRestHeader && (
+                              <tr className="bg-amber-50/90 text-amber-900 border-y border-amber-200">
+                                <td colSpan={5} className="py-2 px-3 text-xs font-extrabold">
+                                  รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10 ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)
+                                </td>
+                              </tr>
+                            )}
+                            <tr
+                              className={
+                                !entry.isAbsent && !entry.hasScore
+                                  ? 'bg-rose-50/60'
+                                  : entry.isAbsent
+                                  ? 'bg-slate-50/70 opacity-75'
+                                  : 'hover:bg-sky-50/30'
+                              }
+                            >
+                              <td className="py-2.5 px-3 whitespace-nowrap align-top">
+                                {entry.isAbsent ? (
+                                  <span className="inline-flex px-2 py-0.5 rounded-full text-[11px] font-bold bg-rose-100 text-rose-700 border border-rose-200">
+                                    ไม่เข้าร่วม
+                                  </span>
+                                ) : entry.hasScore && entry.rankNum ? (
+                                  <span
+                                    className={`inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                                      entry.rankNum === 1
+                                        ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                        : entry.rankNum === 2
+                                        ? 'bg-slate-100 text-slate-800 border-slate-300'
+                                        : entry.rankNum === 3
+                                        ? 'bg-orange-100 text-orange-900 border-orange-300'
+                                        : entry.rankNum <= 5
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                        : 'bg-slate-50 text-slate-700 border-slate-200'
+                                    }`}
+                                  >
+                                    {getRankAwardLabel(entry.rankNum, false, true, 'อันดับที่')}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setJudgeScoringSchoolFilter(entry.reg.schoolId);
+                                      setChairmanCompleteReviewOpen(false);
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                                  >
+                                    <span>รอคะแนน (ไปกรอก)</span>
+                                  </button>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 align-top">
+                                <div className="font-bold text-slate-900">
+                                  {sch?.name || 'ไม่ระบุโรงเรียน'}
+                                  {isOwnTeam && (
+                                    <span className="ml-1.5 inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                                      โรงเรียนของตน
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs text-slate-600 mt-0.5">
+                                  {entry.reg.students.map((s) => s.name).join(', ') || '-'}
+                                </div>
+                                {entry.hasScore && entry.roundInfo.isTwoRound && (
+                                  <div
+                                    className={`text-[11px] font-semibold mt-1 ${
+                                      entry.roundGroup === 'final_top10' ? 'text-emerald-700' : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {entry.roundGroup === 'final_top10'
+                                      ? `คัดเลือก #${entry.qualifyingRank || '-'} (${entry.roundInfo.qualifyingCalc.average100.toFixed(2)})${
+                                          entry.roundInfo.finalCalc.judgeCount > 0
+                                            ? ` • รอบตัดสิน (${entry.roundInfo.finalCalc.average100.toFixed(2)})`
+                                            : ' • รอคะแนนรอบตัดสิน'
+                                        }`
+                                      : `รอบคัดเลือก #${entry.qualifyingRank || '-'} (${entry.roundInfo.qualifyingCalc.average100.toFixed(2)})`}
+                                  </div>
+                                )}
+                                {tieNoteText && (
+                                  <div className="mt-1 inline-block rounded-lg bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                                    หมายเหตุการตัดสิน: {tieNoteText}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 align-top">
+                                {entry.isAbsent ? (
+                                  <span className="text-xs text-slate-400">-</span>
+                                ) : (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {levelReviewJudges.map((jdgItem) => {
+                                      const restrictedForTeam =
+                                        isJudgeOwnSchoolRestricted(jdgItem, entry.reg) ||
+                                        Boolean(recusedJudges[entry.reg.id]?.[jdgItem.id]);
+                                      if (restrictedForTeam) {
+                                        return (
+                                          <span
+                                            key={jdgItem.id}
+                                            className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold"
+                                          >
+                                            {jdgItem.name}: จำกัดสิทธิ์ (โรงเรียนตน)
+                                          </span>
+                                        );
+                                      }
+                                      const sc = entry.judgeScores[jdgItem.id];
+                                      if (typeof sc === 'number' && !Number.isNaN(sc)) {
+                                        return (
+                                          <span
+                                            key={jdgItem.id}
+                                            className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-800 text-[11px] font-semibold tabular-nums"
+                                          >
+                                            {jdgItem.name}: {sc.toFixed(isDharmaQuiz ? 0 : 2)}
+                                          </span>
+                                        );
+                                      }
+                                      return (
+                                        <span
+                                          key={jdgItem.id}
+                                          className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 text-slate-400 text-[11px]"
+                                        >
+                                          {jdgItem.name}: รอคะแนน
+                                        </span>
+                                      );
+                                    })}
+                                    {levelReviewJudges.length === 0 &&
+                                      Object.entries(entry.judgeScores).map(([jid, sc]) => (
+                                        <span
+                                          key={jid}
+                                          className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 text-[11px] font-semibold tabular-nums"
+                                        >
+                                          {jid}: {sc}
+                                        </span>
+                                      ))}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-extrabold text-amber-700 tabular-nums whitespace-nowrap align-top">
+                                {entry.isAbsent ? (
+                                  <span className="text-slate-400">-</span>
+                                ) : entry.hasScore ? (
+                                  <div>
+                                    <div>{entry.score.toFixed(2)}</div>
+                                    {entry.roundInfo.isTwoRound && (
+                                      <div
+                                        className={`text-[10px] font-semibold ${
+                                          entry.roundGroup === 'final_top10' ? 'text-emerald-700' : 'text-amber-700'
+                                        }`}
+                                      >
+                                        {entry.roundGroup === 'final_top10'
+                                          ? entry.roundInfo.finalCalc.judgeCount > 0
+                                            ? 'รอบตัดสิน'
+                                            : 'รอบคัดเลือก (1–10)'
+                                          : 'รอบคัดเลือก'}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-rose-600 text-xs font-bold">รอคะแนน</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap align-top">
+                                <span
+                                  className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border ${medal.badgeCls}`}
+                                >
+                                  {medal.label}
+                                </span>
+                              </td>
+                            </tr>
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Modal Footer */}
+              <div className="px-5 py-4 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
+                <div className="text-xs text-slate-600">
+                  เมื่อกดยืนยัน ระบบจะส่งแจ้งเตือนผลการตัดสินไปยังผู้ดูแลระบบเพื่ออนุมัติประกาศผลอย่างเป็นทางการ
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={chairmanCompleteSubmitting}
+                    onClick={() => setChairmanCompleteReviewOpen(false)}
+                    className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-4 py-2.5 text-xs sm:text-sm font-bold transition cursor-pointer disabled:opacity-50"
+                  >
+                    ปิด / กลับไปแก้ไข
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!canConfirmChairmanComplete || chairmanCompleteSubmitting}
+                    onClick={() => void handleConfirmChairmanComplete()}
+                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition ${
+                      !canConfirmChairmanComplete || chairmanCompleteSubmitting
+                        ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                        : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white cursor-pointer'
+                    }`}
+                  >
+                    {chairmanCompleteSubmitting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>
+                      {chairmanCompleteSubmitting
+                        ? 'กำลังส่งแจ้งอนุมัติผล...'
+                        : 'ยืนยันแจ้งอนุมัติผลไปยังผู้ดูแลระบบ'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
       </div>
     );
@@ -20480,6 +21685,42 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* QR Code Check-in Scanner Modal */}
+      <QrCheckinScannerModal
+        isOpen={showQrCheckinModal}
+        onClose={() => setShowQrCheckinModal(false)}
+        registrations={registrations}
+        schools={schools}
+        competitions={COMPETITIONS}
+        schedules={schedules}
+        checkIns={checkIns}
+        absentRegs={absentRegs}
+        evalMeta={evalMeta}
+        onCheckinAction={async (reg, status) => {
+          try {
+            const res = await appApiCall('/competition/checkin', {
+              registrationId: reg.id,
+              status
+            });
+            showToast(res.message || 'บันทึกสถานะรายงานตัวเข้าร่วมแข่งขันเรียบร้อยแล้ว');
+            return true;
+          } catch (err) {
+            showToast(
+              err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะรายงานตัวได้',
+              'error'
+            );
+            return false;
+          }
+        }}
+        onEditRegistration={(reg) => {
+          const fullReg = registrations.find((item) => item.id === reg.id);
+          if (fullReg) {
+            setConfirmDeleteRegId(null);
+            openBySchoolEditModal(fullReg);
+          }
+        }}
+      />
 
       {/* Registration Summary Detail Modal */}
       {regSummaryInspectTarget &&

@@ -143,6 +143,8 @@ if ($bootstrapJson === false) {
     <div id="printModalContainer"></div>
 
     <script type="application/json" id="initial-bootstrap"><?= $bootstrapJson ?></script>
+    <script src="assets/js/vendor/qrcode.min.js"></script>
+    <script src="assets/js/vendor/jsQR.js"></script>
     <script src="assets/js/print.js"></script>
     <script src="assets/js/app.js"></script>
   </body>

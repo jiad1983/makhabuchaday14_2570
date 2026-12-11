@@ -93,7 +93,8 @@
   }
 
   function convertHtmlTextToThaiDigits(htmlString) {
-    return String(htmlString || '').replace(/(<[^>]+>)|([^<]+)/g, function (_m, tag, text) {
+    return String(htmlString || '').replace(/(<([a-z0-9-]+)[^>]*data-keep-ascii="1"[^>]*>[^<]*<\/\2>)|(<[^>]+>)|([^<]+)/gi, function (_m, keepBlock, _tagName, tag, text) {
+      if (keepBlock) return keepBlock;
       if (tag) return tag;
       return toThaiDigits(text);
     });
@@ -272,6 +273,83 @@
     containerEl.appendChild(backdrop);
   }
 
+  const TEAM_QR_PREFIX = 'MAKHA70:REG:';
+  const qrDataUrlCache = {};
+
+  function encodeTeamQrPayload(regId) {
+    return TEAM_QR_PREFIX + String(regId == null ? '' : regId).trim();
+  }
+
+  function normalizeAsciiDigits(val) {
+    return String(val == null ? '' : val).replace(/[๐-๙]/g, function (ch) {
+      return String('๐๑๒๓๔๕๖๗๘๙'.indexOf(ch));
+    });
+  }
+
+  function parseTeamQrPayload(rawValue) {
+    const trimmed = normalizeAsciiDigits(String(rawValue == null ? '' : rawValue).trim());
+    if (!trimmed) return null;
+    if (trimmed.toUpperCase().indexOf(TEAM_QR_PREFIX) === 0) {
+      const idPart = trimmed.slice(TEAM_QR_PREFIX.length).trim();
+      return idPart || null;
+    }
+    if (/^https?:\/\//i.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed);
+        const qId = parsed.searchParams.get('regId') || parsed.searchParams.get('reg') || parsed.searchParams.get('registrationId');
+        if (qId && qId.trim()) return normalizeAsciiDigits(qId.trim());
+        const hashMatch = parsed.hash.match(/reg(?:Id)?=([^&]+)/i);
+        if (hashMatch && hashMatch[1]) return normalizeAsciiDigits(decodeURIComponent(hashMatch[1]).trim());
+      } catch (_err) {
+        // ignore invalid URL
+      }
+    }
+    return trimmed;
+  }
+
+  function getTeamQrDataUrl(regId, targetPx) {
+    const cleanId = String(regId == null ? '' : regId).trim();
+    if (!cleanId) return '';
+    const sizePx = targetPx || 180;
+    const payload = encodeTeamQrPayload(cleanId);
+    const cacheKey = payload + '__' + sizePx;
+    if (qrDataUrlCache[cacheKey]) return qrDataUrlCache[cacheKey];
+
+    const qrLib = global.MakhaQRCodeLib;
+    if (!qrLib || typeof qrLib.create !== 'function') return '';
+    try {
+      const qr = qrLib.create(payload, { errorCorrectionLevel: 'M' });
+      const moduleCount = qr.modules.size;
+      const quietModules = 2;
+      const totalModules = moduleCount + quietModules * 2;
+      const cellPx = Math.max(3, Math.floor(sizePx / totalModules));
+      const canvasSize = totalModules * cellPx;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = canvasSize;
+      canvas.height = canvasSize;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvasSize, canvasSize);
+      ctx.fillStyle = '#000000';
+
+      for (let row = 0; row < moduleCount; row += 1) {
+        for (let col = 0; col < moduleCount; col += 1) {
+          if (qr.modules.get(row, col)) {
+            ctx.fillRect((col + quietModules) * cellPx, (row + quietModules) * cellPx, cellPx, cellPx);
+          }
+        }
+      }
+      const dataUrl = canvas.toDataURL('image/png');
+      qrDataUrlCache[cacheKey] = dataUrl;
+      return dataUrl;
+    } catch (_err) {
+      return '';
+    }
+  }
+
   global.MakhaPrint = {
     escapeHtml: escapeHtml,
     safeImageUrl: safeImageUrl,
@@ -283,5 +361,8 @@
     getMedalTier: getMedalTier,
     buildCardSheetsHtml: buildCardSheetsHtml,
     openPreviewModal: openPreviewModal,
+    encodeTeamQrPayload: encodeTeamQrPayload,
+    parseTeamQrPayload: parseTeamQrPayload,
+    getTeamQrDataUrl: getTeamQrDataUrl,
   };
 })(window);

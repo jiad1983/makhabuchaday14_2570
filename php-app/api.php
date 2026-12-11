@@ -62,6 +62,36 @@ function isChairmanJudgePosition(string $position): bool
     return strpos($position, 'ประธาน') !== false && strpos($position, 'รองประธาน') === false;
 }
 
+function isPhpJudgeOwnSchoolRestricted(?array $judge, ?array $reg): bool
+{
+    if (!$judge || !$reg) {
+        return false;
+    }
+    $jSch = trim((string)($judge['schoolId'] ?? ''));
+    $rSch = trim((string)($reg['schoolId'] ?? ''));
+    $compId = (string)($reg['competitionId'] ?? '');
+    if ($jSch === '' || $rSch === '' || $compId === 'comp-7') {
+        return false;
+    }
+    return $jSch === $rSch;
+}
+
+function buildPhpExcludedJudgesForReg(array $db, array $reg): array
+{
+    $regId = (string)($reg['id'] ?? '');
+    $excluded = is_array($db['recusedJudges'][$regId] ?? null) ? $db['recusedJudges'][$regId] : [];
+    $rSch = trim((string)($reg['schoolId'] ?? ''));
+    $compId = (string)($reg['competitionId'] ?? '');
+    if ($rSch !== '' && $compId !== 'comp-7') {
+        foreach (($db['judges'] ?? []) as $j) {
+            if (($j['competitionId'] ?? '') === $compId && trim((string)($j['schoolId'] ?? '')) === $rSch) {
+                $excluded[(string)($j['id'] ?? '')] = true;
+            }
+        }
+    }
+    return $excluded;
+}
+
 function calcPhpNormalizedAvg100($scoresObj, $recusedMap): array
 {
     if (!is_array($scoresObj) || count($scoresObj) === 0) {
@@ -95,6 +125,8 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
     $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
     $isDharmaQuiz = ($compId === 'comp-7');
     $scoredEntries = [];
+    $pendingCount = 0;
+    $missingFinalCount = 0;
 
     if (!$isTwoRound) {
         $dharmaChairmanIds = [];
@@ -114,12 +146,12 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
             if (!empty($db['absentRegs'][$regId])) {
                 continue;
             }
-            $recusedForReg = is_array($db['recusedJudges'][$regId] ?? null) ? $db['recusedJudges'][$regId] : [];
+            $excludedForReg = buildPhpExcludedJudgesForReg($db, $reg);
             $rawScores = is_array($db['scores'][$regId] ?? null) ? $db['scores'][$regId] : [];
             $filtered = [];
             foreach ($rawScores as $jid => $val) {
                 $jidStr = (string)$jid;
-                if (!empty($recusedForReg[$jidStr])) {
+                if (!empty($excludedForReg[$jidStr])) {
                     continue;
                 }
                 if ($isDharmaQuiz && !isset($dharmaChairmanIds[$jidStr])) {
@@ -136,12 +168,14 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
                     }
                 }
                 if ($firstVal === null) {
+                    $pendingCount++;
                     continue;
                 }
                 $items[] = ['reg' => $reg, 'idx' => $idx, 'score' => $firstVal];
             } else {
-                $calc = calcPhpNormalizedAvg100($filtered, $recusedForReg);
+                $calc = calcPhpNormalizedAvg100($filtered, $excludedForReg);
                 if ($calc['judgeCount'] === 0) {
+                    $pendingCount++;
                     continue;
                 }
                 $items[] = ['reg' => $reg, 'idx' => $idx, 'score' => $calc['average100']];
@@ -161,7 +195,7 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
         foreach ($levelRegs as $idx => $reg) {
             $regId = (string)($reg['id'] ?? '');
             $isAbsent = !empty($db['absentRegs'][$regId]);
-            $recusedForReg = is_array($db['recusedJudges'][$regId] ?? null) ? $db['recusedJudges'][$regId] : [];
+            $excludedForReg = buildPhpExcludedJudgesForReg($db, $reg);
             $rs = is_array($db['roundScores'][$regId] ?? null) ? $db['roundScores'][$regId] : [];
             $finalScores = $isAbsent ? [] : (is_array($rs['final'] ?? null) ? $rs['final'] : []);
             $hasRoundStore = isset($db['roundScores'][$regId]) && is_array($db['roundScores'][$regId]);
@@ -178,8 +212,8 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
                 'reg' => $reg,
                 'idx' => $idx,
                 'isAbsent' => $isAbsent,
-                'qualCalc' => calcPhpNormalizedAvg100($qualScores, $recusedForReg),
-                'finalCalc' => calcPhpNormalizedAvg100($finalScores, $recusedForReg),
+                'qualCalc' => calcPhpNormalizedAvg100($qualScores, $excludedForReg),
+                'finalCalc' => calcPhpNormalizedAvg100($finalScores, $excludedForReg),
             ];
         }
         $qualifyingRanked = array_values(array_filter($baseItems, static function ($it) {
@@ -206,6 +240,7 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
             $hasQual = $it['qualCalc']['judgeCount'] > 0;
             $hasFinal = $it['finalCalc']['judgeCount'] > 0;
             if (!$hasQual && !$hasFinal) {
+                $pendingCount++;
                 continue;
             }
             $regId = (string)$it['reg']['id'];
@@ -225,6 +260,20 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
                     'idx' => $it['idx'],
                     'score' => $it['qualCalc']['average100'],
                 ];
+            }
+        }
+        $someFinalScored = false;
+        foreach ($finalTop10 as $ftIt) {
+            if (!empty($ftIt['hasFinal'])) {
+                $someFinalScored = true;
+                break;
+            }
+        }
+        if ($someFinalScored) {
+            foreach ($finalTop10 as $ftIt) {
+                if (empty($ftIt['hasFinal'])) {
+                    $missingFinalCount++;
+                }
             }
         }
         usort($finalTop10, static function ($a, $b) {
@@ -282,6 +331,9 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
     return [
         'hasTop5Tie' => count($tieParts) > 0,
         'summaryText' => implode('; ', $tieParts),
+        'totalRegs' => count($levelRegs),
+        'pendingCount' => $pendingCount,
+        'missingFinalCount' => $missingFinalCount,
     ];
 }
 
@@ -2367,7 +2419,7 @@ switch ($action) {
                 'visible' => $visible,
                 'createdAt' => gmdate('c'),
             ]);
-            $msg = 'เพิ่มประกาศลงกระดานประกาศเรียบร้อยแล้ว';
+            $msg = 'เพิ่มประกาศลงข่าวสารและประกาศเรียบร้อยแล้ว';
         }
 
         $db['announcementBoard'] = $board;
@@ -2515,6 +2567,12 @@ switch ($action) {
             $reg = $regMap[$regId] ?? null;
             if (!$reg || ($reg['competitionId'] ?? '') !== $compId || ($reg['level'] ?? '') !== $level) {
                 continue;
+            }
+            if (isPhpJudgeOwnSchoolRestricted($judge, $reg)) {
+                jsonResponse(403, [
+                    'ok' => false,
+                    'error' => 'กรรมการที่สังกัดโรงเรียนเดียวกับผู้เข้าแข่งขันไม่มีสิทธิ์ลงคะแนนให้ทีมโรงเรียนของตนเอง (ยกเว้นกิจกรรมตอบปัญหาธรรมะ)',
+                ]);
             }
             if (!empty($db['absentRegs'][$regId]) || !empty($db['recusedJudges'][$regId][$judgeId])) {
                 continue;
@@ -2678,6 +2736,7 @@ switch ($action) {
             if (!isset($db['scores'][$regId]) || !is_array($db['scores'][$regId])) {
                 $db['scores'][$regId] = [];
             }
+            $excludedJudges = buildPhpExcludedJudgesForReg($db, $reg);
             if ($isTwoRound) {
                 if (!isset($db['roundScores'][$regId]) || !is_array($db['roundScores'][$regId])) {
                     $db['roundScores'][$regId] = [];
@@ -2691,7 +2750,7 @@ switch ($action) {
                 foreach ($jScores as $jId => $rawVal) {
                     $jIdStr = (string)$jId;
                     if (!isset($validJudgeIds[$jIdStr])) continue;
-                    if (!empty($db['recusedJudges'][$regId][$jIdStr])) continue;
+                    if (!empty($excludedJudges[$jIdStr])) continue;
                     if ($rawVal === '' || $rawVal === null) {
                         unset($db['roundScores'][$regId][$reqRound][$jIdStr]);
                         if (isset($db['roundScoreCriteriaDetails'][$regId][$reqRound][$jIdStr])) {
@@ -2710,7 +2769,7 @@ switch ($action) {
                     $jIdStr = (string)$jId;
                     if (!isset($validJudgeIds[$jIdStr])) continue;
                     if ($isDharmaQuiz && !isset($chairmanJudgeIds[$jIdStr])) continue;
-                    if (!empty($db['recusedJudges'][$regId][$jIdStr])) continue;
+                    if (!empty($excludedJudges[$jIdStr])) continue;
                     if ($rawVal === '' || $rawVal === null) {
                         unset($db['scores'][$regId][$jIdStr]);
                         if (isset($db['scoreCriteriaDetails'][$regId][$jIdStr])) {
@@ -2751,63 +2810,10 @@ switch ($action) {
     }
 
     case 'toggle_judge_recuse': {
-        requireRoles(['judge']);
-        $judgeId = (string)($_SESSION['auth']['judgeId'] ?? '');
-        $judge = null;
-        foreach ($db['judges'] as $jdg) {
-            if (($jdg['id'] ?? '') === $judgeId) {
-                $judge = $jdg;
-                break;
-            }
-        }
-        if (!$judge) {
-            jsonResponse(403, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการ']);
-        }
-        $regId = trim((string)($body['registrationId'] ?? ''));
-        $recused = !empty($body['recused']);
-        $reg = null;
-        foreach ($db['registrations'] as $r) {
-            if (($r['id'] ?? '') === $regId) {
-                $reg = $r;
-                break;
-            }
-        }
-        if (!$reg || ($reg['competitionId'] ?? '') !== ($judge['competitionId'] ?? '') || ($reg['level'] ?? '') !== ($judge['level'] ?? '')) {
-            jsonResponse(403, ['ok' => false, 'error' => 'ท่านไม่มีสิทธิ์ดำเนินการกับรายการนี้']);
-        }
-        $metaKey = ($judge['competitionId'] ?? '') . '__' . ($judge['level'] ?? '');
-        if (!empty($db['evalMeta'][$metaKey]['approved'])) {
-            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถเปลี่ยนแปลงได้']);
-        }
-        if (!empty($db['absentRegs'][$regId])) {
-            jsonResponse(400, ['ok' => false, 'error' => 'ทีมนี้ไม่เข้าร่วมแข่งขัน']);
-        }
-
-        if ($recused) {
-            if (!isset($db['recusedJudges'][$regId]) || !is_array($db['recusedJudges'][$regId])) {
-                $db['recusedJudges'][$regId] = [];
-            }
-            $db['recusedJudges'][$regId][$judgeId] = true;
-            unset(
-                $db['scores'][$regId][$judgeId],
-                $db['scoreCriteriaDetails'][$regId][$judgeId],
-                $db['roundScores'][$regId]['qualifying'][$judgeId],
-                $db['roundScores'][$regId]['final'][$judgeId],
-                $db['roundScoreCriteriaDetails'][$regId]['qualifying'][$judgeId],
-                $db['roundScoreCriteriaDetails'][$regId]['final'][$judgeId]
-            );
-            $msg = 'บันทึกไม่ตัดสินลงคะแนนสำหรับทีมนี้แล้ว (ระบบจะไม่นำคะแนนของท่านมาคิดคำนวณ)';
-        } else {
-            if (isset($db['recusedJudges'][$regId][$judgeId])) {
-                unset($db['recusedJudges'][$regId][$judgeId]);
-                if (count($db['recusedJudges'][$regId]) === 0) {
-                    unset($db['recusedJudges'][$regId]);
-                }
-            }
-            $msg = 'ยกเลิกสถานะไม่ตัดสินลงคะแนนเรียบร้อยแล้ว สามารถลงคะแนนให้ทีมนี้ได้ตามปกติ';
-        }
-        persistDbOrFail($db);
-        jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+        jsonResponse(403, [
+            'ok' => false,
+            'error' => 'ระบบจำกัดสิทธิ์การลงคะแนนทีมโรงเรียนของตนเองอัตโนมัติ (ยกเว้นกิจกรรมตอบปัญหาธรรมะ) ไม่สามารถปรับเปลี่ยนสถานะด้วยตนเองได้',
+        ]);
     }
 
     case 'toggle_judge_complete': {
@@ -2836,6 +2842,24 @@ switch ($action) {
         $completed = !empty($body['completed']);
         if ($completed) {
             $tieCheck = computePhpTop5Ties($db, (string)($judge['competitionId'] ?? ''), (string)($judge['level'] ?? ''));
+            if ((int)($tieCheck['totalRegs'] ?? 0) === 0) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'ยังไม่มีผู้เข้าแข่งขันในรายการและระดับชั้นนี้',
+                ]);
+            }
+            if ((int)($tieCheck['pendingCount'] ?? 0) > 0) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'ยังมีทีมที่ยังไม่ได้บันทึกคะแนนจำนวน ' . (int)$tieCheck['pendingCount'] . ' ทีม กรุณาบันทึกคะแนนหรือแจ้งไม่เข้าร่วมแข่งขันให้ครบทุกโรงเรียนก่อนแจ้งเสร็จสมบูรณ์',
+                ]);
+            }
+            if ((int)($tieCheck['missingFinalCount'] ?? 0) > 0) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ' . (int)$tieCheck['missingFinalCount'] . ' ทีม กรุณาบันทึกคะแนนรอบตัดสินให้ครบก่อนแจ้งเสร็จสมบูรณ์',
+                ]);
+            }
             if ($tieCheck['hasTop5Tie']) {
                 jsonResponse(400, [
                     'ok' => false,

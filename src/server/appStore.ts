@@ -1387,6 +1387,34 @@ export function createAppStoreRouter(options: {
     };
   }
 
+  function isJudgeOwnSchoolRestricted(
+    judge?: { schoolId?: string; competitionId?: string } | null,
+    reg?: { schoolId?: string; competitionId?: string } | null
+  ): boolean {
+    if (!judge || !reg) return false;
+    if (!judge.schoolId || !reg.schoolId) return false;
+    if (reg.competitionId === 'comp-7') return false;
+    return judge.schoolId === reg.schoolId;
+  }
+
+  function buildExcludedJudgesForReg(
+    reg: Pick<AppRegistration, 'id' | 'schoolId' | 'competitionId'>,
+    judgeById: Map<string, StoredAppJudge>
+  ): Record<string, boolean> | undefined {
+    const rec = appState.recusedJudges[reg.id];
+    if (reg.competitionId === 'comp-7' || !reg.schoolId) {
+      return rec;
+    }
+    let merged: Record<string, boolean> | undefined = rec ? { ...rec } : undefined;
+    judgeById.forEach((j, jid) => {
+      if (isJudgeOwnSchoolRestricted(j, reg)) {
+        if (!merged) merged = {};
+        merged[jid] = true;
+      }
+    });
+    return merged;
+  }
+
   function calcNormalizedAvg100(
     scoresObj?: Record<string, number>,
     recusedMap?: Record<string, boolean>
@@ -1403,15 +1431,21 @@ export function createAppStoreRouter(options: {
   function computeAppTop5Ties(compId: string, level: string): {
     hasTop5Tie: boolean;
     summaryText: string;
+    totalRegs: number;
+    pendingCount: number;
+    missingFinalCount: number;
   } {
     const normalizedLevel = String(level || '').trim();
     const levelRegs = appState.registrations.filter(
       (r) => r.competitionId === compId && String(r.level || '').trim() === normalizedLevel
     );
+    const judgeById = new Map(appState.judges.map((j) => [j.id, j]));
     const isTwoRound = isTwoRoundCompetition(compId);
     const isDharmaQuiz = compId === 'comp-7';
 
     const scoredEntries: Array<{ reg: AppRegistration; score: number }> = [];
+    let pendingCount = 0;
+    let missingFinalCount = 0;
 
     if (!isTwoRound) {
       const dharmaChairmanIds = isDharmaQuiz
@@ -1430,21 +1464,27 @@ export function createAppStoreRouter(options: {
       const items = levelRegs
         .map((reg, idx) => {
           if (appState.absentRegs[reg.id]) return null;
-          const recusedForReg = appState.recusedJudges[reg.id];
+          const excludedForReg = buildExcludedJudgesForReg(reg, judgeById);
           const rawScores = appState.scores[reg.id] || {};
           const filtered: Record<string, number> = {};
           Object.entries(rawScores).forEach(([jid, val]) => {
-            if (recusedForReg?.[jid]) return;
+            if (excludedForReg?.[jid]) return;
             if (dharmaChairmanIds && !dharmaChairmanIds.has(jid)) return;
             filtered[jid] = val;
           });
           if (isDharmaQuiz) {
             const vals = Object.values(filtered).filter((v) => typeof v === 'number' && !Number.isNaN(v));
-            if (vals.length === 0) return null;
+            if (vals.length === 0) {
+              pendingCount += 1;
+              return null;
+            }
             return { reg, idx, score: Number(vals[0].toFixed(2)) };
           }
-          const calc = calcNormalizedAvg100(filtered, recusedForReg);
-          if (calc.judgeCount === 0) return null;
+          const calc = calcNormalizedAvg100(filtered, excludedForReg);
+          if (calc.judgeCount === 0) {
+            pendingCount += 1;
+            return null;
+          }
           return { reg, idx, score: calc.average100 };
         })
         .filter((x): x is { reg: AppRegistration; idx: number; score: number } => Boolean(x))
@@ -1454,15 +1494,15 @@ export function createAppStoreRouter(options: {
     } else {
       const baseItems = levelRegs.map((reg, idx) => {
         const isAbsent = Boolean(appState.absentRegs[reg.id]);
-        const recusedForReg = appState.recusedJudges[reg.id];
+        const excludedForReg = buildExcludedJudgesForReg(reg, judgeById);
         const rs = appState.roundScores[reg.id] || {};
         const finalScores = isAbsent ? {} : rs.final || {};
         const hasRoundStore = Boolean(appState.roundScores[reg.id]);
         const qualScores = isAbsent
           ? {}
           : rs.qualifying || (!hasRoundStore || Object.keys(finalScores).length === 0 ? appState.scores[reg.id] || {} : {});
-        const qualCalc = calcNormalizedAvg100(qualScores, recusedForReg);
-        const finalCalc = calcNormalizedAvg100(finalScores, recusedForReg);
+        const qualCalc = calcNormalizedAvg100(qualScores, excludedForReg);
+        const finalCalc = calcNormalizedAvg100(finalScores, excludedForReg);
         return { reg, idx, isAbsent, qualCalc, finalCalc };
       });
 
@@ -1486,7 +1526,10 @@ export function createAppStoreRouter(options: {
         if (it.isAbsent) return;
         const hasQual = it.qualCalc.judgeCount > 0;
         const hasFinal = it.finalCalc.judgeCount > 0;
-        if (!hasQual && !hasFinal) return;
+        if (!hasQual && !hasFinal) {
+          pendingCount += 1;
+          return;
+        }
         const qRank = qRankMap[it.reg.id] ?? null;
         const isTop10 = (qRank !== null && qRank <= 10) || (!hasAnyQual && hasFinal);
         if (isTop10) {
@@ -1501,6 +1544,11 @@ export function createAppStoreRouter(options: {
           qualRest.push({ reg: it.reg, idx: it.idx, score: it.qualCalc.average100 });
         }
       });
+
+      const someFinalScored = finalTop10.some((it) => it.hasFinal === 1);
+      if (someFinalScored) {
+        missingFinalCount = finalTop10.filter((it) => it.hasFinal === 0).length;
+      }
 
       finalTop10.sort((a, b) => {
         if (b.hasFinal !== a.hasFinal) return b.hasFinal - a.hasFinal;
@@ -1536,6 +1584,9 @@ export function createAppStoreRouter(options: {
     return {
       hasTop5Tie: tieParts.length > 0,
       summaryText: tieParts.join(' / '),
+      totalRegs: levelRegs.length,
+      pendingCount,
+      missingFinalCount,
     };
   }
 
@@ -1881,7 +1932,7 @@ export function createAppStoreRouter(options: {
   router.post('/admin/announcements/save', (req: Request, res: Response) => {
     const user = getSessionFromReq(req, true);
     if (user.role !== 'admin') {
-      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการกระดานประกาศได้' });
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่จัดการข่าวสารและประกาศได้' });
       return;
     }
     const id = typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : null;
@@ -1948,7 +1999,7 @@ export function createAppStoreRouter(options: {
     }
     res.json({
       ok: true,
-      message: id ? 'แก้ไขประกาศเรียบร้อยแล้ว' : 'เพิ่มประกาศลงกระดานประกาศเรียบร้อยแล้ว',
+      message: id ? 'แก้ไขประกาศเรียบร้อยแล้ว' : 'เพิ่มประกาศลงข่าวสารและประกาศเรียบร้อยแล้ว',
       state: buildClientState(user),
     });
   });
@@ -3250,10 +3301,11 @@ export function createAppStoreRouter(options: {
       if (appState.absentRegs[regId]) continue;
 
       const judgeScoresInput = entry?.judgeScores && typeof entry.judgeScores === 'object' ? entry.judgeScores : {};
+      const judgeById = new Map(levelJudges.map((j) => [j.id, j]));
       for (const [judgeId, rawVal] of Object.entries(judgeScoresInput)) {
         if (!assignedJudgeIds.has(judgeId)) continue;
         if (isDharmaQuiz && !chairmanJudgeIds.has(judgeId)) continue;
-        if (appState.recusedJudges[regId]?.[judgeId]) continue;
+        if (appState.recusedJudges[regId]?.[judgeId] || isJudgeOwnSchoolRestricted(judgeById.get(judgeId), reg)) continue;
 
         const isBlank = rawVal === '' || rawVal === null || rawVal === undefined;
         if (isBlank) {
@@ -3367,8 +3419,14 @@ export function createAppStoreRouter(options: {
       const regId = String(entry?.registrationId || '').trim();
       const reg = appState.registrations.find((r) => r.id === regId);
       if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) continue;
-      if (appState.absentRegs[regId]) continue;
-      if (appState.recusedJudges[regId]?.[judge.id]) continue;
+      if (isJudgeOwnSchoolRestricted(judge, reg)) {
+        res.status(403).json({
+          ok: false,
+          error: 'กรรมการที่สังกัดโรงเรียนเดียวกับผู้เข้าแข่งขันไม่มีสิทธิ์ลงคะแนนให้ทีมโรงเรียนของตนเอง (ยกเว้นกิจกรรมตอบปัญหาธรรมะ)',
+        });
+        return;
+      }
+      if (appState.absentRegs[regId] || appState.recusedJudges[regId]?.[judge.id]) continue;
       if (!appState.checkIns[regId]?.checkedIn) {
         res.status(400).json({
           ok: false,
@@ -3453,53 +3511,10 @@ export function createAppStoreRouter(options: {
     });
   });
 
-  router.post('/judge/recuse', (req: Request, res: Response) => {
-    const user = getSessionFromReq(req, true);
-    if (user.role !== 'judge' || !user.judgeId) {
-      res.status(403).json({ ok: false, error: 'สำหรับกรรมการตัดสินที่เข้าสู่ระบบแล้วเท่านั้น' });
-      return;
-    }
-    const judge = appState.judges.find((j) => j.id === user.judgeId);
-    if (!judge) {
-      res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
-      return;
-    }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
-    if (appState.evalMeta[metaKey]?.approved) {
-      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถเปลี่ยนแปลงได้' });
-      return;
-    }
-    const regId = String(req.body?.registrationId || '').trim();
-    const reg = appState.registrations.find((r) => r.id === regId);
-    if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) {
-      res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์จัดการรายการนี้' });
-      return;
-    }
-
-    const recused = Boolean(req.body?.recused);
-    if (recused) {
-      appState.recusedJudges[regId] = { ...(appState.recusedJudges[regId] || {}), [judge.id]: true };
-      if (appState.scores[regId]) delete appState.scores[regId][judge.id];
-      if (appState.scoreCriteriaDetails[regId]) delete appState.scoreCriteriaDetails[regId][judge.id];
-      if (appState.roundScores[regId]?.qualifying) delete appState.roundScores[regId].qualifying![judge.id];
-      if (appState.roundScores[regId]?.final) delete appState.roundScores[regId].final![judge.id];
-      if (appState.roundScoreCriteriaDetails[regId]?.qualifying) delete appState.roundScoreCriteriaDetails[regId].qualifying![judge.id];
-      if (appState.roundScoreCriteriaDetails[regId]?.final) delete appState.roundScoreCriteriaDetails[regId].final![judge.id];
-    } else {
-      if (appState.recusedJudges[regId]) {
-        delete appState.recusedJudges[regId][judge.id];
-        if (Object.keys(appState.recusedJudges[regId]).length === 0) {
-          delete appState.recusedJudges[regId];
-        }
-      }
-    }
-    saveStore(appState);
-    res.json({
-      ok: true,
-      message: recused
-        ? 'บันทึกสถานะไม่ตัดสินลงคะแนน (ทีมโรงเรียนของตน) แล้ว ระบบจะไม่นำคะแนนของท่านมาคำนวณ'
-        : 'ยกเลิกสถานะไม่ตัดสินลงคะแนนเรียบร้อยแล้ว',
-      state: buildClientState(user),
+  router.post('/judge/recuse', (_req: Request, res: Response) => {
+    res.status(403).json({
+      ok: false,
+      error: 'ระบบจำกัดสิทธิ์การลงคะแนนทีมโรงเรียนของตนเองอัตโนมัติ (ยกเว้นกิจกรรมตอบปัญหาธรรมะ) ไม่สามารถปรับเปลี่ยนสถานะด้วยตนเองได้',
     });
   });
 
@@ -3527,6 +3542,27 @@ export function createAppStoreRouter(options: {
     const completed = Boolean(req.body?.completed);
     if (completed) {
       const tieCheck = computeAppTop5Ties(judge.competitionId, judge.level);
+      if (tieCheck.totalRegs === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'ยังไม่มีผู้เข้าแข่งขันในรายการและระดับชั้นนี้',
+        });
+        return;
+      }
+      if (tieCheck.pendingCount > 0) {
+        res.status(400).json({
+          ok: false,
+          error: `ยังมีทีมที่ยังไม่ได้บันทึกคะแนนจำนวน ${tieCheck.pendingCount} ทีม กรุณาบันทึกคะแนนหรือแจ้งไม่เข้าร่วมแข่งขันให้ครบทุกโรงเรียนก่อนแจ้งเสร็จสมบูรณ์`,
+        });
+        return;
+      }
+      if (tieCheck.missingFinalCount > 0) {
+        res.status(400).json({
+          ok: false,
+          error: `ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ${tieCheck.missingFinalCount} ทีม กรุณาบันทึกคะแนนรอบตัดสินให้ครบก่อนแจ้งเสร็จสมบูรณ์`,
+        });
+        return;
+      }
       if (tieCheck.hasTop5Tie) {
         res.status(400).json({
           ok: false,
