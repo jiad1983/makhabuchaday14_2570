@@ -1596,6 +1596,7 @@
                   '</div>' +
                 '</div>' +
                 '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#059669 0%,#047857 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(cName) + '</div>' +
+                '<div style="font-size:11.8px;font-weight:800;color:#064e3b;line-height:1.2;text-align:center;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;flex-shrink:0;">ครูผู้ฝึกสอน</div>' +
               '</div>' +
               '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
                 '<div style="text-align:center;font-size:' + boxMetrics.schoolFontSizePx + 'px;font-weight:800;color:#064e3b;line-height:1.22;">' + esc(sch ? sch.name : '-') + '</div>' +
@@ -1608,7 +1609,6 @@
             '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0;flex-shrink:0;">' +
               (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:18mm;height:18mm;margin:0 auto;" />' : '') +
               '<div style="font-size:11px;font-weight:800;color:#064e3b;line-height:1.25;margin-top:2px;paint-order:stroke fill;-webkit-text-stroke:3px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
-              '<div style="font-size:10.5px;font-weight:800;color:#065f46;line-height:1.25;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>' +
             '</div>' +
           '</div>'
         );
