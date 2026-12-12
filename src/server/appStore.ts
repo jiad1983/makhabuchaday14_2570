@@ -82,6 +82,8 @@ export interface StoredAppJudge {
   level: string;
   photoUrl: string;
   schoolId?: string;
+  qrToken?: string;
+  pinHash?: string;
 }
 
 export interface StoredAppManager {
@@ -192,6 +194,17 @@ export interface AppAnnouncementBoard {
   items: AppAnnouncementItem[];
 }
 
+export type CertCategoryKey = 'student' | 'coach' | 'director' | 'school' | 'judge';
+
+export interface AppCertNumberConfig {
+  prefix: string;
+  year: string;
+  digits: number;
+  codes: Record<CertCategoryKey, string>;
+  startSeq: Record<CertCategoryKey, number>;
+  overrides: Record<string, string>;
+}
+
 interface AppStoreState {
   adminCredentials: {
     username: string;
@@ -201,6 +214,7 @@ interface AppStoreState {
   registrationOpen: boolean;
   newsTicker: AppNewsTicker;
   announcementBoard: AppAnnouncementBoard;
+  certNumberConfig: AppCertNumberConfig;
   menuPermissions: Record<string, boolean>;
   backgrounds: AppBackgrounds;
   documents: Record<DocumentKey, AppDocumentRecord>;
@@ -349,6 +363,44 @@ function verifySecret(secret: string, storedHash: string): boolean {
   } catch {
     return false;
   }
+}
+
+function generateJudgeQrToken(): string {
+  return crypto.randomBytes(18).toString('base64url');
+}
+
+function normalizePinDigits(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/[๐-๙]/g, (ch) => String('๐๑๒๓๔๕๖๗๘๙'.indexOf(ch)));
+}
+
+function extractJudgeQrTokenInput(raw: unknown): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+
+  let candidate = '';
+  if (trimmed.toUpperCase().startsWith('MAKHA70:JDG:')) {
+    candidate = trimmed.slice('MAKHA70:JDG:'.length).trim();
+  } else if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      candidate = String(parsed.searchParams.get('judgeQr') || parsed.searchParams.get('jqr') || '').trim();
+      if (!candidate && parsed.hash) {
+        const hm = parsed.hash.match(/(?:judgeQr|jqr)=([^&]+)/i);
+        if (hm && hm[1]) candidate = decodeURIComponent(hm[1]).trim();
+      }
+    } catch {
+      return null;
+    }
+  } else {
+    candidate = trimmed;
+  }
+
+  if (!/^[A-Za-z0-9_-]{12,128}$/.test(candidate)) {
+    return null;
+  }
+  return candidate;
 }
 
 function detectImageExtension(buf: Buffer): 'png' | 'jpg' | 'gif' | 'webp' | null {
@@ -575,6 +627,93 @@ function mergeAnnouncementBoard(raw: unknown): AppAnnouncementBoard {
   return { enabled, items };
 }
 
+function getDefaultCertNumberConfig(): AppCertNumberConfig {
+  return {
+    prefix: 'จอ.0010.มฆ',
+    year: '2570',
+    digits: 3,
+    codes: {
+      student: 'ผข',
+      coach: 'คฝ',
+      director: 'ผอ',
+      school: 'รร',
+      judge: 'กต',
+    },
+    startSeq: {
+      student: 1,
+      coach: 1,
+      director: 1,
+      school: 1,
+      judge: 1,
+    },
+    overrides: {},
+  };
+}
+
+function mergeCertNumberConfig(raw: unknown): AppCertNumberConfig {
+  const def = getDefaultCertNumberConfig();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  const obj = raw as Record<string, unknown>;
+  const cleanStr = (v: unknown, fallback: string, maxLen: number) => {
+    if (typeof v !== 'string') return fallback;
+    const trimmed = v.replace(/\s+/g, ' ').trim();
+    return (trimmed || fallback).slice(0, maxLen);
+  };
+  const prefix = typeof obj.prefix === 'string'
+    ? obj.prefix.replace(/\s+/g, ' ').trim().slice(0, 60) || def.prefix
+    : def.prefix;
+  const year = typeof obj.year === 'string'
+    ? obj.year.replace(/\s+/g, '').trim().slice(0, 12) || def.year
+    : def.year;
+  const rawDigits = Number(obj.digits);
+  const digits = Number.isFinite(rawDigits) ? Math.min(6, Math.max(2, Math.floor(rawDigits))) : def.digits;
+
+  const rawCodes = obj.codes && typeof obj.codes === 'object' && !Array.isArray(obj.codes)
+    ? (obj.codes as Record<string, unknown>)
+    : {};
+  const rawStart = obj.startSeq && typeof obj.startSeq === 'object' && !Array.isArray(obj.startSeq)
+    ? (obj.startSeq as Record<string, unknown>)
+    : {};
+  const cleanStart = (v: unknown, fallback: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 1 ? Math.min(999999, Math.floor(n)) : fallback;
+  };
+
+  const overrides: Record<string, string> = {};
+  if (obj.overrides && typeof obj.overrides === 'object' && !Array.isArray(obj.overrides)) {
+    Object.entries(obj.overrides as Record<string, unknown>).forEach(([k, v]) => {
+      const key = String(k || '').trim().slice(0, 120);
+      const val = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 100) : '';
+      if (key && val) {
+        overrides[key] = val;
+      }
+    });
+  }
+
+  return {
+    prefix,
+    year,
+    digits,
+    codes: {
+      student: cleanStr(rawCodes.student, def.codes.student, 20),
+      coach: cleanStr(rawCodes.coach, def.codes.coach, 20),
+      director: cleanStr(rawCodes.director, def.codes.director, 20),
+      school: cleanStr(rawCodes.school, def.codes.school, 20),
+      judge: cleanStr(rawCodes.judge, def.codes.judge, 20),
+    },
+    startSeq: {
+      student: cleanStart(rawStart.student, def.startSeq.student),
+      coach: cleanStart(rawStart.coach, def.startSeq.coach),
+      director: cleanStart(rawStart.director, def.startSeq.director),
+      school: cleanStart(rawStart.school, def.startSeq.school),
+      judge: cleanStart(rawStart.judge, def.startSeq.judge),
+    },
+    overrides,
+  };
+}
+
 function createInitialAppStore(): AppStoreState {
   const defaultHash = hashSecret('1234');
   const adminDefaultHash = hashSecret(process.env.ADMIN_PASSCODE || 'admin258456');
@@ -592,6 +731,7 @@ function createInitialAppStore(): AppStoreState {
     registrationOpen: true,
     newsTicker: getDefaultNewsTicker(),
     announcementBoard: getDefaultAnnouncementBoard(),
+    certNumberConfig: getDefaultCertNumberConfig(),
     menuPermissions: {
       'student-card': true,
       'coach-card': true,
@@ -658,6 +798,8 @@ function createInitialAppStore(): AppStoreState {
         competitionId: 'comp-1',
         level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
         photoUrl: '',
+        qrToken: generateJudgeQrToken(),
+        pinHash: defaultHash,
       },
       {
         id: 'jdg-2',
@@ -668,6 +810,8 @@ function createInitialAppStore(): AppStoreState {
         competitionId: 'comp-1',
         level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
         photoUrl: '',
+        qrToken: generateJudgeQrToken(),
+        pinHash: defaultHash,
       },
       {
         id: 'jdg-3',
@@ -678,6 +822,8 @@ function createInitialAppStore(): AppStoreState {
         competitionId: 'comp-1',
         level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
         photoUrl: '',
+        qrToken: generateJudgeQrToken(),
+        pinHash: defaultHash,
       },
       {
         id: 'jdg-4',
@@ -688,6 +834,8 @@ function createInitialAppStore(): AppStoreState {
         competitionId: 'comp-1',
         level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
         photoUrl: '',
+        qrToken: generateJudgeQrToken(),
+        pinHash: defaultHash,
       },
       {
         id: 'jdg-5',
@@ -698,6 +846,8 @@ function createInitialAppStore(): AppStoreState {
         competitionId: 'comp-3',
         level: 'มัธยมศึกษาตอนต้น (ม.1-ม.3)',
         photoUrl: '',
+        qrToken: generateJudgeQrToken(),
+        pinHash: defaultHash,
       },
     ],
     schedules: buildInitialSchedules(),
@@ -859,6 +1009,7 @@ export function createAppStoreRouter(options: {
       registrationOpen: state.registrationOpen,
       newsTicker: state.newsTicker,
       announcementBoard: state.announcementBoard,
+      certNumberConfig: state.certNumberConfig,
       menuPermissions: state.menuPermissions,
       backgrounds: state.backgrounds,
       documents: state.documents,
@@ -900,16 +1051,32 @@ export function createAppStoreRouter(options: {
     const scoreBundle = readJsonSafe<Partial<AppStoreState>>(storeFiles.scores, {});
     const criteria = readJsonSafe<Record<string, CriterionDef[]>>(storeFiles.criteria, defaults.customCriteriaByComp);
 
-    return {
+    const rawJudges = Array.isArray(judges) ? judges : defaults.judges;
+    let judgeMigrated = false;
+    const hydratedJudges: StoredAppJudge[] = rawJudges.map((j) => {
+      const next = { ...j };
+      if (!next.qrToken || !/^[A-Za-z0-9_-]{12,128}$/.test(next.qrToken)) {
+        next.qrToken = generateJudgeQrToken();
+        judgeMigrated = true;
+      }
+      if (!next.pinHash) {
+        next.pinHash = hashSecret('1234');
+        judgeMigrated = true;
+      }
+      return next;
+    });
+
+    const loaded: AppStoreState = {
       adminCredentials: sys.adminCredentials || defaults.adminCredentials,
       registrationOpen: typeof sys.registrationOpen === 'boolean' ? sys.registrationOpen : true,
       newsTicker: mergeNewsTicker(sys.newsTicker),
       announcementBoard: mergeAnnouncementBoard(sys.announcementBoard),
+      certNumberConfig: mergeCertNumberConfig((sys as any).certNumberConfig),
       menuPermissions: { ...defaults.menuPermissions, ...(sys.menuPermissions || {}) },
       backgrounds: { ...defaults.backgrounds, ...(sys.backgrounds || {}) },
       documents: mergeDocumentsMap(sys.documents),
       schools: Array.isArray(schools) ? schools : defaults.schools,
-      judges: Array.isArray(judges) ? judges : defaults.judges,
+      judges: hydratedJudges,
       managers: Array.isArray(managers) ? managers : defaults.managers,
       registrars: Array.isArray(registrars) ? registrars : defaults.registrars,
       schedules: { ...defaults.schedules, ...(schedules || {}) },
@@ -925,9 +1092,59 @@ export function createAppStoreRouter(options: {
       tieBreakNotes: scoreBundle.tieBreakNotes || {},
       customCriteriaByComp: criteria && Object.keys(criteria).length > 0 ? criteria : defaults.customCriteriaByComp,
     };
+    if (judgeMigrated) {
+      saveStore(loaded);
+    }
+    return loaded;
   }
 
   let appState: AppStoreState = loadStore();
+
+  const JUDGE_PIN_MAX_ATTEMPTS = 5;
+  const JUDGE_PIN_LOCK_MS = 5 * 60 * 1000;
+  const judgePinFailures = new Map<string, { count: number; lockedUntil: number }>();
+
+  function getJudgePinLockRemainingMs(judgeId: string): number {
+    const rec = judgePinFailures.get(judgeId);
+    if (!rec) return 0;
+    const rem = rec.lockedUntil - Date.now();
+    if (rem <= 0) {
+      if (rec.lockedUntil > 0) {
+        judgePinFailures.delete(judgeId);
+      }
+      return 0;
+    }
+    return rem;
+  }
+
+  function recordJudgePinFailure(judgeId: string): { count: number; lockedUntil: number } {
+    const prev = judgePinFailures.get(judgeId);
+    const now = Date.now();
+    const baseCount = prev && (!prev.lockedUntil || prev.lockedUntil > now) ? prev.count : 0;
+    const nextCount = baseCount + 1;
+    const lockedUntil = nextCount >= JUDGE_PIN_MAX_ATTEMPTS ? now + JUDGE_PIN_LOCK_MS : 0;
+    const next = { count: nextCount, lockedUntil };
+    judgePinFailures.set(judgeId, next);
+    return next;
+  }
+
+  function clearJudgePinFailures(judgeId: string): void {
+    judgePinFailures.delete(judgeId);
+  }
+
+  function findJudgeByQrToken(token: string): StoredAppJudge | null {
+    const targetBuf = Buffer.from(token, 'utf-8');
+    let matched: StoredAppJudge | null = null;
+    for (const j of appState.judges) {
+      const jt = String(j.qrToken || '');
+      if (!jt) continue;
+      const candBuf = Buffer.from(jt, 'utf-8');
+      if (candBuf.length === targetBuf.length && crypto.timingSafeEqual(candBuf, targetBuf)) {
+        matched = j;
+      }
+    }
+    return matched;
+  }
 
   const SESSION_TTL_SEC = 60 * 60 * 12;
 
@@ -1327,6 +1544,7 @@ export function createAppStoreRouter(options: {
           items: board.enabled ? board.items.filter((it) => it.visible !== false) : [],
         };
       })(),
+      certNumberConfig: mergeCertNumberConfig(appState.certNumberConfig),
       menuPermissions: appState.menuPermissions,
       backgrounds: appState.backgrounds,
       documents: visibleDocuments,
@@ -1342,17 +1560,22 @@ export function createAppStoreRouter(options: {
         province: s.province || '',
         postalCode: s.postalCode || '',
       })),
-      judges: appState.judges.map((j) => ({
-        id: j.id,
-        username: j.username,
-        password: '',
-        name: j.name,
-        position: j.position,
-        competitionId: j.competitionId,
-        level: j.level,
-        photoUrl: j.photoUrl,
-        schoolId: j.schoolId || '',
-      })),
+      judges: appState.judges.map((j) => {
+        const canViewOwnQr = isAdmin || (sessionUser.role === 'judge' && sessionUser.judgeId === j.id);
+        return {
+          id: j.id,
+          username: j.username,
+          password: '',
+          name: j.name,
+          position: j.position,
+          competitionId: j.competitionId,
+          level: j.level,
+          photoUrl: j.photoUrl,
+          schoolId: j.schoolId || '',
+          qrToken: canViewOwnQr ? (j.qrToken || '') : '',
+          hasPin: Boolean(j.pinHash),
+        };
+      }),
       managers: isAdmin
         ? appState.managers.map((m) => ({
             id: m.id,
@@ -1753,6 +1976,94 @@ export function createAppStoreRouter(options: {
     }
 
     res.status(400).json({ ok: false, error: 'ประเภทการเข้าสู่ระบบไม่ถูกต้อง' });
+  });
+
+  router.post('/judge-qr/lookup', (req: Request, res: Response) => {
+    const token = extractJudgeQrTokenInput(req.body?.token);
+    if (!token) {
+      res.status(400).json({ ok: false, error: 'รูปแบบ QR Code บัตรกรรมการไม่ถูกต้อง' });
+      return;
+    }
+    const foundJudge = findJudgeByQrToken(token);
+    if (!foundJudge) {
+      res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลบัตรกรรมการหรือ QR Code นี้ถูกยกเลิกแล้ว' });
+      return;
+    }
+    res.json({
+      ok: true,
+      judge: {
+        id: foundJudge.id,
+        name: foundJudge.name,
+        position: foundJudge.position,
+        competitionId: foundJudge.competitionId,
+        level: foundJudge.level,
+        photoUrl: foundJudge.photoUrl || '',
+      },
+    });
+  });
+
+  router.post('/judge-qr/login', (req: Request, res: Response) => {
+    const token = extractJudgeQrTokenInput(req.body?.token);
+    const pin = normalizePinDigits(req.body?.pin);
+    if (!token) {
+      res.status(400).json({ ok: false, error: 'รูปแบบ QR Code บัตรกรรมการไม่ถูกต้อง' });
+      return;
+    }
+    if (!/^\d{4,6}$/.test(pin)) {
+      res.status(400).json({ ok: false, error: 'กรุณากรอกรหัส PIN ตัวเลข 4–6 หลัก' });
+      return;
+    }
+
+    const foundJudge = findJudgeByQrToken(token);
+    if (!foundJudge) {
+      res.status(401).json({ ok: false, error: 'QR Code ไม่ถูกต้องหรือถูกยกเลิกแล้ว' });
+      return;
+    }
+
+    const remainingMs = getJudgePinLockRemainingMs(foundJudge.id);
+    if (remainingMs > 0) {
+      const waitMinutes = Math.max(1, Math.ceil(remainingMs / 60000));
+      res.status(429).json({
+        ok: false,
+        error: `ใส่รหัส PIN ผิดเกิน 5 ครั้ง ระบบล็อกชั่วคราว กรุณารออีกประมาณ ${waitMinutes} นาที แล้วลองใหม่อีกครั้ง`,
+      });
+      return;
+    }
+
+    const pinValid = Boolean(foundJudge.pinHash) && verifySecret(pin, String(foundJudge.pinHash));
+    if (!pinValid) {
+      const fail = recordJudgePinFailure(foundJudge.id);
+      if (fail.lockedUntil > Date.now()) {
+        res.status(429).json({
+          ok: false,
+          error: 'ใส่รหัส PIN ผิดครบ 5 ครั้ง ระบบล็อกชั่วคราว 5 นาที กรุณารอสักครู่แล้วลองใหม่',
+        });
+        return;
+      }
+      const left = Math.max(0, JUDGE_PIN_MAX_ATTEMPTS - fail.count);
+      res.status(401).json({
+        ok: false,
+        error: `รหัส PIN ไม่ถูกต้อง (เหลือโอกาสอีก ${left} ครั้ง)`,
+      });
+      return;
+    }
+
+    clearJudgePinFailures(foundJudge.id);
+    const user: AppSessionUser = {
+      role: 'judge',
+      userId: foundJudge.id,
+      displayName: foundJudge.name,
+      schoolId: null,
+      judgeId: foundJudge.id,
+    };
+    const sessionToken = signAppToken(user);
+    setSessionCookie(req, res, sessionToken);
+    res.json({
+      ok: true,
+      token: sessionToken,
+      message: `เข้าสู่ระบบกรรมการตัดสิน: ${foundJudge.name}`,
+      state: buildClientState(user),
+    });
   });
 
   router.post('/signup', (req: Request, res: Response) => {
@@ -2514,6 +2825,77 @@ export function createAppStoreRouter(options: {
     res.json({ ok: true, message: 'คืนค่าเกณฑ์เริ่มต้นเรียบร้อยแล้ว', state: buildClientState(user) });
   });
 
+  router.post('/cert-config/save', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น' });
+      return;
+    }
+    const current = mergeCertNumberConfig(appState.certNumberConfig);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const merged = mergeCertNumberConfig({
+      ...current,
+      ...body,
+      codes: {
+        ...current.codes,
+        ...(body.codes && typeof body.codes === 'object' ? body.codes : {}),
+      },
+      startSeq: {
+        ...current.startSeq,
+        ...(body.startSeq && typeof body.startSeq === 'object' ? body.startSeq : {}),
+      },
+      overrides:
+        body.overrides && typeof body.overrides === 'object' && !Array.isArray(body.overrides)
+          ? body.overrides
+          : current.overrides,
+    });
+    appState.certNumberConfig = merged;
+    saveStore(appState);
+    res.json({ ok: true, message: 'บันทึกการตั้งค่าทะเบียนเลขที่เกียรติบัตรเรียบร้อยแล้ว', state: buildClientState(user) });
+  });
+
+  router.post('/cert-config/override', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น' });
+      return;
+    }
+    const key = String(req.body?.key || '').trim().slice(0, 120);
+    if (!key) {
+      res.status(400).json({ ok: false, error: 'ไม่พบรหัสรายการเกียรติบัตร' });
+      return;
+    }
+    const value = String(req.body?.certNumber || '').replace(/\s+/g, ' ').trim().slice(0, 100);
+    const current = mergeCertNumberConfig(appState.certNumberConfig);
+    const nextOverrides = { ...current.overrides };
+    if (value) {
+      nextOverrides[key] = value;
+    } else {
+      delete nextOverrides[key];
+    }
+    appState.certNumberConfig = { ...current, overrides: nextOverrides };
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: value ? 'บันทึกเลขที่เกียรติบัตรที่กำหนดเองเรียบร้อยแล้ว' : 'คืนค่าเลขที่เกียรติบัตรอัตโนมัติเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/cert-config/reset', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น' });
+      return;
+    }
+    const clearOverrides = Boolean(req.body?.clearOverrides);
+    const def = getDefaultCertNumberConfig();
+    const current = mergeCertNumberConfig(appState.certNumberConfig);
+    appState.certNumberConfig = clearOverrides ? def : { ...def, overrides: current.overrides };
+    saveStore(appState);
+    res.json({ ok: true, message: 'คืนค่ารูปแบบเลขที่เกียรติบัตรมาตรฐานเรียบร้อยแล้ว', state: buildClientState(user) });
+  });
+
   router.post('/admin/schools/save', (req: Request, res: Response) => {
     const user = getSessionFromReq(req, true);
     if (user.role !== 'admin') {
@@ -2697,6 +3079,7 @@ export function createAppStoreRouter(options: {
     const id = typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : null;
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '').trim();
+    const pin = normalizePinDigits(req.body?.pin);
     const name = String(req.body?.name || '').trim();
     const position = String(req.body?.position || 'กรรมการตัดสิน').trim() || 'กรรมการตัดสิน';
     const competitionId = String(req.body?.competitionId || 'comp-1').trim();
@@ -2715,6 +3098,10 @@ export function createAppStoreRouter(options: {
     }
     if (!username || !name) {
       res.status(400).json({ ok: false, error: 'กรุณากรอก Username และชื่อ-นามสกุลกรรมการ' });
+      return;
+    }
+    if (pin !== '' && !/^\d{4,6}$/.test(pin)) {
+      res.status(400).json({ ok: false, error: 'รหัส PIN สำหรับสแกน QR ต้องเป็นตัวเลข 4–6 หลักเท่านั้น' });
       return;
     }
     if (appState.judges.some((j) => j.id !== id && j.username.trim() === username)) {
@@ -2741,7 +3128,12 @@ export function createAppStoreRouter(options: {
         schoolId,
         photoUrl,
         passwordHash: password ? hashSecret(password) : appState.judges[idx].passwordHash,
+        qrToken: appState.judges[idx].qrToken || generateJudgeQrToken(),
+        pinHash: pin ? hashSecret(pin) : (appState.judges[idx].pinHash || hashSecret('1234')),
       };
+      if (pin) {
+        clearJudgePinFailures(id);
+      }
       msg = 'แก้ไขข้อมูลกรรมการเรียบร้อยแล้ว';
     } else {
       appState.judges.push({
@@ -2754,6 +3146,8 @@ export function createAppStoreRouter(options: {
         level,
         schoolId,
         photoUrl,
+        qrToken: generateJudgeQrToken(),
+        pinHash: hashSecret(pin || '1234'),
       });
       msg = 'เพิ่มกรรมการตัดสินเรียบร้อยแล้ว';
     }
@@ -2762,6 +3156,27 @@ export function createAppStoreRouter(options: {
     if (oldPhoto && oldPhoto !== photoUrl) deleteUploadIfUnused(oldPhoto);
     pruneOrphanPersonUploads(30 * 60 * 1000);
     res.json({ ok: true, message: msg, state: buildClientState(user) });
+  });
+
+  router.post('/admin/judges/regenerate-qr', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const id = String(req.body?.id || '').trim();
+    const idx = appState.judges.findIndex((j) => j.id === id);
+    if (idx === -1) {
+      res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
+      return;
+    }
+    appState.judges[idx] = {
+      ...appState.judges[idx],
+      qrToken: generateJudgeQrToken(),
+    };
+    clearJudgePinFailures(id);
+    saveStore(appState);
+    res.json({ ok: true, message: 'ออกรหัส QR ใหม่สำหรับกรรมการเรียบร้อยแล้ว', state: buildClientState(user) });
   });
 
   router.post('/admin/judges/delete', (req: Request, res: Response) => {
@@ -2777,6 +3192,7 @@ export function createAppStoreRouter(options: {
       return;
     }
     appState.judges = appState.judges.filter((j) => j.id !== id);
+    clearJudgePinFailures(id);
     Object.keys(appState.recusedJudges).forEach((regId) => {
       if (appState.recusedJudges[regId]?.[id]) {
         delete appState.recusedJudges[regId][id];
@@ -3838,6 +4254,8 @@ export function createAppStoreRouter(options: {
     const accountHashes = {
       schools: Object.fromEntries(appState.schools.map((s) => [s.id, s.passwordHash])),
       judges: Object.fromEntries(appState.judges.map((j) => [j.id, j.passwordHash])),
+      judgePins: Object.fromEntries(appState.judges.map((j) => [j.id, j.pinHash || ''])),
+      judgeQrTokens: Object.fromEntries(appState.judges.map((j) => [j.id, j.qrToken || ''])),
       managers: Object.fromEntries(appState.managers.map((m) => [m.id, m.passwordHash])),
       registrars: Object.fromEntries(appState.registrars.map((r) => [r.id, r.passwordHash])),
     };
@@ -3890,12 +4308,16 @@ export function createAppStoreRouter(options: {
 
     const prevSchoolHashById = new Map(appState.schools.map((s) => [s.id, s.passwordHash]));
     const prevJudgeHashById = new Map(appState.judges.map((j) => [j.id, j.passwordHash]));
+    const prevJudgePinHashById = new Map(appState.judges.map((j) => [j.id, j.pinHash || '']));
+    const prevJudgeQrById = new Map(appState.judges.map((j) => [j.id, j.qrToken || '']));
     const prevManagerHashById = new Map(appState.managers.map((m) => [m.id, m.passwordHash]));
     const prevRegistrarHashById = new Map(appState.registrars.map((r) => [r.id, r.passwordHash]));
 
     const hashesObj = rawBackup.accountHashes && typeof rawBackup.accountHashes === 'object' ? rawBackup.accountHashes : {};
     const schoolHashMap = hashesObj.schools && typeof hashesObj.schools === 'object' ? hashesObj.schools : {};
     const judgeHashMap = hashesObj.judges && typeof hashesObj.judges === 'object' ? hashesObj.judges : {};
+    const judgePinMap = hashesObj.judgePins && typeof hashesObj.judgePins === 'object' ? hashesObj.judgePins : {};
+    const judgeQrMap = hashesObj.judgeQrTokens && typeof hashesObj.judgeQrTokens === 'object' ? hashesObj.judgeQrTokens : {};
     const managerHashMap = hashesObj.managers && typeof hashesObj.managers === 'object' ? hashesObj.managers : {};
     const registrarHashMap = hashesObj.registrars && typeof hashesObj.registrars === 'object' ? hashesObj.registrars : {};
 
@@ -3932,6 +4354,14 @@ export function createAppStoreRouter(options: {
             const passwordHash = isScryptHash(candidateHash)
               ? candidateHash.trim()
               : (prevJudgeHashById.get(id) || fallbackHash);
+            const candidatePinHash = judgePinMap[id] ?? j.pinHash;
+            const pinHash = isScryptHash(candidatePinHash)
+              ? candidatePinHash.trim()
+              : (prevJudgePinHashById.get(id) || fallbackHash);
+            const candidateQr = String(judgeQrMap[id] ?? j.qrToken ?? '').trim();
+            const qrToken = /^[A-Za-z0-9_-]{12,128}$/.test(candidateQr)
+              ? candidateQr
+              : (prevJudgeQrById.get(id) || generateJudgeQrToken());
             return {
               id,
               username: String(j.username || '').trim(),
@@ -3942,6 +4372,8 @@ export function createAppStoreRouter(options: {
               level: String(j.level || '').trim(),
               photoUrl: normalizeRestoredImageUrl(j.photoUrl, 'judges', 'jdg'),
               schoolId: String(j.schoolId || '').trim(),
+              qrToken,
+              pinHash,
             };
           })
       : appState.judges;
@@ -4061,6 +4493,9 @@ export function createAppStoreRouter(options: {
           : [];
         return mergeAnnouncementBoard({ ...rawAnnBoard, items: clonedItems });
       })(),
+      certNumberConfig: (rawBackup as any).certNumberConfig
+        ? mergeCertNumberConfig((rawBackup as any).certNumberConfig)
+        : appState.certNumberConfig,
       menuPermissions: { ...defaults.menuPermissions, ...asPlainObj(rawBackup.menuPermissions) },
       backgrounds: nextBackgrounds,
       documents: rawBackup.documents ? mergeDocumentsMap(rawBackup.documents) : appState.documents,

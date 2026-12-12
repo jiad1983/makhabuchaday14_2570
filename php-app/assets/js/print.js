@@ -100,9 +100,14 @@
     });
   }
 
-  function formatCertNumber(roleCode, seq) {
-    const padded = String(seq).padStart(3, '0');
-    return 'เลขที่ จอ.0010.มฆ_' + roleCode + '_' + padded + ' /2570';
+  function formatCertNumber(roleCode, seq, cfg) {
+    const c = cfg && typeof cfg === 'object' ? cfg : {};
+    const prefix = String(c.prefix || 'จอ.0010.มฆ').trim() || 'จอ.0010.มฆ';
+    const year = String(c.year || '2570').trim() || '2570';
+    const digitsNum = Number(c.digits);
+    const digits = Number.isFinite(digitsNum) ? Math.min(6, Math.max(2, Math.floor(digitsNum))) : 3;
+    const padded = String(seq).padStart(digits, '0');
+    return 'เลขที่ ' + prefix + '_' + roleCode + '_' + padded + ' /' + year;
   }
 
   function calculateNormalizedScore(scoresObj, recusedForReg) {
@@ -274,6 +279,7 @@
   }
 
   const TEAM_QR_PREFIX = 'MAKHA70:REG:';
+  const JUDGE_QR_PREFIX = 'MAKHA70:JDG:';
   const qrDataUrlCache = {};
 
   function encodeTeamQrPayload(regId) {
@@ -284,6 +290,45 @@
     return String(val == null ? '' : val).replace(/[๐-๙]/g, function (ch) {
       return String('๐๑๒๓๔๕๖๗๘๙'.indexOf(ch));
     });
+  }
+
+  function buildJudgeQrLoginUrl(qrToken) {
+    const cleanToken = String(qrToken == null ? '' : qrToken).trim();
+    if (!cleanToken) return '';
+    try {
+      if (global.location) {
+        const base = global.location.origin + (global.location.pathname || '/');
+        const url = new URL(base);
+        url.searchParams.set('judgeQr', cleanToken);
+        return url.toString();
+      }
+    } catch (_err) {
+      // fall back to prefix
+    }
+    return JUDGE_QR_PREFIX + cleanToken;
+  }
+
+  function parseJudgeQrPayload(rawValue) {
+    const trimmed = String(rawValue == null ? '' : rawValue).trim();
+    if (!trimmed) return null;
+    let candidate = '';
+    if (trimmed.toUpperCase().indexOf(JUDGE_QR_PREFIX) === 0) {
+      candidate = trimmed.slice(JUDGE_QR_PREFIX.length).trim();
+    } else if (/^https?:\/\//i.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed);
+        candidate = String(parsed.searchParams.get('judgeQr') || parsed.searchParams.get('jqr') || '').trim();
+        if (!candidate && parsed.hash) {
+          const hm = parsed.hash.match(/(?:judgeQr|jqr)=([^&]+)/i);
+          if (hm && hm[1]) candidate = decodeURIComponent(hm[1]).trim();
+        }
+      } catch (_err) {
+        return null;
+      }
+    } else {
+      candidate = trimmed;
+    }
+    return /^[A-Za-z0-9_-]{12,128}$/.test(candidate) ? candidate : null;
   }
 
   function parseTeamQrPayload(rawValue) {
@@ -307,11 +352,9 @@
     return trimmed;
   }
 
-  function getTeamQrDataUrl(regId, targetPx) {
-    const cleanId = String(regId == null ? '' : regId).trim();
-    if (!cleanId) return '';
+  function renderQrCanvasDataUrl(payload, targetPx) {
+    if (!payload) return '';
     const sizePx = targetPx || 180;
-    const payload = encodeTeamQrPayload(cleanId);
     const cacheKey = payload + '__' + sizePx;
     if (qrDataUrlCache[cacheKey]) return qrDataUrlCache[cacheKey];
 
@@ -350,6 +393,18 @@
     }
   }
 
+  function getTeamQrDataUrl(regId, targetPx) {
+    const cleanId = String(regId == null ? '' : regId).trim();
+    if (!cleanId) return '';
+    return renderQrCanvasDataUrl(encodeTeamQrPayload(cleanId), targetPx || 180);
+  }
+
+  function getJudgeQrDataUrl(qrToken, targetPx) {
+    const payload = buildJudgeQrLoginUrl(qrToken);
+    if (!payload) return '';
+    return renderQrCanvasDataUrl(payload, targetPx || 220);
+  }
+
   global.MakhaPrint = {
     escapeHtml: escapeHtml,
     safeImageUrl: safeImageUrl,
@@ -364,5 +419,8 @@
     encodeTeamQrPayload: encodeTeamQrPayload,
     parseTeamQrPayload: parseTeamQrPayload,
     getTeamQrDataUrl: getTeamQrDataUrl,
+    buildJudgeQrLoginUrl: buildJudgeQrLoginUrl,
+    parseJudgeQrPayload: parseJudgeQrPayload,
+    getJudgeQrDataUrl: getJudgeQrDataUrl,
   };
 })(window);

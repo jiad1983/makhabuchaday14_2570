@@ -64,13 +64,21 @@ import {
   ArrowUp,
   ArrowDown,
   Maximize2,
-  QrCode
+  QrCode,
+  Copy,
+  RefreshCw
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
 import { PdfCanvasViewer } from './components/PdfCanvasViewer';
-import { getTeamQrDataUrl } from './utils/qrCheckin';
+import {
+  buildJudgeQrLoginUrl,
+  getJudgeQrDataUrl,
+  getTeamQrDataUrl,
+  normalizeAsciiDigits,
+} from './utils/qrCheckin';
 import { QrCheckinScannerModal } from './components/QrCheckinScannerModal';
+import { JudgeQrLoginModal, type JudgeQrLookupProfile } from './components/JudgeQrLoginModal';
 
 // ============================================================================
 // 1. MASTER DATA, TYPES & CONSTANTS (รายการแข่งขัน 10 รายการ & ระดับชั้น)
@@ -112,6 +120,8 @@ interface JudgeItem {
   level: string;
   schoolId?: string;
   photoUrl: string;
+  qrToken?: string;
+  hasPin?: boolean;
 }
 
 interface ManagerItem {
@@ -231,14 +241,32 @@ interface ClosedMenuModalState {
   menuLabel: string;
 }
 
+export type CertCategoryKey = 'student' | 'coach' | 'director' | 'school' | 'judge';
+
+interface CertNumberConfig {
+  prefix: string;
+  year: string;
+  digits: number;
+  codes: Record<CertCategoryKey, string>;
+  startSeq: Record<CertCategoryKey, number>;
+  overrides: Record<string, string>;
+}
+
 interface CertificateItem {
+  registryKey?: string;
   certNumber: string;
+  autoCertNumber?: string;
+  isOverridden?: boolean;
+  certType?: CertCategoryKey;
   recipientTypeLabel?: string;
   recipientName: string;
+  schoolId?: string;
   schoolName: string;
+  competitionId?: string;
   roleLabel: string;
   activityName: string;
   levelName: string;
+  seqNum?: number;
   fitSingleLine?: boolean;
   centerTopCm?: number;
   line1Name: string;
@@ -1845,9 +1873,79 @@ function getCardDetailsBoxMetrics(lines: string[], hasQrFooter = true) {
   return { fontSizePx: 10.0, lineHeight: 1.18, rowGapPx: 1.5, padding: '4px 9px', previewTextCls: 'text-[10px]', schoolFontSizePx, previewSchoolCls };
 }
 
-function formatCertificateNumber(roleCode: string, sequenceNum: number) {
-  const paddedSeq = String(sequenceNum).padStart(3, '0');
-  return `เลขที่ จอ.0010.มฆ_${roleCode}_${paddedSeq} /2570`;
+const DEFAULT_CERT_NUMBER_CONFIG: CertNumberConfig = {
+  prefix: 'จอ.0010.มฆ',
+  year: '2570',
+  digits: 3,
+  codes: {
+    student: 'ผข',
+    coach: 'คฝ',
+    director: 'ผอ',
+    school: 'รร',
+    judge: 'กต'
+  },
+  startSeq: {
+    student: 1,
+    coach: 1,
+    director: 1,
+    school: 1,
+    judge: 1
+  },
+  overrides: {}
+};
+
+function mergeClientCertNumberConfig(raw: any): CertNumberConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ...DEFAULT_CERT_NUMBER_CONFIG,
+      codes: { ...DEFAULT_CERT_NUMBER_CONFIG.codes },
+      startSeq: { ...DEFAULT_CERT_NUMBER_CONFIG.startSeq },
+      overrides: {}
+    };
+  }
+  const digitsNum = Number(raw.digits);
+  const digits = Number.isFinite(digitsNum) ? Math.min(6, Math.max(2, Math.floor(digitsNum))) : 3;
+  const rawCodes = raw.codes && typeof raw.codes === 'object' ? raw.codes : {};
+  const rawStart = raw.startSeq && typeof raw.startSeq === 'object' ? raw.startSeq : {};
+  const cleanStart = (v: unknown, fb: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 1 ? Math.min(999999, Math.floor(n)) : fb;
+  };
+  return {
+    prefix: String(raw.prefix || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.prefix,
+    year: String(raw.year || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.year,
+    digits,
+    codes: {
+      student: String(rawCodes.student || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.student,
+      coach: String(rawCodes.coach || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.coach,
+      director: String(rawCodes.director || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.director,
+      school: String(rawCodes.school || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.school,
+      judge: String(rawCodes.judge || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.judge
+    },
+    startSeq: {
+      student: cleanStart(rawStart.student, 1),
+      coach: cleanStart(rawStart.coach, 1),
+      director: cleanStart(rawStart.director, 1),
+      school: cleanStart(rawStart.school, 1),
+      judge: cleanStart(rawStart.judge, 1)
+    },
+    overrides:
+      raw.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)
+        ? { ...raw.overrides }
+        : {}
+  };
+}
+
+function formatCertificateNumber(
+  roleCode: string,
+  sequenceNum: number,
+  config?: Pick<CertNumberConfig, 'prefix' | 'year' | 'digits'>
+) {
+  const prefix = (config?.prefix || DEFAULT_CERT_NUMBER_CONFIG.prefix).trim();
+  const year = (config?.year || DEFAULT_CERT_NUMBER_CONFIG.year).trim();
+  const digits = config?.digits || DEFAULT_CERT_NUMBER_CONFIG.digits;
+  const paddedSeq = String(sequenceNum).padStart(digits, '0');
+  return `เลขที่ ${prefix}_${roleCode}_${paddedSeq} /${year}`;
 }
 
 /**
@@ -2258,14 +2356,15 @@ export default function App() {
     () => readStoredActiveMenu() === 'admin-manage'
   );
   const COMP_MANAGE_SUBMENUS: {
-    id: 'sheets' | 'summary' | 'criteria';
+    id: 'sheets' | 'summary' | 'criteria' | 'cert-registry';
     label: string;
     subtitle?: string;
     icon: typeof FileText;
   }[] = [
     { id: 'sheets', label: 'จัดเอกสารการแข่งขัน', subtitle: 'ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม', icon: FileText },
     { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: ListChecks },
-    { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: SlidersHorizontal }
+    { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: SlidersHorizontal },
+    { id: 'cert-registry', label: 'ทะเบียนเลขที่เกียรติบัตร', subtitle: 'รันเลขแยกตามประเภท & ส่งออกรายงาน', icon: Award }
   ];
   const [compManageMenuExpanded, setCompManageMenuExpanded] = useState<boolean>(
     () => readStoredActiveMenu() === 'admin-competition-manage'
@@ -2851,6 +2950,19 @@ export default function App() {
   const [coachCardBgUrl, setCoachCardBgUrl] = useState<string>('');
   const [judgeCardBgUrl, setJudgeCardBgUrl] = useState<string>('');
   const [certBgUrl, setCertBgUrl] = useState<string>('');
+  const [certNumberConfig, setCertNumberConfig] = useState<CertNumberConfig>(() =>
+    mergeClientCertNumberConfig(null)
+  );
+  const [certConfigDraft, setCertConfigDraft] = useState<CertNumberConfig>(() =>
+    mergeClientCertNumberConfig(null)
+  );
+  const [certRegistryTypeFilter, setCertRegistryTypeFilter] = useState<'all' | CertCategoryKey>('all');
+  const [certRegistrySchoolFilter, setCertRegistrySchoolFilter] = useState<string>('all');
+  const [certRegistryCompFilter, setCertRegistryCompFilter] = useState<string>('all');
+  const [certRegistrySearch, setCertRegistrySearch] = useState<string>('');
+  const [editingCertOverrideKey, setEditingCertOverrideKey] = useState<string | null>(null);
+  const [editingCertOverrideValue, setEditingCertOverrideValue] = useState<string>('');
+  const [isSavingCertConfig, setIsSavingCertConfig] = useState<boolean>(false);
 
   useEffect(() => {
     const updateSidebarBounds = () => {
@@ -2941,7 +3053,7 @@ export default function App() {
   const [selectedSchoolFilter, setSelectedSchoolFilter] = useState<string>('all');
   const [adminCompManageId, setAdminCompManageId] = useState<string>(COMPETITIONS[0].id);
   const [adminCompManageLevel, setAdminCompManageLevel] = useState<string>('ทั้งหมด');
-  const [adminCompManageTab, setAdminCompManageTab] = useState<'sheets' | 'summary' | 'criteria'>('sheets');
+  const [adminCompManageTab, setAdminCompManageTab] = useState<'sheets' | 'summary' | 'criteria' | 'cert-registry'>('sheets');
   const [regSummaryViewMode, setRegSummaryViewMode] = useState<'activity' | 'level'>('activity');
   const [regSummaryLevelFilter, setRegSummaryLevelFilter] = useState<string>('ทั้งหมด');
   const [regSummaryStatusFilter, setRegSummaryStatusFilter] = useState<'all' | 'has_pending' | 'complete' | 'empty'>('all');
@@ -2951,6 +3063,10 @@ export default function App() {
   const [compManageCheckinFilter, setCompManageCheckinFilter] = useState<'all' | 'checked_in' | 'pending' | 'absent'>('all');
   const [compManageCheckinSearch, setCompManageCheckinSearch] = useState<string>('');
   const [showQrCheckinModal, setShowQrCheckinModal] = useState<boolean>(false);
+  const [showJudgeQrLoginModal, setShowJudgeQrLoginModal] = useState<boolean>(false);
+  const [pendingJudgeQrToken, setPendingJudgeQrToken] = useState<string | null>(null);
+  const [adminJudgeQrViewId, setAdminJudgeQrViewId] = useState<string | null>(null);
+  const [regeneratingJudgeQrId, setRegeneratingJudgeQrId] = useState<string | null>(null);
   const [scoreEntryCompId, setScoreEntryCompId] = useState<string>(COMPETITIONS[0].id);
   const [scoreEntryLevel, setScoreEntryLevel] = useState<string>(COMPETITIONS[0].levels[0]);
   const [scoreEntryRound, setScoreEntryRound] = useState<SingingRound>('qualifying');
@@ -3137,6 +3253,7 @@ export default function App() {
     id: string | null;
     username: string;
     password: string;
+    pin: string;
     name: string;
     position: string;
     competitionId: string;
@@ -3147,6 +3264,7 @@ export default function App() {
     id: null,
     username: '',
     password: '',
+    pin: '',
     name: '',
     position: 'กรรมการตัดสิน',
     competitionId: COMPETITIONS[0].id,
@@ -3347,6 +3465,11 @@ export default function App() {
       setCoachCardBgUrl(String(srv.backgrounds.coachCardBgUrl || ''));
       setJudgeCardBgUrl(String(srv.backgrounds.judgeCardBgUrl || ''));
       setCertBgUrl(String(srv.backgrounds.certBgUrl || ''));
+    }
+    if (srv.certNumberConfig && typeof srv.certNumberConfig === 'object') {
+      const mergedCfg = mergeClientCertNumberConfig(srv.certNumberConfig);
+      setCertNumberConfig(mergedCfg);
+      setCertConfigDraft(mergedCfg);
     }
     if (srv.documents && typeof srv.documents === 'object') {
       const mergedDocs = createDefaultDocuments();
@@ -3875,6 +3998,22 @@ export default function App() {
         // ignore storage errors
       }
     });
+    // Check if opened directly by scanning a Judge ID Card QR URL (?judgeQr=...)
+    try {
+      const urlParams = new URLSearchParams(window.location.search);
+      const scannedJudgeQr = (urlParams.get('judgeQr') || '').trim();
+      if (scannedJudgeQr) {
+        urlParams.delete('judgeQr');
+        const nextSearch = urlParams.toString();
+        const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash || ''}`;
+        window.history.replaceState({}, document.title, cleanUrl);
+        setPendingJudgeQrToken(scannedJudgeQr);
+        setShowJudgeQrLoginModal(true);
+      }
+    } catch {
+      // ignore invalid URLSearchParams
+    }
+
     // Ensure auth tokens & active menu never persist in localStorage across browser closes
     try {
       localStorage.removeItem(SESSION_TOKEN_KEY);
@@ -4544,6 +4683,100 @@ export default function App() {
       setLoginError(msg);
       showToast(msg, 'error');
     }
+  };
+
+  const handleLookupJudgeQr = async (
+    token: string
+  ): Promise<{ ok: boolean; judge?: JudgeQrLookupProfile; error?: string }> => {
+    try {
+      const res = await appApiCall<{ judge?: JudgeQrLookupProfile }>('/judge-qr/lookup', { token });
+      if (!res.judge) {
+        return { ok: false, error: 'ไม่พบข้อมูลบัตรกรรมการหรือ QR Code นี้ถูกยกเลิกแล้ว' };
+      }
+      return { ok: true, judge: res.judge };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'ไม่สามารถตรวจสอบ QR Code บัตรกรรมการได้'
+      };
+    }
+  };
+
+  const handleLoginJudgeWithQrPin = async (
+    token: string,
+    pin: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await appApiCall('/judge-qr/login', { token, pin });
+      const loggedJudgeId = res.state?.authSession?.judgeId;
+      const srvJudges: JudgeItem[] = Array.isArray(res.state?.judges) ? res.state.judges : judges;
+      const foundJudge = srvJudges.find((j) => j.id === loggedJudgeId);
+      const srvRegs: RegistrationItem[] = Array.isArray(res.state?.registrations)
+        ? res.state.registrations
+        : registrations;
+      const srvCriteria = res.state?.customCriteriaByComp || customCriteriaByComp;
+      const srvDetails = res.state?.scoreCriteriaDetails || scoreCriteriaDetails;
+      const srvScores = res.state?.scores || scores;
+      const srvRoundDetails = res.state?.roundScoreCriteriaDetails || roundScoreCriteriaDetails;
+      const srvRoundScores = res.state?.roundScores || roundScores;
+      if (foundJudge) {
+        setJudgeScoringRound('qualifying');
+        setJudgeScoringSchoolFilter('all');
+        setUnlockedScoreCards({});
+        setDraftCriteriaScores(
+          buildJudgeDraftForRound(
+            foundJudge,
+            'qualifying',
+            srvRegs,
+            srvCriteria,
+            srvDetails,
+            srvScores,
+            srvRoundDetails,
+            srvRoundScores
+          )
+        );
+      }
+
+      setLoginUser('');
+      setLoginPass('');
+      setShowLoginPass(false);
+      resetSchoolSignupForm();
+      setSchoolAuthMode('login');
+      const dest = resolvePostLoginMenu('judge', 'judge-scoring');
+      setPostLoginRedirect(null);
+      setLoginModalOpen(false);
+      setShowJudgeQrLoginModal(false);
+      setPendingJudgeQrToken(null);
+      setActiveMenu(dest);
+      scrollPageToTop();
+      showToast(res.message || 'เข้าสู่ระบบกรรมการตัดสินด้วย QR และ PIN เรียบร้อยแล้ว');
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'รหัส PIN ไม่ถูกต้องหรือไม่สามารถเข้าสู่ระบบได้'
+      };
+    }
+  };
+
+  const handleRegenerateJudgeQr = (judgeId: string) => {
+    const target = judges.find((j) => j.id === judgeId);
+    openConfirmDialog(
+      'ยืนยันการออกรหัส QR ใหม่',
+      `ต้องการสร้าง QR Code ประจำตัวใหม่สำหรับ "${target?.name || judgeId}" ใช่หรือไม่? (บัตรที่พิมพ์รหัส QR เดิมจะไม่สามารถใช้สแกนเข้าระบบได้อีก)`,
+      async () => {
+        setRegeneratingJudgeQrId(judgeId);
+        try {
+          const res = await appApiCall('/admin/judges/regenerate-qr', { id: judgeId });
+          showToast(res.message || 'สร้าง QR Code ใหม่เรียบร้อยแล้ว');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'ไม่สามารถสร้าง QR Code ใหม่ได้', 'error');
+        } finally {
+          setRegeneratingJudgeQrId(null);
+        }
+      },
+      'ยืนยันออกรหัสใหม่'
+    );
   };
 
   const handleSchoolSignupSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
@@ -5217,9 +5450,10 @@ export default function App() {
         ],
         false
       );
+      const qrDataUrl = jdg.qrToken ? getJudgeQrDataUrl(jdg.qrToken, 220) : '';
 
       return `
-        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 6px; display: flex; flex-direction: column; gap: 3px; position: relative; overflow: hidden;">
+        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 5px; display: flex; flex-direction: column; gap: 2.5px; position: relative; overflow: hidden;">
           ${bgImgHtml}
           <div style="position: relative; z-index: 1; text-align: center; padding: 1px 2px; flex-shrink: 0;">
             ${logoImgHtml}
@@ -5228,7 +5462,7 @@ export default function App() {
             <div style="font-size: 11.8px; font-weight: 800; color: #0284c7; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
           </div>
 
-          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3.5px;">
+          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
             <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
               <div style="display: flex; justify-content: center; flex-shrink: 0;">
                 <div style="width: 37mm; height: 46mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
@@ -5253,9 +5487,16 @@ export default function App() {
             </div>
           </div>
 
-          <div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; line-height: 1.2; padding-top: 2px; text-shadow: 0 0 4px rgba(255,255,255,0.95); flex-shrink: 0;">
-            คณะกรรมการตัดสินการแข่งขัน
-          </div>
+          ${
+            qrDataUrl
+              ? `<div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
+                  <div style="background: rgba(255,255,255,0.96); border-radius: 6px; padding: 2px; box-shadow: 0 1px 4px rgba(15,23,42,0.12);">
+                    <img src="${qrDataUrl}" alt="QR เข้าสู่ระบบกรรมการ" style="display: block; width: 16.5mm; height: 16.5mm; margin: 0 auto;" />
+                  </div>
+                  <div style="font-size: 9.8px; font-weight: 800; color: #0c4a6e; line-height: 1.25; margin-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 2.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)</div>
+                </div>`
+              : `<div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; line-height: 1.2; padding-top: 2px; text-shadow: 0 0 4px rgba(255,255,255,0.95); flex-shrink: 0;">คณะกรรมการตัดสินการแข่งขัน</div>`
+          }
         </div>
       `;
     });
@@ -5325,6 +5566,39 @@ export default function App() {
         return [trimmed.slice(0, mid), trimmed.slice(mid)];
       };
 
+      const resolveCertTheme = (item: CertificateItem) => {
+        const inferred =
+          item.certType ||
+          (item.certNumber.includes('_ผข_') || item.certNumber.includes('_นร_')
+            ? 'student'
+            : item.certNumber.includes('_คฝ_')
+            ? 'coach'
+            : item.certNumber.includes('_ผอ_')
+            ? 'director'
+            : item.certNumber.includes('_รร_')
+            ? 'school'
+            : 'judge');
+        switch (inferred) {
+          case 'student':
+            // Royal Navy — สุภาพ คมชัด สำหรับนักเรียน/ผู้เข้าแข่งขัน
+            return { line1: '#1e3a8a', line2: '#1e40af', line3: '#0f172a', num: '#0f172a' };
+          case 'coach':
+            // Deep Charcoal Slate — สุขุม ภูมิฐาน สำหรับครูผู้ฝึกสอน
+            return { line1: '#1e293b', line2: '#334155', line3: '#0f172a', num: '#0f172a' };
+          case 'director':
+            // Deep Royal Plum — ทรงเกียรติ สำหรับผู้อำนวยการสถานศึกษา
+            return { line1: '#581c87', line2: '#6b21a8', line3: '#1e293b', num: '#0f172a' };
+          case 'school':
+            // Deep Ceremonial Bronze — สง่างาม สำหรับสถานศึกษา
+            return { line1: '#78350f', line2: '#92400e', line3: '#1e293b', num: '#0f172a' };
+          case 'judge':
+          default:
+            // Deep Crimson Burgundy — สมเกียรติ สำหรับคณะกรรมการตัดสิน
+            return { line1: '#881337', line2: '#9f1239', line3: '#0f172a', num: '#0f172a' };
+        }
+      };
+      const certTheme = resolveCertTheme(cert);
+
       const visibleLine3Len = getVisibleGlyphLen(line3Activity);
       const isFourLineMode = Boolean(cert.fitSingleLine) && visibleLine3Len > 82;
 
@@ -5343,7 +5617,7 @@ export default function App() {
         const partAPt = scaleLinePt(partA, 12.2, 68, 10.2);
         const partBPt = scaleLinePt(partB, 12.2, 68, 10.2);
         line3BlockHtml = `
-          <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 100%; font-weight: 600; color: #0f172a; line-height: 1.32;">
+          <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 100%; font-weight: 600; color: ${certTheme.line3}; line-height: 1.32;">
             <div style="font-size: ${partAPt}pt; white-space: nowrap; max-width: 100%;">${escapeHtml(partA)}</div>
             <div style="font-size: ${partBPt}pt; white-space: nowrap; max-width: 100%;">${escapeHtml(partB)}</div>
           </div>
@@ -5357,7 +5631,7 @@ export default function App() {
             cert.fitSingleLine
               ? `font-size: ${line3FontPt}pt; white-space: nowrap; max-width: 100%;`
               : 'font-size: 13.5pt; max-width: 820px;'
-          } font-weight: 600; color: #0f172a; line-height: 1.5;">
+          } font-weight: 600; color: ${certTheme.line3}; line-height: 1.5;">
             ${escapeHtml(line3Activity)}
           </div>
         `;
@@ -5368,16 +5642,16 @@ export default function App() {
           ${certBgImgHtml}
           ${
             cert.certNumber
-              ? `<div style="position: absolute; top: 4cm; right: 1cm; z-index: 1; font-size: 10pt; font-weight: 600; color: #0f172a; text-align: right;">${escapeHtml(cert.certNumber)}</div>`
+              ? `<div style="position: absolute; top: 4cm; right: 1cm; z-index: 1; font-size: 10pt; font-weight: 600; color: ${certTheme.num}; text-align: right;">${escapeHtml(cert.certNumber)}</div>`
               : ''
           }
           <div style="position: absolute; top: ${typeof cert.centerTopCm === 'number' ? cert.centerTopCm : 7.3}cm; left: 0; right: 0; width: 100%; z-index: 1; background: transparent; padding: 0 36px; display: flex; flex-direction: column; justify-content: flex-start; align-items: center; text-align: center; gap: ${containerGapPx}px;">
-            <div style="font-size: ${line1FontPt}pt; font-weight: 700; color: #0f172a; line-height: ${line12LineHeight};">
+            <div style="font-size: ${line1FontPt}pt; font-weight: 700; color: ${certTheme.line1}; line-height: ${line12LineHeight};">
               ${escapeHtml(line1Name)}
             </div>
             ${
               line2Position.trim()
-                ? `<div style="font-size: ${line2FontPt}pt; font-weight: 700; color: #0f172a; line-height: ${line12LineHeight};">
+                ? `<div style="font-size: ${line2FontPt}pt; font-weight: 700; color: ${certTheme.line2}; line-height: ${line12LineHeight};">
               ${escapeHtml(line2Position)}
             </div>`
                 : ''
@@ -10545,11 +10819,12 @@ export default function App() {
             const safeJudgeBg = safeImageUrl(judgeCardBgUrl);
             const safeJudgePhoto = safeImageUrl(jdg.photoUrl);
             const safeCardLogo = safeImageUrl(cardLogoUrl);
+            const judgeQrUrl = jdg.qrToken ? getJudgeQrDataUrl(jdg.qrToken, 200) : '';
 
             return (
               <div
                 key={jdg.id}
-                className="relative overflow-hidden w-[274px] min-h-[390px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-2.5 flex flex-col gap-1.5 shadow-md"
+                className="relative overflow-hidden w-[274px] min-h-[405px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-2.5 flex flex-col gap-1.5 shadow-md"
               >
                 {safeJudgeBg && (
                   <img
@@ -10637,9 +10912,27 @@ export default function App() {
                   })()}
                 </div>
 
-                <div className="relative z-10 text-center text-[11px] font-bold text-sky-800 leading-tight pt-0.5 [text-shadow:0_0_4px_rgba(255,255,255,0.95)] shrink-0">
-                  กรรมการตัดสิน
-                </div>
+                {judgeQrUrl ? (
+                  <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
+                    <div className="rounded-lg bg-white/95 p-1 shadow-xs">
+                      <img src={judgeQrUrl} alt="QR เข้าสู่ระบบกรรมการ" className="w-[50px] h-[50px] block mx-auto" />
+                    </div>
+                    <div
+                      className="text-[10px] font-extrabold text-sky-950 leading-tight mt-1"
+                      style={{
+                        paintOrder: 'stroke fill',
+                        WebkitTextStroke: '2.4px #ffffff',
+                        textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                      }}
+                    >
+                      สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)
+                    </div>
+                  </div>
+                ) : (
+                  <div className="relative z-10 text-center text-[11px] font-bold text-sky-800 leading-tight pt-0.5 [text-shadow:0_0_4px_rgba(255,255,255,0.95)] shrink-0">
+                    กรรมการตัดสิน
+                  </div>
+                )}
               </div>
             );
           })}
@@ -10669,22 +10962,35 @@ export default function App() {
       );
     }
 
+    const cfg = certNumberConfig;
+    const judgeStart = Math.max(1, Number(cfg.startSeq?.judge) || 1);
     const allowedJudges = isStaffViewer ? judges : judges.filter((j) => j.id === authSession.judgeId);
     const certData = allowedJudges.map((j) => {
       const comp = COMPETITIONS.find((c) => c.id === j.competitionId);
       const globalIdx = judges.findIndex((item) => item.id === j.id);
-      const seqNum = globalIdx >= 0 ? globalIdx + 1 : 1;
+      const seqNum = judgeStart + (globalIdx >= 0 ? globalIdx : 0);
+      const registryKey = `judge::${j.id}`;
+      const autoCertNumber = formatCertificateNumber(cfg.codes.judge || 'กต', seqNum, cfg);
+      const overrideNum = cfg.overrides?.[registryKey];
+      const certNumber = overrideNum || autoCertNumber;
       const activityText = comp?.name || '';
       const positionText = j.position || 'กรรมการตัดสิน';
       const isUnlimitedLevel = j.competitionId === 'comp-10' || j.level === 'ไม่จำกัดระดับ';
       const levelText = !isUnlimitedLevel && j.level ? `ระดับ${j.level}` : '';
       return {
-        certNumber: formatCertificateNumber('กต', seqNum),
+        registryKey,
+        certNumber,
+        autoCertNumber,
+        isOverridden: Boolean(overrideNum),
+        certType: 'judge' as const,
+        recipientTypeLabel: 'กรรมการตัดสิน',
         recipientName: j.name,
         schoolName: '',
+        competitionId: j.competitionId,
         roleLabel: positionText,
         activityName: activityText,
         levelName: levelText,
+        seqNum,
         line1Name: j.name,
         line2Position: isUnlimitedLevel
           ? `เป็น${positionText}`
@@ -10800,13 +11106,13 @@ export default function App() {
 
     const targetSchoolId = isSchool ? authSession.schoolId : selectedSchoolFilter;
 
-    // คำนวณลำดับเลขที่เกียรติบัตรเฉพาะทีมที่ลงทะเบียนเข้าร่วมแข่งขันหน้างานแล้วเท่านั้น (งดออกเกียรติบัตรให้ทีมที่ยังไม่ลงทะเบียนหรือไม่เข้าร่วม)
+    const cfg = certNumberConfig;
     const activeRegistrations = registrations.filter(
       (r) => !absentRegs[r.id] && Boolean(checkIns[r.id]?.checkedIn)
     );
 
     const allStudentCertSeqMap: Record<string, number> = {};
-    let studentCounter = 0;
+    let studentCounter = Math.max(0, (Number(cfg.startSeq?.student) || 1) - 1);
     activeRegistrations.forEach((r) => {
       r.students.forEach((_, sIdx) => {
         studentCounter += 1;
@@ -10815,7 +11121,7 @@ export default function App() {
     });
 
     const allCoachCertSeqMap: Record<string, number> = {};
-    let coachCounter = 0;
+    let coachCounter = Math.max(0, (Number(cfg.startSeq?.coach) || 1) - 1);
     activeRegistrations.forEach((r) => {
       r.coaches.forEach((_, cIdx) => {
         coachCounter += 1;
@@ -10824,14 +11130,18 @@ export default function App() {
     });
 
     const allDirectorCertSeqMap: Record<string, number> = {};
-    let directorCounter = 0;
+    const allSchoolCertSeqMap: Record<string, number> = {};
+    let directorCounter = Math.max(0, (Number(cfg.startSeq?.director) || 1) - 1);
+    let schoolCounter = Math.max(0, (Number(cfg.startSeq?.school) || 1) - 1);
     const seenDirectorSchools = new Set<string>();
     activeRegistrations.forEach((r) => {
       const sch = schools.find((s) => s.id === r.schoolId);
       if (sch && !seenDirectorSchools.has(sch.id)) {
         seenDirectorSchools.add(sch.id);
         directorCounter += 1;
+        schoolCounter += 1;
         allDirectorCertSeqMap[sch.id] = directorCounter;
+        allSchoolCertSeqMap[sch.id] = schoolCounter;
       }
     });
 
@@ -10877,14 +11187,24 @@ export default function App() {
 
         r.students.forEach((st, sIdx) => {
           const seq = allStudentCertSeqMap[`${r.id}__st__${sIdx}`] || certs.length + 1;
+          const registryKey = `student::${r.id}::${sIdx}`;
+          const autoCertNumber = formatCertificateNumber(cfg.codes.student || 'ผข', seq, cfg);
+          const overrideNum = cfg.overrides?.[registryKey];
           certs.push({
-            certNumber: formatCertificateNumber('ผข', seq),
+            registryKey,
+            certNumber: overrideNum || autoCertNumber,
+            autoCertNumber,
+            isOverridden: Boolean(overrideNum),
+            certType: 'student',
             recipientTypeLabel: 'ผู้เข้าแข่งขัน',
             recipientName: st.name,
+            schoolId: sch?.id || '',
             schoolName: sch ? sch.name : '',
+            competitionId: r.competitionId,
             roleLabel: 'ผู้เข้าแข่งขัน',
             activityName: activityText,
             levelName: levelText,
+            seqNum: seq,
             fitSingleLine: true,
             line1Name: st.name,
             line2Position: sch ? sch.name : '',
@@ -10912,14 +11232,24 @@ export default function App() {
         r.coaches.forEach((co, cIdx) => {
           const coachLabel = typeof co === 'string' ? co : co.name;
           const seq = allCoachCertSeqMap[`${r.id}__co__${cIdx}`] || certs.length + 1;
+          const registryKey = `coach::${r.id}::${cIdx}`;
+          const autoCertNumber = formatCertificateNumber(cfg.codes.coach || 'คฝ', seq, cfg);
+          const overrideNum = cfg.overrides?.[registryKey];
           certs.push({
-            certNumber: formatCertificateNumber('คฝ', seq),
+            registryKey,
+            certNumber: overrideNum || autoCertNumber,
+            autoCertNumber,
+            isOverridden: Boolean(overrideNum),
+            certType: 'coach',
             recipientTypeLabel: 'ครูผู้ฝึกสอน',
             recipientName: coachLabel,
+            schoolId: sch?.id || '',
             schoolName: schoolText,
+            competitionId: r.competitionId,
             roleLabel: 'ครูผู้ฝึกสอน',
             activityName: activityText,
             levelName: levelText,
+            seqNum: seq,
             fitSingleLine: true,
             line1Name: coachLabel,
             line2Position: `${schoolText}   ครูผู้ฝึกสอนนักเรียน`.trim(),
@@ -10929,29 +11259,47 @@ export default function App() {
       } else if (certRecipientType === 'director' && sch && !emittedDirectorSchools.has(sch.id)) {
         emittedDirectorSchools.add(sch.id);
         const seq = allDirectorCertSeqMap[sch.id] || certs.length + 1;
+        const registryKey = `director::${sch.id}`;
+        const autoCertNumber = formatCertificateNumber(cfg.codes.director || 'ผอ', seq, cfg);
+        const overrideNum = cfg.overrides?.[registryKey];
         certs.push({
-          certNumber: formatCertificateNumber('ผอ', seq),
+          registryKey,
+          certNumber: overrideNum || autoCertNumber,
+          autoCertNumber,
+          isOverridden: Boolean(overrideNum),
+          certType: 'director',
           recipientTypeLabel: 'ผู้อำนวยการโรงเรียน',
           recipientName: sch.director,
+          schoolId: sch.id,
           schoolName: sch.name,
           roleLabel: 'ผู้อำนวยการโรงเรียน',
           activityName: '',
           levelName: '',
+          seqNum: seq,
           line1Name: sch.director,
           line2Position: `ผู้อำนวยการ${sch.name}`,
           line3Activity: 'ได้สนับสนุน ส่งเสริม  ครู บุคลากรทางการศึกษา และนักเรียนเข้าร่วมกิจกรรม'
         });
       } else if (certRecipientType === 'school' && sch && !emittedDirectorSchools.has(sch.id)) {
         emittedDirectorSchools.add(sch.id);
-        const seq = allDirectorCertSeqMap[sch.id] || certs.length + 1;
+        const seq = allSchoolCertSeqMap[sch.id] || certs.length + 1;
+        const registryKey = `school::${sch.id}`;
+        const autoCertNumber = formatCertificateNumber(cfg.codes.school || 'รร', seq, cfg);
+        const overrideNum = cfg.overrides?.[registryKey];
         certs.push({
-          certNumber: formatCertificateNumber('รร', seq),
+          registryKey,
+          certNumber: overrideNum || autoCertNumber,
+          autoCertNumber,
+          isOverridden: Boolean(overrideNum),
+          certType: 'school',
           recipientTypeLabel: 'โรงเรียน',
           recipientName: sch.name,
+          schoolId: sch.id,
           schoolName: sch.name,
           roleLabel: 'โรงเรียน',
           activityName: '',
           levelName: '',
+          seqNum: seq,
           centerTopCm: 7.8,
           line1Name: sch.name,
           line2Position: '',
@@ -14597,7 +14945,7 @@ export default function App() {
             )}
           </div>
 
-          {adminCompManageTab !== 'summary' && (
+          {(adminCompManageTab === 'sheets' || adminCompManageTab === 'criteria') && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
               <div>
                 <label className="block text-xs font-bold text-slate-600 mb-1">เลือกกิจกรรมการแข่งขัน</label>
@@ -15468,6 +15816,866 @@ export default function App() {
             </div>
           </div>
         )}
+
+        {/* Sub-menu: ทะเบียนเลขที่เกียรติบัตร (รันเลขแยกตามประเภท + ตั้งค่ารูปแบบ + ส่งออกรายงาน) */}
+        {adminCompManageTab === 'cert-registry' && (() => {
+          const cfg = certNumberConfig;
+          const rankedLookup = buildRankedEntryLookup(
+            registrations,
+            scores,
+            roundScores,
+            absentRegs,
+            recusedJudges,
+            judges
+          );
+          const activeRegistrations = registrations.filter(
+            (r) => !absentRegs[r.id] && Boolean(checkIns[r.id]?.checkedIn)
+          );
+          const pendingCheckinRegCount = registrations.filter(
+            (r) => !absentRegs[r.id] && !checkIns[r.id]?.checkedIn
+          ).length;
+
+          const allRegistryEntries: CertificateItem[] = [];
+          let stSeq = Math.max(0, (Number(cfg.startSeq?.student) || 1) - 1);
+          let coSeq = Math.max(0, (Number(cfg.startSeq?.coach) || 1) - 1);
+          let drSeq = Math.max(0, (Number(cfg.startSeq?.director) || 1) - 1);
+          let scSeq = Math.max(0, (Number(cfg.startSeq?.school) || 1) - 1);
+          const seenSchools = new Set<string>();
+
+          activeRegistrations.forEach((r) => {
+            const sch = schools.find((s) => s.id === r.schoolId);
+            const comp = COMPETITIONS.find((c) => c.id === r.competitionId);
+            const activityText = comp?.name || '';
+            const isUnlimitedLevel = r.competitionId === 'comp-10' || r.level === 'ไม่จำกัดระดับ';
+            const levelText = !isUnlimitedLevel && r.level ? `ระดับ${r.level}` : '';
+            const rankedEntry = rankedLookup[r.id];
+            const metaKey = `${r.competitionId}__${r.level}`;
+            const meta = evalMeta[metaKey] || { status: 'pending', approved: false };
+            const hasApprovedScore = Boolean(meta.approved) && Boolean(rankedEntry?.hasScore);
+            const medal = getMedalTier(rankedEntry?.score || 0, hasApprovedScore);
+            const hasMedal =
+              hasApprovedScore &&
+              (medal.label === 'เหรียญทอง' ||
+                medal.label === 'เหรียญเงิน' ||
+                medal.label === 'เหรียญทองแดง');
+            const rankNum = hasApprovedScore ? rankedEntry?.rankNum || 0 : 0;
+            const rankAwardText =
+              rankNum >= 1 && rankNum <= 5 ? getRankAwardLabel(rankNum, false, true) : '';
+            const awardPrefix = hasMedal
+              ? `ได้รับรางวัลระดับ${medal.label}${rankAwardText ? ` ${rankAwardText}` : ''}`
+              : 'ได้เข้าร่วม';
+
+            r.students.forEach((st, sIdx) => {
+              stSeq += 1;
+              const registryKey = `student::${r.id}::${sIdx}`;
+              const autoCertNumber = formatCertificateNumber(cfg.codes.student || 'ผข', stSeq, cfg);
+              const overrideNum = cfg.overrides?.[registryKey];
+              allRegistryEntries.push({
+                registryKey,
+                certNumber: overrideNum || autoCertNumber,
+                autoCertNumber,
+                isOverridden: Boolean(overrideNum),
+                certType: 'student',
+                recipientTypeLabel: 'ผู้เข้าแข่งขัน',
+                recipientName: st.name,
+                schoolId: sch?.id || '',
+                schoolName: sch ? sch.name : '',
+                competitionId: r.competitionId,
+                roleLabel: 'ผู้เข้าแข่งขัน',
+                activityName: activityText,
+                levelName: levelText,
+                seqNum: stSeq,
+                fitSingleLine: true,
+                line1Name: st.name,
+                line2Position: sch ? sch.name : '',
+                line3Activity: `${awardPrefix} การแข่งขัน${activityText} ${levelText}`.trim()
+              });
+            });
+
+            r.coaches.forEach((co, cIdx) => {
+              coSeq += 1;
+              const coachLabel = typeof co === 'string' ? co : co.name;
+              const schoolText = sch ? sch.name : '';
+              const registryKey = `coach::${r.id}::${cIdx}`;
+              const autoCertNumber = formatCertificateNumber(cfg.codes.coach || 'คฝ', coSeq, cfg);
+              const overrideNum = cfg.overrides?.[registryKey];
+              allRegistryEntries.push({
+                registryKey,
+                certNumber: overrideNum || autoCertNumber,
+                autoCertNumber,
+                isOverridden: Boolean(overrideNum),
+                certType: 'coach',
+                recipientTypeLabel: 'ครูผู้ฝึกสอน',
+                recipientName: coachLabel,
+                schoolId: sch?.id || '',
+                schoolName: schoolText,
+                competitionId: r.competitionId,
+                roleLabel: 'ครูผู้ฝึกสอน',
+                activityName: activityText,
+                levelName: levelText,
+                seqNum: coSeq,
+                fitSingleLine: true,
+                line1Name: coachLabel,
+                line2Position: `${schoolText}   ครูผู้ฝึกสอนนักเรียน`.trim(),
+                line3Activity: `${awardPrefix} การแข่งขัน${activityText} ${levelText}`.trim()
+              });
+            });
+
+            if (sch && !seenSchools.has(sch.id)) {
+              seenSchools.add(sch.id);
+              drSeq += 1;
+              const drKey = `director::${sch.id}`;
+              const drAuto = formatCertificateNumber(cfg.codes.director || 'ผอ', drSeq, cfg);
+              const drOverride = cfg.overrides?.[drKey];
+              allRegistryEntries.push({
+                registryKey: drKey,
+                certNumber: drOverride || drAuto,
+                autoCertNumber: drAuto,
+                isOverridden: Boolean(drOverride),
+                certType: 'director',
+                recipientTypeLabel: 'ผู้อำนวยการโรงเรียน',
+                recipientName: sch.director,
+                schoolId: sch.id,
+                schoolName: sch.name,
+                roleLabel: 'ผู้อำนวยการโรงเรียน',
+                activityName: '',
+                levelName: '',
+                seqNum: drSeq,
+                line1Name: sch.director,
+                line2Position: `ผู้อำนวยการ${sch.name}`,
+                line3Activity: 'ได้สนับสนุน ส่งเสริม  ครู บุคลากรทางการศึกษา และนักเรียนเข้าร่วมกิจกรรม'
+              });
+
+              scSeq += 1;
+              const scKey = `school::${sch.id}`;
+              const scAuto = formatCertificateNumber(cfg.codes.school || 'รร', scSeq, cfg);
+              const scOverride = cfg.overrides?.[scKey];
+              allRegistryEntries.push({
+                registryKey: scKey,
+                certNumber: scOverride || scAuto,
+                autoCertNumber: scAuto,
+                isOverridden: Boolean(scOverride),
+                certType: 'school',
+                recipientTypeLabel: 'โรงเรียน',
+                recipientName: sch.name,
+                schoolId: sch.id,
+                schoolName: sch.name,
+                roleLabel: 'โรงเรียน',
+                activityName: '',
+                levelName: '',
+                seqNum: scSeq,
+                centerTopCm: 7.8,
+                line1Name: sch.name,
+                line2Position: '',
+                line3Activity: 'ได้สนับสนุน ส่งเสริม  ครู บุคลากรทางการศึกษา และนักเรียนเข้าร่วมกิจกรรม'
+              });
+            }
+          });
+
+          const jdgStart = Math.max(1, Number(cfg.startSeq?.judge) || 1);
+          judges.forEach((j, idx) => {
+            const seqNum = jdgStart + idx;
+            const registryKey = `judge::${j.id}`;
+            const autoCertNumber = formatCertificateNumber(cfg.codes.judge || 'กต', seqNum, cfg);
+            const overrideNum = cfg.overrides?.[registryKey];
+            const comp = COMPETITIONS.find((c) => c.id === j.competitionId);
+            const activityText = comp?.name || '';
+            const positionText = j.position || 'กรรมการตัดสิน';
+            const isUnlimitedLevel = j.competitionId === 'comp-10' || j.level === 'ไม่จำกัดระดับ';
+            const levelText = !isUnlimitedLevel && j.level ? `ระดับ${j.level}` : '';
+            allRegistryEntries.push({
+              registryKey,
+              certNumber: overrideNum || autoCertNumber,
+              autoCertNumber,
+              isOverridden: Boolean(overrideNum),
+              certType: 'judge',
+              recipientTypeLabel: 'กรรมการตัดสิน',
+              recipientName: j.name,
+              schoolName: '',
+              competitionId: j.competitionId,
+              roleLabel: positionText,
+              activityName: activityText,
+              levelName: levelText,
+              seqNum,
+              line1Name: j.name,
+              line2Position: isUnlimitedLevel
+                ? `เป็น${positionText}`
+                : activityText
+                ? `เป็น${positionText}  การแข่งขัน${activityText}`
+                : `เป็น${positionText}`,
+              line3Activity: isUnlimitedLevel
+                ? activityText
+                  ? `การแข่งขัน${activityText}`
+                  : ''
+                : levelText
+            });
+          });
+
+          const categoryMeta: {
+            key: CertCategoryKey;
+            label: string;
+            badgeCls: string;
+            cardBorderCls: string;
+            textCls: string;
+          }[] = [
+            {
+              key: 'student',
+              label: 'ผู้เข้าแข่งขัน',
+              badgeCls: 'bg-blue-50 text-blue-900 border-blue-200',
+              cardBorderCls: 'border-blue-200',
+              textCls: 'text-blue-900'
+            },
+            {
+              key: 'coach',
+              label: 'ครูผู้ฝึกสอน',
+              badgeCls: 'bg-slate-100 text-slate-800 border-slate-300',
+              cardBorderCls: 'border-slate-300',
+              textCls: 'text-slate-800'
+            },
+            {
+              key: 'director',
+              label: 'ผู้อำนวยการ',
+              badgeCls: 'bg-purple-50 text-purple-900 border-purple-200',
+              cardBorderCls: 'border-purple-200',
+              textCls: 'text-purple-900'
+            },
+            {
+              key: 'school',
+              label: 'โรงเรียน',
+              badgeCls: 'bg-amber-50 text-amber-900 border-amber-200',
+              cardBorderCls: 'border-amber-200',
+              textCls: 'text-amber-900'
+            },
+            {
+              key: 'judge',
+              label: 'กรรมการตัดสิน',
+              badgeCls: 'bg-rose-50 text-rose-900 border-rose-200',
+              cardBorderCls: 'border-rose-200',
+              textCls: 'text-rose-900'
+            }
+          ];
+
+          const categoryStats = categoryMeta.map((cm) => {
+            const list = allRegistryEntries.filter((it) => it.certType === cm.key);
+            const firstNum = list[0]?.certNumber || '';
+            const lastNum = list[list.length - 1]?.certNumber || '';
+            return { ...cm, count: list.length, firstNum, lastNum };
+          });
+
+          const searchLower = certRegistrySearch.trim().toLowerCase();
+          const filteredEntries = allRegistryEntries.filter((it) => {
+            if (certRegistryTypeFilter !== 'all' && it.certType !== certRegistryTypeFilter) return false;
+            if (certRegistrySchoolFilter !== 'all') {
+              if (it.schoolId !== certRegistrySchoolFilter) return false;
+            }
+            if (certRegistryCompFilter !== 'all') {
+              if (it.competitionId !== certRegistryCompFilter) return false;
+            }
+            if (searchLower) {
+              const haystack = [
+                it.certNumber,
+                it.recipientName,
+                it.schoolName,
+                it.roleLabel,
+                it.activityName,
+                it.levelName,
+                it.line3Activity
+              ]
+                .join(' ')
+                .toLowerCase();
+              if (!haystack.includes(searchLower)) return false;
+            }
+            return true;
+          });
+
+          const handleSaveCertConfigForm = async (e: React.FormEvent) => {
+            e.preventDefault();
+            setIsSavingCertConfig(true);
+            try {
+              const res = await appApiCall('/cert-config/save', certConfigDraft);
+              showToast(res.message || 'บันทึกการตั้งค่าทะเบียนเลขที่เกียรติบัตรเรียบร้อยแล้ว');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกการตั้งค่าได้', 'error');
+            } finally {
+              setIsSavingCertConfig(false);
+            }
+          };
+
+          const handleResetCertConfigForm = () => {
+            openConfirmDialog(
+              'ยืนยันคืนค่ารูปแบบเลขที่มาตรฐาน',
+              'ต้องการคืนค่าคำนำหน้า (จอ.0010.มฆ), ปี (2570), รหัสประเภท (ผข/คฝ/ผอ/รร/กต) และเลขเริ่มต้น (1) ใช่หรือไม่?',
+              async () => {
+                setIsSavingCertConfig(true);
+                try {
+                  const res = await appApiCall('/cert-config/reset', { clearOverrides: false });
+                  showToast(res.message || 'คืนค่ารูปแบบเลขที่เกียรติบัตรมาตรฐานเรียบร้อยแล้ว');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถคืนค่าเริ่มต้นได้', 'error');
+                } finally {
+                  setIsSavingCertConfig(false);
+                }
+              },
+              'ยืนยันคืนค่ามาตรฐาน'
+            );
+          };
+
+          const handleSaveCertOverride = async (key: string, nextVal: string) => {
+            try {
+              const res = await appApiCall('/cert-config/override', { key, certNumber: nextVal });
+              setEditingCertOverrideKey(null);
+              setEditingCertOverrideValue('');
+              showToast(res.message || 'อัปเดตเลขที่เกียรติบัตรเรียบร้อยแล้ว');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'ไม่สามารถอัปเดตเลขที่เกียรติบัตรได้', 'error');
+            }
+          };
+
+          const handleExportCertRegistryCsv = () => {
+            const escCsv = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+            const headers = [
+              'ลำดับ',
+              'เลขที่เกียรติบัตร',
+              'ประเภท',
+              'ชื่อผู้ได้รับเกียรติบัตร',
+              'โรงเรียน / ตำแหน่ง',
+              'กิจกรรมการแข่งขัน',
+              'ระดับชั้น',
+              'รายละเอียด / ผลการแข่งขัน',
+              'รูปแบบเลขที่'
+            ];
+            const lines = [headers.map(escCsv).join(',')];
+            filteredEntries.forEach((item, idx) => {
+              lines.push(
+                [
+                  idx + 1,
+                  item.certNumber,
+                  item.recipientTypeLabel || '',
+                  item.recipientName,
+                  item.certType === 'judge' ? item.roleLabel : item.schoolName || '-',
+                  item.activityName || '-',
+                  item.levelName || '-',
+                  item.line3Activity || '-',
+                  item.isOverridden ? 'กำหนดเอง' : 'อัตโนมัติ'
+                ]
+                  .map(escCsv)
+                  .join(',')
+              );
+            });
+            const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], {
+              type: 'text/csv;charset=utf-8;'
+            });
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `certificate-registry-${certRegistryTypeFilter}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+            showToast(`ส่งออกทะเบียนเลขที่เกียรติบัตร (${filteredEntries.length} รายการ) เรียบร้อยแล้ว`);
+          };
+
+          const handlePrintCertRegistryReport = () => {
+            if (filteredEntries.length === 0) {
+              showToast('ไม่มีรายการทะเบียนเลขที่เกียรติบัตรสำหรับพิมพ์', 'error');
+              return;
+            }
+            const typeLabelMap: Record<string, string> = {
+              all: 'ทุกประเภท',
+              student: 'ผู้เข้าแข่งขัน',
+              coach: 'ครูผู้ฝึกสอน',
+              director: 'ผู้อำนวยการโรงเรียน',
+              school: 'โรงเรียน',
+              judge: 'กรรมการตัดสิน'
+            };
+            const rowsHtml = filteredEntries
+              .map(
+                (it, idx) => `
+                  <tr>
+                    <td style="text-align:center;">${idx + 1}</td>
+                    <td style="white-space:nowrap;font-weight:700;">${escapeHtml(it.certNumber)}${
+                  it.isOverridden ? ' <span style="font-size:9pt;color:#b45309;">(กำหนดเอง)</span>' : ''
+                }</td>
+                    <td style="white-space:nowrap;">${escapeHtml(it.recipientTypeLabel || '')}</td>
+                    <td style="font-weight:600;">${escapeHtml(it.recipientName)}</td>
+                    <td>${escapeHtml(it.certType === 'judge' ? it.roleLabel : it.schoolName || '-')}</td>
+                    <td>${escapeHtml(
+                      it.activityName ? `${it.activityName}${it.levelName ? ` (${it.levelName})` : ''}` : it.line3Activity
+                    )}</td>
+                  </tr>
+                `
+              )
+              .join('');
+
+            const bodyHtml = `
+              <div style="font-family: 'Sarabun', sans-serif; color: #0f172a;">
+                <div style="text-align:center;margin-bottom:14px;">
+                  <div style="font-size:16pt;font-weight:700;">ทะเบียนคุมเลขที่เกียรติบัตร (${escapeHtml(
+                    typeLabelMap[certRegistryTypeFilter] || 'ทุกประเภท'
+                  )})</div>
+                  <div style="font-size:11.5pt;color:#475569;margin-top:2px;">งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ ๑๔ ประจำปี ${escapeHtml(
+                    cfg.year
+                  )} • รวมทั้งหมด ${filteredEntries.length} ฉบับ</div>
+                </div>
+                <table style="width:100%;border-collapse:collapse;font-size:10.5pt;">
+                  <thead>
+                    <tr style="background:#f1f5f9;">
+                      <th style="border:1px solid #cbd5e1;padding:6px 8px;width:48px;text-align:center;">ลำดับ</th>
+                      <th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left;">เลขที่เกียรติบัตร</th>
+                      <th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left;">ประเภท</th>
+                      <th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left;">ชื่อผู้ได้รับเกียรติบัตร</th>
+                      <th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left;">โรงเรียน / ตำแหน่ง</th>
+                      <th style="border:1px solid #cbd5e1;padding:6px 8px;text-align:left;">รายการ / รายละเอียด</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${rowsHtml}
+                  </tbody>
+                </table>
+              </div>
+            `;
+            const extraCss = `
+              td { border: 1px solid #cbd5e1; padding: 5px 8px; vertical-align: top; }
+              tr:nth-child(even) td { background: #fafafa; }
+            `;
+            const res = openPrintableDocument(
+              `ทะเบียนคุมเลขที่เกียรติบัตร (${typeLabelMap[certRegistryTypeFilter] || 'ทุกประเภท'})`,
+              bodyHtml,
+              'A4 landscape',
+              extraCss
+            );
+            showToast(res.message, res.ok ? 'success' : 'error');
+          };
+
+          return (
+            <div className="space-y-5">
+              {/* Summary KPI cards per certificate type */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 tabular-nums">
+                {categoryStats.map((st) => (
+                  <button
+                    key={st.key}
+                    type="button"
+                    onClick={() =>
+                      setCertRegistryTypeFilter((prev) => (prev === st.key ? 'all' : st.key))
+                    }
+                    className={`rounded-2xl bg-white p-4 border shadow-xs text-left transition cursor-pointer ${
+                      certRegistryTypeFilter === st.key
+                        ? `${st.cardBorderCls} ring-2 ring-amber-400/70`
+                        : `${st.cardBorderCls} hover:shadow-sm`
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-xs font-bold ${st.textCls}`}>{st.label}</span>
+                      <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${st.badgeCls}`}>
+                        {cfg.codes[st.key]}
+                      </span>
+                    </div>
+                    <div className={`text-2xl font-extrabold mt-1 ${st.textCls}`}>
+                      {st.count} <span className="text-xs font-semibold text-slate-500">ฉบับ</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1 truncate" title={st.firstNum || ''}>
+                      {st.count > 0
+                        ? `เริ่ม ${cfg.codes[st.key]}_${String(cfg.startSeq[st.key]).padStart(cfg.digits, '0')} • ถึง ${String(
+                            cfg.startSeq[st.key] + st.count - 1
+                          ).padStart(cfg.digits, '0')}`
+                        : `เริ่ม ${cfg.codes[st.key]}_${String(cfg.startSeq[st.key]).padStart(cfg.digits, '0')} (ยังไม่มีรายการ)`}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {pendingCheckinRegCount > 0 && (
+                <div className="rounded-xl bg-amber-50/90 border border-amber-200 px-4 py-3 flex items-center gap-2 text-xs sm:text-sm text-amber-900">
+                  <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    มีทีมที่สมัครไว้อีก <strong>{pendingCheckinRegCount}</strong> ทีมที่ยังไม่ได้ลงทะเบียนรายงานตัวหน้างาน (ระบบจะรันเลขที่เกียรติบัตรเฉพาะทีมที่รายงานตัวแล้ว เพื่อไม่ให้เกิดเลขเว้นว่าง)
+                  </span>
+                </div>
+              )}
+
+              {/* Settings Form: Prefix, Year, Digits & Per-Type Codes + Start Seq */}
+              <form
+                onSubmit={handleSaveCertConfigForm}
+                className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-amber-100 space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                  <div>
+                    <h3 className="text-base font-bold text-slate-800 flex items-center gap-2">
+                      <SlidersHorizontal className="w-4 h-4 text-amber-600" />
+                      <span>ตั้งค่ารูปแบบเลขที่เกียรติบัตร (รันลำดับแยกตามประเภท)</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      กำหนดคำนำหน้า ปี พ.ศ. รหัสย่อ และเลขลำดับเริ่มต้นของแต่ละประเภทได้จากที่นี่ มีผลทันทีทั้งทะเบียนคุมและหน้าพิมพ์เกียรติบัตร
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleResetCertConfigForm}
+                      disabled={isSavingCertConfig}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>คืนค่ามาตรฐาน</span>
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isSavingCertConfig}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-4 py-1.5 text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{isSavingCertConfig ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่า'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">คำนำหน้าเลขหนังสือ</label>
+                    <input
+                      type="text"
+                      value={certConfigDraft.prefix}
+                      onChange={(e) =>
+                        setCertConfigDraft((prev) => ({ ...prev, prefix: e.target.value }))
+                      }
+                      placeholder="เช่น จอ.0010.มฆ"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-slate-50 outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ปี พ.ศ.</label>
+                    <input
+                      type="text"
+                      value={certConfigDraft.year}
+                      onChange={(e) =>
+                        setCertConfigDraft((prev) => ({ ...prev, year: e.target.value }))
+                      }
+                      placeholder="เช่น 2570"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-slate-50 outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">จำนวนหลักของเลขลำดับ</label>
+                    <select
+                      value={certConfigDraft.digits}
+                      onChange={(e) =>
+                        setCertConfigDraft((prev) => ({ ...prev, digits: Number(e.target.value) || 3 }))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-slate-50 outline-none focus:border-amber-500"
+                    >
+                      <option value={2}>2 หลัก (01)</option>
+                      <option value={3}>3 หลัก (001)</option>
+                      <option value={4}>4 หลัก (0001)</option>
+                      <option value={5}>5 หลัก (00001)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  {categoryMeta.map((cm) => {
+                    const codeVal = certConfigDraft.codes[cm.key] || '';
+                    const startVal = certConfigDraft.startSeq[cm.key] || 1;
+                    const previewNum = formatCertificateNumber(
+                      codeVal || DEFAULT_CERT_NUMBER_CONFIG.codes[cm.key],
+                      startVal,
+                      certConfigDraft
+                    );
+                    return (
+                      <div
+                        key={cm.key}
+                        className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                      >
+                        <div className={`text-xs font-bold ${cm.textCls}`}>{cm.label}</div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">
+                              รหัสประเภท
+                            </label>
+                            <input
+                              type="text"
+                              value={codeVal}
+                              onChange={(e) =>
+                                setCertConfigDraft((prev) => ({
+                                  ...prev,
+                                  codes: { ...prev.codes, [cm.key]: e.target.value }
+                                }))
+                              }
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-amber-500"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-500 mb-0.5">
+                              เริ่มที่เลข
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={999999}
+                              value={startVal}
+                              onChange={(e) =>
+                                setCertConfigDraft((prev) => ({
+                                  ...prev,
+                                  startSeq: {
+                                    ...prev.startSeq,
+                                    [cm.key]: Math.max(1, Number(e.target.value) || 1)
+                                  }
+                                }))
+                              }
+                              className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold outline-none focus:border-amber-500"
+                            />
+                          </div>
+                        </div>
+                        <div className="text-[10.5px] font-mono text-slate-600 truncate" title={previewNum}>
+                          ตัวอย่าง: {previewNum}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </form>
+
+              {/* Registry Table Card */}
+              <div className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-100 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold text-slate-800 flex items-center gap-2">
+                      <Award className="w-5 h-5 text-amber-500" />
+                      <span>ทะเบียนคุมเลขที่เกียรติบัตรทั้งหมด</span>
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                        แสดง {filteredEntries.length} / {allRegistryEntries.length} ฉบับ
+                      </span>
+                    </h3>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handlePrintCertRegistryReport}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>พิมพ์รายงานทะเบียนคุม (A4)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportCertRegistryCsv}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3.5 py-2 text-xs font-bold cursor-pointer"
+                    >
+                      <Download className="w-4 h-4 text-emerald-600" />
+                      <span>ส่งออก CSV (Excel)</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filters */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-slate-50/70 p-3.5 rounded-2xl border border-slate-200/70">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ประเภทเกียรติบัตร</label>
+                    <select
+                      value={certRegistryTypeFilter}
+                      onChange={(e) => setCertRegistryTypeFilter(e.target.value as 'all' | CertCategoryKey)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white outline-none focus:border-amber-500"
+                    >
+                      <option value="all">ทุกประเภท ({allRegistryEntries.length})</option>
+                      {categoryStats.map((st) => (
+                        <option key={st.key} value={st.key}>
+                          {st.label} ({st.count})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">กรองตามโรงเรียน</label>
+                    <select
+                      value={certRegistrySchoolFilter}
+                      onChange={(e) => setCertRegistrySchoolFilter(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white outline-none focus:border-amber-500"
+                    >
+                      <option value="all">ทุกโรงเรียน</option>
+                      {schools.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">กรองตามกิจกรรมการแข่งขัน</label>
+                    <select
+                      value={certRegistryCompFilter}
+                      onChange={(e) => setCertRegistryCompFilter(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white outline-none focus:border-amber-500"
+                    >
+                      <option value="all">ทุกกิจกรรม</option>
+                      {COMPETITIONS.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ค้นหาเลขที่ / ชื่อ / โรงเรียน</label>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={certRegistrySearch}
+                        onChange={(e) => setCertRegistrySearch(e.target.value)}
+                        placeholder="พิมพ์เลขที่ หรือชื่อผู้รับ..."
+                        className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-sm bg-white outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Table */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                    <thead>
+                      <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <th className="py-3 px-3 w-14 text-center font-bold">ลำดับ</th>
+                        <th className="py-3 px-3 font-bold whitespace-nowrap">เลขที่เกียรติบัตร</th>
+                        <th className="py-3 px-3 font-bold whitespace-nowrap">ประเภท</th>
+                        <th className="py-3 px-3 font-bold">ชื่อผู้ได้รับเกียรติบัตร</th>
+                        <th className="py-3 px-3 font-bold">โรงเรียน / ตำแหน่ง</th>
+                        <th className="py-3 px-3 font-bold">กิจกรรม / รายละเอียด</th>
+                        <th className="py-3 px-3 font-bold text-right whitespace-nowrap">จัดการ</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredEntries.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="py-10 text-center text-slate-400">
+                            ไม่พบข้อมูลในทะเบียนเลขที่เกียรติบัตรตามเงื่อนไขที่เลือก
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredEntries.map((item, idx) => {
+                          const cm = categoryMeta.find((m) => m.key === item.certType) || categoryMeta[0];
+                          const isEditingThis =
+                            Boolean(item.registryKey) && editingCertOverrideKey === item.registryKey;
+                          return (
+                            <tr key={item.registryKey || idx} className="hover:bg-amber-50/25 transition-colors">
+                              <td className="py-2.5 px-3 text-center font-semibold text-slate-500">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                {isEditingThis && item.registryKey ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      value={editingCertOverrideValue}
+                                      onChange={(e) => setEditingCertOverrideValue(e.target.value)}
+                                      className="rounded-lg border border-amber-400 px-2 py-1 text-xs font-mono text-slate-900 bg-white w-56 outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleSaveCertOverride(item.registryKey!, editingCertOverrideValue)
+                                      }
+                                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-600 text-white cursor-pointer"
+                                      title="บันทึก"
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingCertOverrideKey(null);
+                                        setEditingCertOverrideValue('');
+                                      }}
+                                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-200 text-slate-700 cursor-pointer"
+                                      title="ยกเลิก"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-mono text-xs font-bold text-slate-900">
+                                      {item.certNumber}
+                                    </span>
+                                    {item.isOverridden && (
+                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                        กำหนดเอง
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap">
+                                <span className={`inline-block text-[11px] font-bold px-2 py-0.5 rounded border ${cm.badgeCls}`}>
+                                  {item.recipientTypeLabel}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 font-bold text-slate-800">
+                                {item.recipientName}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-700">
+                                {item.certType === 'judge' ? item.roleLabel : item.schoolName || '-'}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-600">
+                                {item.activityName
+                                  ? `${item.activityName}${item.levelName ? ` (${item.levelName})` : ''}`
+                                  : item.line3Activity}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  {item.registryKey && !isEditingThis && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingCertOverrideKey(item.registryKey!);
+                                        setEditingCertOverrideValue(item.certNumber);
+                                      }}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 px-2.5 py-1 text-xs font-bold cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                      <span>แก้ไขเลข</span>
+                                    </button>
+                                  )}
+                                  {item.registryKey && item.isOverridden && !isEditingThis && (
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleSaveCertOverride(item.registryKey!, '')}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 text-xs font-bold cursor-pointer"
+                                      title={`คืนค่าอัตโนมัติ: ${item.autoCertNumber || ''}`}
+                                    >
+                                      <RefreshCw className="w-3 h-3" />
+                                      <span>อัตโนมัติ</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDownloadCertificateA4Landscape(
+                                        [item],
+                                        `เกียรติบัตร${item.recipientTypeLabel || ''} - ${item.recipientName}`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 px-2.5 py-1 text-xs font-bold cursor-pointer"
+                                  >
+                                    <FileDown className="w-3 h-3" />
+                                    <span>พิมพ์ใบ</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -16118,11 +17326,17 @@ export default function App() {
         showToast('กรุณากำหนดรหัสผ่านสำหรับกรรมการใหม่', 'error');
         return;
       }
+      const cleanPin = normalizeAsciiDigits(adminJudgeForm.pin).trim();
+      if (cleanPin && !/^\d{4,6}$/.test(cleanPin)) {
+        showToast('รหัส PIN สำหรับสแกน QR ต้องเป็นตัวเลข 4–6 หลัก', 'error');
+        return;
+      }
       try {
         const res = await appApiCall('/admin/judges/save', {
           id: adminJudgeForm.id || undefined,
           username: adminJudgeForm.username.trim(),
           password: adminJudgeForm.password.trim(),
+          pin: cleanPin || undefined,
           name: adminJudgeForm.name.trim(),
           position: adminJudgeForm.position.trim() || 'กรรมการตัดสิน',
           competitionId: adminJudgeForm.competitionId,
@@ -16134,6 +17348,7 @@ export default function App() {
           id: null,
           username: '',
           password: '',
+          pin: '',
           name: '',
           position: 'กรรมการตัดสิน',
           competitionId: COMPETITIONS[0].id,
@@ -17559,7 +18774,7 @@ export default function App() {
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-5">
           <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
             <Gavel className="w-5 h-5 text-sky-600" />
-            <span>จัดการระบบกรรมการตัดสินแบบเต็มรูปแบบ (กำหนด User / Password / ตำแหน่ง / กิจกรรม / ระดับ / รูปภาพ)</span>
+            <span>จัดการระบบกรรมการตัดสินแบบเต็มรูปแบบ (User / Password / PIN สแกน QR / ตำแหน่ง / กิจกรรม / รูปภาพ)</span>
           </h3>
 
           <form onSubmit={handleSaveJudgeAdmin} className="space-y-3">
@@ -17576,6 +18791,18 @@ export default function App() {
                 placeholder={adminJudgeForm.id ? 'Password ใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'Password กรรมการ'}
                 value={adminJudgeForm.password}
                 onChange={(e) => setAdminJudgeForm((p) => ({ ...p, password: e.target.value }))}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+              />
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                placeholder={adminJudgeForm.id ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR 4–6 หลัก (เริ่มต้น 1234)'}
+                value={adminJudgeForm.pin}
+                onChange={(e) => {
+                  const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
+                  setAdminJudgeForm((p) => ({ ...p, pin: clean }));
+                }}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
               />
               <input
@@ -17635,12 +18862,62 @@ export default function App() {
                   </option>
                 ))}
               </select>
-              <div className="flex gap-2">
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-3">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>{adminJudgeForm.photoUrl ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ (บันทึกลงเซิร์ฟเวอร์)'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isUploadingImage}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.currentTarget.value = '';
+                      void handleJudgePhotoAdminUpload(f);
+                    }}
+                  />
+                </label>
+                {adminJudgeForm.photoUrl && (
+                  <div className="flex items-center gap-2">
+                    <img
+                      src={safeImageUrl(adminJudgeForm.photoUrl)}
+                      alt="รูปกรรมการ"
+                      className="w-9 h-10 rounded-lg object-cover object-top border border-sky-200 bg-white"
+                    />
+                    <span className="text-xs font-semibold text-emerald-700">บันทึกรูปแล้ว</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openConfirmDialog(
+                          'ยืนยันลบรูปภาพกรรมการ',
+                          'ต้องการลบรูปถ่ายกรรมการออกจากแบบฟอร์มใช่หรือไม่?',
+                          () => {
+                            const oldUrl = adminJudgeForm.photoUrl;
+                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                            setAdminJudgeForm((p) => ({ ...p, photoUrl: '' }));
+                            showToast('ลบรูปถ่ายกรรมการแล้ว');
+                          },
+                          'ยืนยันลบรูป'
+                        )
+                      }
+                      className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      ลบรูป
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
                 <button
                   type="submit"
-                  className="flex-1 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm py-2 px-3 cursor-pointer"
+                  className="rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm py-2 px-4 cursor-pointer whitespace-nowrap"
                 >
-                  {adminJudgeForm.id ? 'บันทึก' : '+ เพิ่มกรรมการ'}
+                  {adminJudgeForm.id ? 'บันทึกแก้ไขกรรมการ' : '+ เพิ่มกรรมการ'}
                 </button>
                 {adminJudgeForm.id && (
                   <button
@@ -17651,6 +18928,7 @@ export default function App() {
                         id: null,
                         username: '',
                         password: '',
+                        pin: '',
                         name: '',
                         position: 'กรรมการตัดสิน',
                         competitionId: COMPETITIONS[0].id,
@@ -17659,59 +18937,12 @@ export default function App() {
                         photoUrl: ''
                       });
                     }}
-                    className="rounded-xl bg-slate-100 text-slate-600 px-2 text-xs font-bold cursor-pointer"
+                    className="rounded-xl bg-slate-200 hover:bg-slate-300 text-slate-700 px-3 py-2 text-xs font-bold cursor-pointer whitespace-nowrap"
                   >
                     ยกเลิก
                   </button>
                 )}
               </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2">
-              <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer">
-                <Upload className="w-4 h-4" />
-                <span>{adminJudgeForm.photoUrl ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ (บันทึกลงเซิร์ฟเวอร์)'}</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  disabled={isUploadingImage}
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.currentTarget.value = '';
-                    void handleJudgePhotoAdminUpload(f);
-                  }}
-                />
-              </label>
-              {adminJudgeForm.photoUrl && (
-                <div className="flex items-center gap-2">
-                  <img
-                    src={safeImageUrl(adminJudgeForm.photoUrl)}
-                    alt="รูปกรรมการ"
-                    className="w-9 h-10 rounded-lg object-cover object-top border border-sky-200 bg-white"
-                  />
-                  <span className="text-xs font-semibold text-emerald-700">บันทึกรูปแล้ว</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      openConfirmDialog(
-                        'ยืนยันลบรูปภาพกรรมการ',
-                        'ต้องการลบรูปถ่ายกรรมการออกจากแบบฟอร์มใช่หรือไม่?',
-                        () => {
-                          const oldUrl = adminJudgeForm.photoUrl;
-                          if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                          setAdminJudgeForm((p) => ({ ...p, photoUrl: '' }));
-                          showToast('ลบรูปถ่ายกรรมการแล้ว');
-                        },
-                        'ยืนยันลบรูป'
-                      )
-                    }
-                    className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
-                  >
-                    ลบรูป
-                  </button>
-                </div>
-              )}
             </div>
           </form>
 
@@ -17734,7 +18965,12 @@ export default function App() {
                   return (
                     <tr key={j.id}>
                       <td className="py-2.5 px-3 font-mono text-xs">
-                        <strong>{j.username}</strong> / <span className="text-sky-700">••••••••</span>
+                        <div>
+                          <strong>{j.username}</strong> / <span className="text-sky-700">••••••••</span>
+                        </div>
+                        <div className="text-[11px] font-sans text-indigo-700 font-semibold mt-0.5">
+                          {j.qrToken ? 'QR + PIN พร้อมใช้' : 'ตั้งค่า PIN แล้ว'}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 font-semibold text-slate-800">
                         <div className="flex items-center gap-2">
@@ -17758,10 +18994,19 @@ export default function App() {
                       <td className="py-2.5 px-3 text-xs font-bold text-indigo-700">{j.position}</td>
                       <td className="py-2.5 px-3 text-slate-700">{comp?.name}</td>
                       <td className="py-2.5 px-3 text-xs font-semibold text-amber-800">{j.level}</td>
-                      <td className="py-2.5 px-3 text-right space-x-1">
+                      <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setAdminJudgeForm({ ...j, schoolId: j.schoolId || '', password: '' })}
+                          onClick={() => setAdminJudgeQrViewId(j.id)}
+                          title="ดู QR Code ประจำตัวกรรมการ / ออกรหัส QR ใหม่"
+                          className="p-1.5 rounded-lg bg-indigo-50 text-indigo-600 hover:bg-indigo-100 cursor-pointer"
+                        >
+                          <QrCode className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAdminJudgeForm({ ...j, schoolId: j.schoolId || '', password: '', pin: '' })}
+                          title="แก้ไขข้อมูลและตั้ง PIN ใหม่"
                           className="p-1.5 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 cursor-pointer"
                         >
                           <Edit3 className="w-4 h-4" />
@@ -17769,6 +19014,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => void handleDeleteJudgeAdmin(j.id)}
+                          title="ลบข้อมูลกรรมการ"
                           className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
                         >
                           <Trash2 className="w-4 h-4" />
@@ -20953,56 +22199,78 @@ export default function App() {
 
           {/* Tab 3: Judge */}
           {activeRoleTab === 'judge' && (
-            <form onSubmit={handleLoginSubmit} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Username กรรมการตัดสิน</label>
-                <input
-                  type="text"
-                  autoComplete="username"
-                  value={loginUser}
-                  onChange={(e) => {
-                    setLoginUser(e.target.value);
-                    if (loginError) setLoginError('');
-                  }}
-                  placeholder="ระบุชื่อผู้ใช้กรรมการตัดสิน"
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-sky-500"
-                />
+            <div className="mt-5 space-y-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingJudgeQrToken(null);
+                  setShowJudgeQrLoginModal(true);
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-600 to-sky-600 hover:opacity-95 text-white font-extrabold py-3 px-4 text-sm shadow-md cursor-pointer"
+              >
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>สแกน QR Code บัตรกรรมการ (ใส่ PIN ยืนยัน)</span>
+              </button>
+
+              <div className="relative flex items-center justify-center">
+                <span className="h-px flex-1 bg-slate-200" />
+                <span className="px-3 text-[11px] font-bold text-slate-400">
+                  หรือเข้าสู่ระบบด้วย Username และ Password
+                </span>
+                <span className="h-px flex-1 bg-slate-200" />
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Password กรรมการตัดสิน</label>
-                <div className="relative">
+
+              <form onSubmit={handleLoginSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Username กรรมการตัดสิน</label>
                   <input
-                    type={showLoginPass ? 'text' : 'password'}
-                    autoComplete="current-password"
-                    value={loginPass}
+                    type="text"
+                    autoComplete="username"
+                    value={loginUser}
                     onChange={(e) => {
-                      setLoginPass(e.target.value);
+                      setLoginUser(e.target.value);
                       if (loginError) setLoginError('');
                     }}
-                    placeholder="••••••••"
-                    className="w-full rounded-xl border border-slate-200 pl-3.5 pr-10 py-2.5 text-sm outline-none focus:border-sky-500"
+                    placeholder="ระบุชื่อผู้ใช้กรรมการตัดสิน"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-sky-500"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowLoginPass((v) => !v)}
-                    aria-label={showLoginPass ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
-                    className="absolute inset-y-0 right-2.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    {showLoginPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
                 </div>
-              </div>
-              <div className="flex items-center gap-2 rounded-xl bg-sky-50/80 border border-sky-200/80 px-3 py-2 text-xs text-sky-800">
-                <Lock className="w-3.5 h-3.5 shrink-0" />
-                <span>เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</span>
-              </div>
-              <button
-                type="submit"
-                className="w-full rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
-              >
-                เข้าสู่ระบบกรรมการตัดสิน
-              </button>
-            </form>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">Password กรรมการตัดสิน</label>
+                  <div className="relative">
+                    <input
+                      type={showLoginPass ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      value={loginPass}
+                      onChange={(e) => {
+                        setLoginPass(e.target.value);
+                        if (loginError) setLoginError('');
+                      }}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-slate-200 pl-3.5 pr-10 py-2.5 text-sm outline-none focus:border-sky-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPass((v) => !v)}
+                      aria-label={showLoginPass ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                      className="absolute inset-y-0 right-2.5 flex items-center text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      {showLoginPass ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 rounded-xl bg-sky-50/80 border border-sky-200/80 px-3 py-2 text-xs text-sky-800">
+                  <Lock className="w-3.5 h-3.5 shrink-0" />
+                  <span>เมื่อเข้าสู่ระบบเมื่อปิดเว็บเบราว์เซอร์ระบบจะออกอัตโนมัติ</span>
+                </div>
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-gradient-to-r from-sky-600 to-indigo-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
+                >
+                  เข้าสู่ระบบกรรมการตัดสิน
+                </button>
+              </form>
+            </div>
           )}
 
           {/* Tab 4: Competition Manager */}
@@ -22106,6 +23374,142 @@ export default function App() {
           }
         }}
       />
+
+      {/* Judge QR + PIN Verification Login Modal */}
+      <JudgeQrLoginModal
+        isOpen={showJudgeQrLoginModal}
+        initialToken={pendingJudgeQrToken}
+        competitions={COMPETITIONS}
+        onClose={() => {
+          setShowJudgeQrLoginModal(false);
+          setPendingJudgeQrToken(null);
+        }}
+        onLookupToken={handleLookupJudgeQr}
+        onLoginWithPin={handleLoginJudgeWithQrPin}
+      />
+
+      {/* Admin: Judge Personal QR Modal (View / Copy / Regenerate) */}
+      {authSession.role === 'admin' &&
+        adminJudgeQrViewId &&
+        (() => {
+          const targetJudge = judges.find((j) => j.id === adminJudgeQrViewId);
+          if (!targetJudge) return null;
+          const targetComp = COMPETITIONS.find((c) => c.id === targetJudge.competitionId);
+          const qrPngUrl = targetJudge.qrToken ? getJudgeQrDataUrl(targetJudge.qrToken, 360) : '';
+          const qrLoginLink = targetJudge.qrToken ? buildJudgeQrLoginUrl(targetJudge.qrToken) : '';
+
+          return (
+            <div
+              onClick={() => setAdminJudgeQrViewId(null)}
+              className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+              >
+                <div className="bg-gradient-to-r from-indigo-700 via-indigo-600 to-sky-600 px-5 py-4 text-white flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <QrCode className="w-5 h-5 shrink-0" />
+                    <div className="min-w-0">
+                      <h3 className="text-base font-extrabold truncate">QR Code บัตรประจำตัวกรรมการ</h3>
+                      <p className="text-xs text-indigo-100 truncate">{targetJudge.name}</p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAdminJudgeQrViewId(null)}
+                    aria-label="ปิดหน้าต่าง QR กรรมการ"
+                    className="rounded-full bg-white/15 hover:bg-white/25 p-1.5 text-white cursor-pointer shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4">
+                  <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 text-center space-y-1">
+                    <div className="text-sm font-extrabold text-slate-900">{targetJudge.name}</div>
+                    <div className="text-xs font-bold text-indigo-700">{targetJudge.position}</div>
+                    <div className="text-xs text-slate-600">
+                      {targetComp?.name || '-'} • {targetJudge.level}
+                    </div>
+                  </div>
+
+                  {qrPngUrl ? (
+                    <div className="flex flex-col items-center gap-2">
+                      <div className="p-3 rounded-2xl border border-slate-200 bg-white shadow-xs">
+                        <img
+                          src={qrPngUrl}
+                          alt={`QR Code ${targetJudge.name}`}
+                          className="w-52 h-52 object-contain block"
+                        />
+                      </div>
+                      <p className="text-[11.5px] text-slate-500 text-center">
+                        สแกนผ่านกล้องโทรศัพท์หรือในเมนูเข้าสู่ระบบกรรมการ แล้วกรอก PIN 4–6 หลักเพื่อยืนยันตัวตน
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-center text-xs font-semibold text-amber-800">
+                      ยังไม่พบรหัส QR ของกรรมการท่านนี้ กรุณากดปุ่มออกรหัส QR ใหม่ด้านล่าง
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {qrPngUrl && (
+                      <a
+                        href={qrPngUrl}
+                        download={`judge-qr-${targetJudge.username}.png`}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-3.5 py-2.5 text-xs font-bold"
+                      >
+                        <Download className="w-4 h-4 shrink-0" />
+                        <span>ดาวน์โหลดรูป QR</span>
+                      </a>
+                    )}
+                    {qrLoginLink && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(qrLoginLink);
+                            showToast('คัดลอกลิงก์ QR บัตรกรรมการแล้ว');
+                          } catch {
+                            showToast('ไม่สามารถคัดลอกลิงก์ได้อัตโนมัติ', 'error');
+                          }
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100 hover:bg-slate-200 text-slate-800 px-3.5 py-2.5 text-xs font-bold cursor-pointer"
+                      >
+                        <Copy className="w-4 h-4 shrink-0" />
+                        <span>คัดลอกลิงก์ QR</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      disabled={regeneratingJudgeQrId === targetJudge.id}
+                      onClick={() => handleRegenerateJudgeQr(targetJudge.id)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 px-3.5 py-2 text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          regeneratingJudgeQrId === targetJudge.id ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>ออกรหัส QR ใหม่ (ยกเลิกบัตรเดิม)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAdminJudgeQrViewId(null)}
+                      className="rounded-xl bg-slate-800 hover:bg-slate-900 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+                    >
+                      ปิด
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Registration Summary Detail Modal */}
       {regSummaryInspectTarget &&

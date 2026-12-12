@@ -2,6 +2,7 @@ import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 
 export const TEAM_QR_PREFIX = 'MAKHA70:REG:';
+export const JUDGE_QR_PREFIX = 'MAKHA70:JDG:';
 
 const qrDataUrlCache = new Map<string, string>();
 
@@ -9,8 +10,45 @@ export function encodeTeamQrPayload(regId: string): string {
   return `${TEAM_QR_PREFIX}${String(regId || '').trim()}`;
 }
 
-function normalizeAsciiDigits(val: string): string {
+export function normalizeAsciiDigits(val: string): string {
   return String(val || '').replace(/[๐-๙]/g, (ch) => String('๐๑๒๓๔๕๖๗๘๙'.indexOf(ch)));
+}
+
+export function buildJudgeQrLoginUrl(qrToken: string): string {
+  const cleanToken = String(qrToken || '').trim();
+  if (!cleanToken) return '';
+  if (typeof window !== 'undefined' && window.location) {
+    const base = `${window.location.origin}${window.location.pathname || '/'}`;
+    const url = new URL(base);
+    url.searchParams.set('judgeQr', cleanToken);
+    return url.toString();
+  }
+  return `${JUDGE_QR_PREFIX}${cleanToken}`;
+}
+
+export function parseJudgeQrPayload(rawValue: string): string | null {
+  const trimmed = String(rawValue || '').trim();
+  if (!trimmed) return null;
+
+  let candidate = '';
+  if (trimmed.toUpperCase().startsWith(JUDGE_QR_PREFIX)) {
+    candidate = trimmed.slice(JUDGE_QR_PREFIX.length).trim();
+  } else if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      candidate = String(parsed.searchParams.get('judgeQr') || parsed.searchParams.get('jqr') || '').trim();
+      if (!candidate && parsed.hash) {
+        const hm = parsed.hash.match(/(?:judgeQr|jqr)=([^&]+)/i);
+        if (hm && hm[1]) candidate = decodeURIComponent(hm[1]).trim();
+      }
+    } catch {
+      return null;
+    }
+  } else {
+    candidate = trimmed;
+  }
+
+  return /^[A-Za-z0-9_-]{12,128}$/.test(candidate) ? candidate : null;
 }
 
 export function parseTeamQrPayload(rawValue: string): string | null {
@@ -40,10 +78,8 @@ export function parseTeamQrPayload(rawValue: string): string | null {
   return trimmed;
 }
 
-export function getTeamQrDataUrl(regId: string, targetPx = 180): string {
-  const cleanId = String(regId || '').trim();
-  if (!cleanId) return '';
-  const payload = encodeTeamQrPayload(cleanId);
+function renderQrCanvasDataUrl(payload: string, targetPx = 180): string {
+  if (!payload) return '';
   const cacheKey = `${payload}__${targetPx}`;
   const cached = qrDataUrlCache.get(cacheKey);
   if (cached) return cached;
@@ -85,6 +121,18 @@ export function getTeamQrDataUrl(regId: string, targetPx = 180): string {
   } catch {
     return '';
   }
+}
+
+export function getTeamQrDataUrl(regId: string, targetPx = 180): string {
+  const cleanId = String(regId || '').trim();
+  if (!cleanId) return '';
+  return renderQrCanvasDataUrl(encodeTeamQrPayload(cleanId), targetPx);
+}
+
+export function getJudgeQrDataUrl(qrToken: string, targetPx = 220): string {
+  const payload = buildJudgeQrLoginUrl(qrToken);
+  if (!payload) return '';
+  return renderQrCanvasDataUrl(payload, targetPx);
 }
 
 type BarcodeDetectorLike = {

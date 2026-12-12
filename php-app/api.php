@@ -62,6 +62,145 @@ function isChairmanJudgePosition(string $position): bool
     return strpos($position, 'ประธาน') !== false && strpos($position, 'รองประธาน') === false;
 }
 
+function normalizePhpPinDigits($raw): string
+{
+    $str = trim((string)$raw);
+    if ($str === '') {
+        return '';
+    }
+    return str_replace(
+        ['๐', '๑', '๒', '๓', '๔', '๕', '๖', '๗', '๘', '๙'],
+        ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'],
+        $str
+    );
+}
+
+function extractPhpJudgeQrTokenInput($raw): ?string
+{
+    $trimmed = trim((string)$raw);
+    if ($trimmed === '') {
+        return null;
+    }
+    $candidate = '';
+    if (stripos($trimmed, 'MAKHA70:JDG:') === 0) {
+        $candidate = trim(substr($trimmed, strlen('MAKHA70:JDG:')));
+    } elseif (preg_match('/^https?:\/\//i', $trimmed)) {
+        $parts = @parse_url($trimmed);
+        if (!is_array($parts)) {
+            return null;
+        }
+        $query = [];
+        if (!empty($parts['query'])) {
+            parse_str((string)$parts['query'], $query);
+        }
+        $candidate = trim((string)($query['judgeQr'] ?? ($query['jqr'] ?? '')));
+        if ($candidate === '' && !empty($parts['fragment'])) {
+            if (preg_match('/(?:judgeQr|jqr)=([^&]+)/i', (string)$parts['fragment'], $hm)) {
+                $candidate = trim(rawurldecode($hm[1]));
+            }
+        }
+    } else {
+        $candidate = $trimmed;
+    }
+    if (!preg_match('/^[A-Za-z0-9_-]{12,128}$/', $candidate)) {
+        return null;
+    }
+    return $candidate;
+}
+
+function findPhpJudgeByQrToken(array $db, string $token): ?array
+{
+    $matched = null;
+    foreach (($db['judges'] ?? []) as $jdg) {
+        if (!is_array($jdg)) {
+            continue;
+        }
+        $jt = (string)($jdg['qrToken'] ?? '');
+        if ($jt !== '' && hash_equals($jt, $token)) {
+            $matched = $jdg;
+        }
+    }
+    return $matched;
+}
+
+function getPhpPinThrottlePath(): string
+{
+    ensureStorageDirs();
+    return DATA_DIR . DIRECTORY_SEPARATOR . 'qr_pin_throttle.json';
+}
+
+function checkPhpJudgePinLockRemainingSec(string $judgeId): int
+{
+    $path = getPhpPinThrottlePath();
+    $data = readJsonFileLocked($path);
+    if (!is_array($data)) {
+        return 0;
+    }
+    $rec = $data[$judgeId] ?? null;
+    if (!is_array($rec)) {
+        return 0;
+    }
+    $lockedUntil = (int)($rec['lockedUntil'] ?? 0);
+    $now = time();
+    if ($lockedUntil <= $now) {
+        return 0;
+    }
+    return $lockedUntil - $now;
+}
+
+function recordPhpJudgePinFailure(string $judgeId): array
+{
+    $path = getPhpPinThrottlePath();
+    $fp = @fopen($path, 'c+');
+    $now = time();
+    $nextCount = 1;
+    $lockedUntil = 0;
+    if ($fp) {
+        flock($fp, LOCK_EX);
+        $raw = stream_get_contents($fp);
+        $data = json_decode((string)$raw, true);
+        if (!is_array($data)) {
+            $data = [];
+        }
+        $prev = is_array($data[$judgeId] ?? null) ? $data[$judgeId] : null;
+        $prevLocked = $prev ? (int)($prev['lockedUntil'] ?? 0) : 0;
+        $baseCount = ($prev && ($prevLocked === 0 || $prevLocked > $now)) ? (int)($prev['count'] ?? 0) : 0;
+        $nextCount = $baseCount + 1;
+        $lockedUntil = $nextCount >= 5 ? ($now + 300) : 0;
+        $data[$judgeId] = ['count' => $nextCount, 'lockedUntil' => $lockedUntil];
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, json_encode($data, JSON_UNESCAPED_UNICODE));
+        fflush($fp);
+        flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+    return ['count' => $nextCount, 'lockedUntil' => $lockedUntil];
+}
+
+function clearPhpJudgePinFailures(string $judgeId): void
+{
+    $path = getPhpPinThrottlePath();
+    if (!file_exists($path)) {
+        return;
+    }
+    $fp = @fopen($path, 'c+');
+    if ($fp) {
+        flock($fp, LOCK_EX);
+        $raw = stream_get_contents($fp);
+        $data = json_decode((string)$raw, true);
+        if (is_array($data) && isset($data[$judgeId])) {
+            unset($data[$judgeId]);
+            ftruncate($fp, 0);
+            rewind($fp);
+            fwrite($fp, json_encode($data, JSON_UNESCAPED_UNICODE));
+            fflush($fp);
+        }
+        flock($fp, LOCK_UN);
+        fclose($fp);
+    }
+}
+
 function isPhpJudgeOwnSchoolRestricted(?array $judge, ?array $reg): bool
 {
     if (!$judge || !$reg) {
@@ -831,6 +970,8 @@ if ($method === 'GET' && $action === 'export_backup') {
     $accountHashes = [
         'schools' => [],
         'judges' => [],
+        'judgePins' => [],
+        'judgeQrTokens' => [],
         'managers' => [],
         'registrars' => [],
     ];
@@ -842,6 +983,12 @@ if ($method === 'GET' && $action === 'export_backup') {
     foreach (($db['judges'] ?? []) as $j) {
         if (!empty($j['id']) && !empty($j['passwordHash'])) {
             $accountHashes['judges'][(string)$j['id']] = (string)$j['passwordHash'];
+        }
+        if (!empty($j['id']) && !empty($j['pinHash'])) {
+            $accountHashes['judgePins'][(string)$j['id']] = (string)$j['pinHash'];
+        }
+        if (!empty($j['id']) && !empty($j['qrToken'])) {
+            $accountHashes['judgeQrTokens'][(string)$j['id']] = (string)$j['qrToken'];
         }
     }
     foreach (($db['managers'] ?? []) as $m) {
@@ -1258,8 +1405,80 @@ switch ($action) {
             }
             jsonResponse(401, ['ok' => false, 'error' => 'ชื่อผู้ใช้หรือรหัสผ่านเจ้าหน้าที่ลงทะเบียนไม่ถูกต้อง']);
         }
-
         jsonResponse(400, ['ok' => false, 'error' => 'ประเภทการเข้าสู่ระบบไม่ถูกต้อง']);
+    }
+
+    case 'lookup_judge_qr': {
+        $token = extractPhpJudgeQrTokenInput($body['token'] ?? '');
+        if ($token === null) {
+            jsonResponse(400, ['ok' => false, 'error' => 'รูปแบบ QR Code บัตรกรรมการไม่ถูกต้อง']);
+        }
+        $found = findPhpJudgeByQrToken($db, $token);
+        if (!$found) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลบัตรกรรมการหรือ QR Code นี้ถูกยกเลิกแล้ว']);
+        }
+        jsonResponse(200, [
+            'ok' => true,
+            'judge' => [
+                'id' => (string)($found['id'] ?? ''),
+                'name' => (string)($found['name'] ?? ''),
+                'position' => (string)($found['position'] ?? 'กรรมการตัดสิน'),
+                'competitionId' => (string)($found['competitionId'] ?? 'comp-1'),
+                'level' => (string)($found['level'] ?? ''),
+                'photoUrl' => (string)($found['photoUrl'] ?? ''),
+            ],
+        ]);
+    }
+
+    case 'login_judge_qr': {
+        $token = extractPhpJudgeQrTokenInput($body['token'] ?? '');
+        $pin = normalizePhpPinDigits($body['pin'] ?? '');
+        if ($token === null) {
+            jsonResponse(400, ['ok' => false, 'error' => 'รูปแบบ QR Code บัตรกรรมการไม่ถูกต้อง']);
+        }
+        if (!preg_match('/^\d{4,6}$/', $pin)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกรหัส PIN ตัวเลข 4–6 หลัก']);
+        }
+        $found = findPhpJudgeByQrToken($db, $token);
+        if (!$found) {
+            jsonResponse(401, ['ok' => false, 'error' => 'QR Code ไม่ถูกต้องหรือถูกยกเลิกแล้ว']);
+        }
+        $jId = (string)($found['id'] ?? '');
+        $remSec = checkPhpJudgePinLockRemainingSec($jId);
+        if ($remSec > 0) {
+            $waitMin = max(1, (int)ceil($remSec / 60));
+            jsonResponse(429, [
+                'ok' => false,
+                'error' => 'ใส่รหัส PIN ผิดเกิน 5 ครั้ง ระบบล็อกชั่วคราว กรุณารออีกประมาณ ' . $waitMin . ' นาที แล้วลองใหม่อีกครั้ง',
+            ]);
+        }
+        $pinHash = (string)($found['pinHash'] ?? '');
+        if ($pinHash === '' || !password_verify($pin, $pinHash)) {
+            $fail = recordPhpJudgePinFailure($jId);
+            if ($fail['lockedUntil'] > time()) {
+                jsonResponse(429, [
+                    'ok' => false,
+                    'error' => 'ใส่รหัส PIN ผิดครบ 5 ครั้ง ระบบล็อกชั่วคราว 5 นาที กรุณารอสักครู่แล้วลองใหม่',
+                ]);
+            }
+            $left = max(0, 5 - (int)$fail['count']);
+            jsonResponse(401, ['ok' => false, 'error' => 'รหัส PIN ไม่ถูกต้อง (เหลือโอกาสอีก ' . $left . ' ครั้ง)']);
+        }
+
+        clearPhpJudgePinFailures($jId);
+        session_regenerate_id(true);
+        $_SESSION['auth'] = [
+            'role' => 'judge',
+            'userId' => $jId,
+            'displayName' => (string)($found['name'] ?? ''),
+            'schoolId' => null,
+            'judgeId' => $jId,
+        ];
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'เข้าสู่ระบบกรรมการตัดสิน: ' . ($found['name'] ?? ''),
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
     }
 
     case 'school_signup': {
@@ -1791,6 +2010,71 @@ switch ($action) {
         ]);
     }
 
+    case 'save_cert_config': {
+        requireRoles(['admin', 'manager']);
+        $current = mergeCertNumberConfig($db['certNumberConfig'] ?? null);
+        $currentOverrides = is_object($current['overrides']) ? [] : (array)$current['overrides'];
+        $nextOverrides = isset($body['overrides']) && is_array($body['overrides']) ? $body['overrides'] : $currentOverrides;
+        $mergedInput = [
+            'prefix' => $body['prefix'] ?? $current['prefix'],
+            'year' => $body['year'] ?? $current['year'],
+            'digits' => $body['digits'] ?? $current['digits'],
+            'codes' => array_merge((array)$current['codes'], is_array($body['codes'] ?? null) ? $body['codes'] : []),
+            'startSeq' => array_merge((array)$current['startSeq'], is_array($body['startSeq'] ?? null) ? $body['startSeq'] : []),
+            'overrides' => $nextOverrides,
+        ];
+        $db['certNumberConfig'] = mergeCertNumberConfig($mergedInput);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'บันทึกการตั้งค่าทะเบียนเลขที่เกียรติบัตรเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'save_cert_override': {
+        requireRoles(['admin', 'manager']);
+        $key = trim((string)($body['key'] ?? ''));
+        if ($key === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'ไม่พบรหัสรายการเกียรติบัตร']);
+        }
+        $key = function_exists('mb_substr') ? mb_substr($key, 0, 120, 'UTF-8') : substr($key, 0, 120);
+        $val = trim((string)preg_replace('/\s+/u', ' ', (string)($body['certNumber'] ?? '')));
+        $val = function_exists('mb_substr') ? mb_substr($val, 0, 100, 'UTF-8') : substr($val, 0, 100);
+        $current = mergeCertNumberConfig($db['certNumberConfig'] ?? null);
+        $overrides = is_object($current['overrides']) ? [] : (array)$current['overrides'];
+        if ($val !== '') {
+            $overrides[$key] = $val;
+        } else {
+            unset($overrides[$key]);
+        }
+        $current['overrides'] = $overrides;
+        $db['certNumberConfig'] = mergeCertNumberConfig($current);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => $val !== '' ? 'บันทึกเลขที่เกียรติบัตรที่กำหนดเองเรียบร้อยแล้ว' : 'คืนค่าเลขที่เกียรติบัตรอัตโนมัติเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'reset_cert_config': {
+        requireRoles(['admin', 'manager']);
+        $clearOverrides = !empty($body['clearOverrides']);
+        $def = getDefaultCertNumberConfig();
+        if (!$clearOverrides) {
+            $current = mergeCertNumberConfig($db['certNumberConfig'] ?? null);
+            $def['overrides'] = $current['overrides'];
+        }
+        $db['certNumberConfig'] = mergeCertNumberConfig($def);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'คืนค่ารูปแบบเลขที่เกียรติบัตรมาตรฐานเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
     case 'save_admin_school': {
         requireRoles(['admin']);
         $id = isset($body['id']) && is_string($body['id']) && trim($body['id']) !== '' ? trim($body['id']) : null;
@@ -1959,6 +2243,7 @@ switch ($action) {
         $id = isset($body['id']) && is_string($body['id']) && trim($body['id']) !== '' ? trim($body['id']) : null;
         $username = trim((string)($body['username'] ?? ''));
         $password = trim((string)($body['password'] ?? ''));
+        $pin = normalizePhpPinDigits($body['pin'] ?? '');
         $name = trim((string)($body['name'] ?? ''));
         $position = trim((string)($body['position'] ?? 'กรรมการตัดสิน')) ?: 'กรรมการตัดสิน';
         $compId = trim((string)($body['competitionId'] ?? 'comp-1'));
@@ -1972,6 +2257,9 @@ switch ($action) {
         }
         if ($username === '' || $name === '') {
             jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอก Username และชื่อ-นามสกุลกรรมการ']);
+        }
+        if ($pin !== '' && !preg_match('/^\d{4,6}$/', $pin)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'รหัส PIN สำหรับสแกน QR ต้องเป็นตัวเลข 4–6 หลักเท่านั้น']);
         }
         if ($schoolId !== '') {
             $schoolFound = false;
@@ -2007,6 +2295,15 @@ switch ($action) {
                         $db['judges'][$idx]['passwordHash'] = password_hash($password, PASSWORD_DEFAULT);
                         unset($db['judges'][$idx]['password']);
                     }
+                    if (empty($db['judges'][$idx]['qrToken'])) {
+                        $db['judges'][$idx]['qrToken'] = generateJudgeQrToken();
+                    }
+                    if ($pin !== '') {
+                        $db['judges'][$idx]['pinHash'] = password_hash($pin, PASSWORD_DEFAULT);
+                        clearPhpJudgePinFailures($id);
+                    } elseif (empty($db['judges'][$idx]['pinHash'])) {
+                        $db['judges'][$idx]['pinHash'] = password_hash('1234', PASSWORD_DEFAULT);
+                    }
                     $updated = true;
                     break;
                 }
@@ -2029,6 +2326,8 @@ switch ($action) {
                 'level' => $level,
                 'schoolId' => $schoolId,
                 'photoUrl' => $photoUrl,
+                'qrToken' => generateJudgeQrToken(),
+                'pinHash' => password_hash($pin !== '' ? $pin : '1234', PASSWORD_DEFAULT),
             ];
             $msg = 'เพิ่มกรรมการตัดสินเรียบร้อยแล้ว';
         }
@@ -2038,6 +2337,29 @@ switch ($action) {
         }
         prunePhpOrphanPersonUploads($db, 1800);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'regenerate_judge_qr': {
+        requireRoles(['admin']);
+        $id = trim((string)($body['id'] ?? ''));
+        $foundIdx = null;
+        foreach ($db['judges'] as $idx => $jdg) {
+            if (($jdg['id'] ?? '') === $id) {
+                $foundIdx = $idx;
+                break;
+            }
+        }
+        if ($foundIdx === null) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการ']);
+        }
+        $db['judges'][$foundIdx]['qrToken'] = generateJudgeQrToken();
+        clearPhpJudgePinFailures($id);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'ออกรหัส QR ใหม่สำหรับกรรมการเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
     }
 
     case 'delete_admin_judge': {
@@ -2055,6 +2377,7 @@ switch ($action) {
         if (count($db['judges']) === $before) {
             jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการ']);
         }
+        clearPhpJudgePinFailures($id);
         persistDbOrFail($db);
         if ($removedPhoto !== '') {
             deleteLocalUploadIfUnused($removedPhoto, $db);
@@ -3098,8 +3421,12 @@ switch ($action) {
             if (!empty($s['id']) && !empty($s['passwordHash'])) $prevSchoolHashes[(string)$s['id']] = (string)$s['passwordHash'];
         }
         $prevJudgeHashes = [];
+        $prevJudgePinHashes = [];
+        $prevJudgeQrTokens = [];
         foreach (($db['judges'] ?? []) as $j) {
             if (!empty($j['id']) && !empty($j['passwordHash'])) $prevJudgeHashes[(string)$j['id']] = (string)$j['passwordHash'];
+            if (!empty($j['id']) && !empty($j['pinHash'])) $prevJudgePinHashes[(string)$j['id']] = (string)$j['pinHash'];
+            if (!empty($j['id']) && !empty($j['qrToken'])) $prevJudgeQrTokens[(string)$j['id']] = (string)$j['qrToken'];
         }
         $prevManagerHashes = [];
         foreach (($db['managers'] ?? []) as $m) {
@@ -3113,6 +3440,8 @@ switch ($action) {
         $hashes = is_array($rawBackup['accountHashes'] ?? null) ? $rawBackup['accountHashes'] : [];
         $schoolHashMap = is_array($hashes['schools'] ?? null) ? $hashes['schools'] : [];
         $judgeHashMap = is_array($hashes['judges'] ?? null) ? $hashes['judges'] : [];
+        $judgePinMap = is_array($hashes['judgePins'] ?? null) ? $hashes['judgePins'] : [];
+        $judgeQrMap = is_array($hashes['judgeQrTokens'] ?? null) ? $hashes['judgeQrTokens'] : [];
         $managerHashMap = is_array($hashes['managers'] ?? null) ? $hashes['managers'] : [];
         $registrarHashMap = is_array($hashes['registrars'] ?? null) ? $hashes['registrars'] : [];
 
@@ -3151,6 +3480,12 @@ switch ($action) {
                 if ($id === '' || $uname === '') continue;
                 $cand = $judgeHashMap[$id] ?? ($j['passwordHash'] ?? null);
                 $passHash = $isPhpPassHash($cand) ? $cand : ($prevJudgeHashes[$id] ?? $fallbackHash);
+                $candPin = $judgePinMap[$id] ?? ($j['pinHash'] ?? null);
+                $pinHash = $isPhpPassHash($candPin) ? $candPin : ($prevJudgePinHashes[$id] ?? $fallbackHash);
+                $candQr = trim((string)($judgeQrMap[$id] ?? ($j['qrToken'] ?? '')));
+                $qrToken = preg_match('/^[A-Za-z0-9_-]{12,128}$/', $candQr)
+                    ? $candQr
+                    : ($prevJudgeQrTokens[$id] ?? generateJudgeQrToken());
                 $nextJudges[] = [
                     'id' => $id,
                     'username' => $uname,
@@ -3161,6 +3496,8 @@ switch ($action) {
                     'level' => trim((string)($j['level'] ?? '')),
                     'photoUrl' => normalizeRestoredPhpImageUrl($j['photoUrl'] ?? '', 'judges', 'jdg'),
                     'schoolId' => trim((string)($j['schoolId'] ?? '')),
+                    'qrToken' => $qrToken,
+                    'pinHash' => $pinHash,
                 ];
             }
         }
@@ -3312,6 +3649,7 @@ switch ($action) {
             'registrationOpen' => isset($rawBackup['registrationOpen']) ? (bool)$rawBackup['registrationOpen'] : (bool)($db['registrationOpen'] ?? true),
             'newsTicker' => isset($rawBackup['newsTicker']) ? mergeNewsTicker($rawBackup['newsTicker']) : ($db['newsTicker'] ?? getDefaultNewsTicker()),
             'announcementBoard' => $nextAnnouncementBoard,
+            'certNumberConfig' => isset($rawBackup['certNumberConfig']) ? mergeCertNumberConfig($rawBackup['certNumberConfig']) : ($db['certNumberConfig'] ?? getDefaultCertNumberConfig()),
             'menuPermissions' => array_merge($defaults['menuPermissions'], $asAssoc($rawBackup['menuPermissions'] ?? [])),
             'backgrounds' => $nextBackgrounds,
             'documents' => $nextDocuments,

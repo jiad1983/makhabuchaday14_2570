@@ -203,6 +203,101 @@ function mergeAnnouncementBoard($raw): array
     ];
 }
 
+function getDefaultCertNumberConfig(): array
+{
+    return [
+        'prefix' => 'จอ.0010.มฆ',
+        'year' => '2570',
+        'digits' => 3,
+        'codes' => [
+            'student' => 'ผข',
+            'coach' => 'คฝ',
+            'director' => 'ผอ',
+            'school' => 'รร',
+            'judge' => 'กต',
+        ],
+        'startSeq' => [
+            'student' => 1,
+            'coach' => 1,
+            'director' => 1,
+            'school' => 1,
+            'judge' => 1,
+        ],
+        'overrides' => new stdClass(),
+    ];
+}
+
+function mergeCertNumberConfig($raw): array
+{
+    $def = getDefaultCertNumberConfig();
+    if (!is_array($raw)) {
+        return $def;
+    }
+    $cleanStr = static function ($v, string $fallback, int $maxLen): string {
+        if (!is_string($v)) {
+            return $fallback;
+        }
+        $trimmed = trim((string)preg_replace('/\s+/u', ' ', $v));
+        if ($trimmed === '') {
+            return $fallback;
+        }
+        return function_exists('mb_substr') ? mb_substr($trimmed, 0, $maxLen, 'UTF-8') : substr($trimmed, 0, $maxLen);
+    };
+    $prefix = $cleanStr($raw['prefix'] ?? null, $def['prefix'], 60);
+    $yearRaw = is_string($raw['year'] ?? null) ? trim((string)preg_replace('/\s+/u', '', (string)$raw['year'])) : '';
+    $year = $yearRaw !== '' ? (function_exists('mb_substr') ? mb_substr($yearRaw, 0, 12, 'UTF-8') : substr($yearRaw, 0, 12)) : $def['year'];
+    $digits = (int)($raw['digits'] ?? $def['digits']);
+    if ($digits < 2) {
+        $digits = 2;
+    } elseif ($digits > 6) {
+        $digits = 6;
+    }
+
+    $rawCodes = is_array($raw['codes'] ?? null) ? $raw['codes'] : [];
+    $rawStart = is_array($raw['startSeq'] ?? null) ? $raw['startSeq'] : [];
+    $cleanStart = static function ($v, int $fallback): int {
+        $n = (int)$v;
+        if ($n < 1) {
+            return $fallback;
+        }
+        return min(999999, $n);
+    };
+
+    $overrides = [];
+    if (is_array($raw['overrides'] ?? null)) {
+        foreach ($raw['overrides'] as $k => $v) {
+            $key = trim((string)$k);
+            $val = is_string($v) ? trim((string)preg_replace('/\s+/u', ' ', $v)) : '';
+            if ($key !== '' && $val !== '') {
+                $keyShort = function_exists('mb_substr') ? mb_substr($key, 0, 120, 'UTF-8') : substr($key, 0, 120);
+                $valShort = function_exists('mb_substr') ? mb_substr($val, 0, 100, 'UTF-8') : substr($val, 0, 100);
+                $overrides[$keyShort] = $valShort;
+            }
+        }
+    }
+
+    return [
+        'prefix' => $prefix,
+        'year' => $year,
+        'digits' => $digits,
+        'codes' => [
+            'student' => $cleanStr($rawCodes['student'] ?? null, $def['codes']['student'], 20),
+            'coach' => $cleanStr($rawCodes['coach'] ?? null, $def['codes']['coach'], 20),
+            'director' => $cleanStr($rawCodes['director'] ?? null, $def['codes']['director'], 20),
+            'school' => $cleanStr($rawCodes['school'] ?? null, $def['codes']['school'], 20),
+            'judge' => $cleanStr($rawCodes['judge'] ?? null, $def['codes']['judge'], 20),
+        ],
+        'startSeq' => [
+            'student' => $cleanStart($rawStart['student'] ?? $def['startSeq']['student'], $def['startSeq']['student']),
+            'coach' => $cleanStart($rawStart['coach'] ?? $def['startSeq']['coach'], $def['startSeq']['coach']),
+            'director' => $cleanStart($rawStart['director'] ?? $def['startSeq']['director'], $def['startSeq']['director']),
+            'school' => $cleanStart($rawStart['school'] ?? $def['startSeq']['school'], $def['startSeq']['school']),
+            'judge' => $cleanStart($rawStart['judge'] ?? $def['startSeq']['judge'], $def['startSeq']['judge']),
+        ],
+        'overrides' => count($overrides) === 0 ? new stdClass() : $overrides,
+    ];
+}
+
 function getStoreFiles(): array
 {
     return [
@@ -479,6 +574,7 @@ function getDbDefaults(): array
         'registrationOpen' => true,
         'newsTicker' => getDefaultNewsTicker(),
         'announcementBoard' => getDefaultAnnouncementBoard(),
+        'certNumberConfig' => getDefaultCertNumberConfig(),
         'menuPermissions' => [
             'student-card' => true,
             'coach-card' => true,
@@ -543,6 +639,7 @@ function createInitialDb(): array
         'registrationOpen' => true,
         'newsTicker' => getDefaultNewsTicker(),
         'announcementBoard' => getDefaultAnnouncementBoard(),
+        'certNumberConfig' => getDefaultCertNumberConfig(),
         'menuPermissions' => [
             'student-card' => true,
             'coach-card' => true,
@@ -608,6 +705,8 @@ function createInitialDb(): array
                 'competitionId' => 'comp-1',
                 'level' => 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
                 'photoUrl' => '',
+                'qrToken' => generateJudgeQrToken(),
+                'pinHash' => $defaultHash,
             ],
             [
                 'id' => 'jdg-2',
@@ -618,6 +717,8 @@ function createInitialDb(): array
                 'competitionId' => 'comp-1',
                 'level' => 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
                 'photoUrl' => '',
+                'qrToken' => generateJudgeQrToken(),
+                'pinHash' => $defaultHash,
             ],
             [
                 'id' => 'jdg-3',
@@ -628,6 +729,8 @@ function createInitialDb(): array
                 'competitionId' => 'comp-1',
                 'level' => 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
                 'photoUrl' => '',
+                'qrToken' => generateJudgeQrToken(),
+                'pinHash' => $defaultHash,
             ],
             [
                 'id' => 'jdg-4',
@@ -638,6 +741,8 @@ function createInitialDb(): array
                 'competitionId' => 'comp-1',
                 'level' => 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
                 'photoUrl' => '',
+                'qrToken' => generateJudgeQrToken(),
+                'pinHash' => $defaultHash,
             ],
             [
                 'id' => 'jdg-5',
@@ -648,6 +753,8 @@ function createInitialDb(): array
                 'competitionId' => 'comp-3',
                 'level' => 'มัธยมศึกษาตอนต้น (ม.1-ม.3)',
                 'photoUrl' => '',
+                'qrToken' => generateJudgeQrToken(),
+                'pinHash' => $defaultHash,
             ],
         ],
         'schedules' => buildInitialSchedules(),
@@ -789,7 +896,12 @@ function writeJsonFileAtomic(string $filePath, $data): bool
     return true;
 }
 
-function hydrateDbShape(array $decoded): array
+function generateJudgeQrToken(): string
+{
+    return rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
+}
+
+function hydrateDbShape(array $decoded, bool &$migrated = false): array
 {
     $defaults = getDbDefaults();
     $decoded['schedules'] = array_merge($defaults['schedules'], is_array($decoded['schedules'] ?? null) ? $decoded['schedules'] : []);
@@ -798,6 +910,7 @@ function hydrateDbShape(array $decoded): array
     $decoded['documents'] = mergeDocumentsMap(is_array($decoded['documents'] ?? null) ? $decoded['documents'] : []);
     $decoded['newsTicker'] = mergeNewsTicker($decoded['newsTicker'] ?? null);
     $decoded['announcementBoard'] = mergeAnnouncementBoard($decoded['announcementBoard'] ?? null);
+    $decoded['certNumberConfig'] = mergeCertNumberConfig($decoded['certNumberConfig'] ?? null);
     if (!isset($decoded['registrationOpen'])) {
         $decoded['registrationOpen'] = true;
     } else {
@@ -808,6 +921,21 @@ function hydrateDbShape(array $decoded): array
             $decoded[$arrKey] = $defaults[$arrKey];
         }
     }
+    foreach ($decoded['judges'] as &$jdg) {
+        if (!is_array($jdg)) {
+            continue;
+        }
+        $qt = (string)($jdg['qrToken'] ?? '');
+        if ($qt === '' || !preg_match('/^[A-Za-z0-9_-]{12,128}$/', $qt)) {
+            $jdg['qrToken'] = generateJudgeQrToken();
+            $migrated = true;
+        }
+        if (empty($jdg['pinHash']) || !is_string($jdg['pinHash'])) {
+            $jdg['pinHash'] = password_hash('1234', PASSWORD_DEFAULT);
+            $migrated = true;
+        }
+    }
+    unset($jdg);
     foreach (['scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'customCriteriaByComp'] as $objKey) {
         if (!isset($decoded[$objKey]) || !is_array($decoded[$objKey])) {
             $decoded[$objKey] = $defaults[$objKey];
@@ -845,6 +973,7 @@ function loadDb(): array
             'registrationOpen' => $sys['registrationOpen'] ?? true,
             'newsTicker' => $sys['newsTicker'] ?? null,
             'announcementBoard' => $sys['announcementBoard'] ?? null,
+            'certNumberConfig' => $sys['certNumberConfig'] ?? null,
             'menuPermissions' => $sys['menuPermissions'] ?? [],
             'backgrounds' => $sys['backgrounds'] ?? [],
             'documents' => $sys['documents'] ?? [],
@@ -865,7 +994,12 @@ function loadDb(): array
             'tieBreakNotes' => is_array($scoreBundle['tieBreakNotes'] ?? null) ? $scoreBundle['tieBreakNotes'] : [],
             'customCriteriaByComp' => is_array($criteria) ? $criteria : [],
         ];
-        return hydrateDbShape($combined);
+        $migrated = false;
+        $hydrated = hydrateDbShape($combined, $migrated);
+        if ($migrated) {
+            saveDb($hydrated);
+        }
+        return $hydrated;
     }
 
     // Migrate cleanly from legacy single db.json if present
@@ -909,6 +1043,7 @@ function saveDb(array $db): bool
         'registrationOpen' => (bool)($normalized['registrationOpen'] ?? true),
         'newsTicker' => mergeNewsTicker($normalized['newsTicker'] ?? null),
         'announcementBoard' => mergeAnnouncementBoard($normalized['announcementBoard'] ?? null),
+        'certNumberConfig' => mergeCertNumberConfig($normalized['certNumberConfig'] ?? null),
         'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
         'backgrounds' => $asObj($normalized['backgrounds'] ?? []),
         'documents' => $asObj($normalized['documents'] ?? getDefaultDocuments()),
@@ -1090,8 +1225,10 @@ function sanitizeSchoolForClient(array $school, bool $isAdmin): array
 
 function sanitizeJudgeForClient(array $judge, string $role, ?string $currentJudgeId): array
 {
+    $id = (string)($judge['id'] ?? '');
+    $canViewOwnQr = ($role === 'admin' || ($role === 'judge' && $currentJudgeId === $id));
     $out = [
-        'id' => (string)($judge['id'] ?? ''),
+        'id' => $id,
         'username' => (string)($judge['username'] ?? ''),
         'name' => (string)($judge['name'] ?? ''),
         'position' => (string)($judge['position'] ?? 'กรรมการตัดสิน'),
@@ -1099,8 +1236,10 @@ function sanitizeJudgeForClient(array $judge, string $role, ?string $currentJudg
         'level' => (string)($judge['level'] ?? ''),
         'photoUrl' => (string)($judge['photoUrl'] ?? ''),
         'schoolId' => (string)($judge['schoolId'] ?? ''),
+        'qrToken' => $canViewOwnQr ? (string)($judge['qrToken'] ?? '') : '',
+        'hasPin' => !empty($judge['pinHash']),
     ];
-    if ($role === 'admin' || ($role === 'judge' && $currentJudgeId === $out['id'])) {
+    if ($canViewOwnQr) {
         $out['canPrintCard'] = true;
     }
     return $out;
@@ -1253,6 +1392,7 @@ function buildClientPayload(array $db, array $auth): array
                 'items' => $visibleItems,
             ];
         })(),
+        'certNumberConfig' => mergeCertNumberConfig($db['certNumberConfig'] ?? null),
         'menuPermissions' => $asObj($db['menuPermissions'] ?? []),
         'backgrounds' => $asObj($db['backgrounds'] ?? []),
         'documents' => (static function () use ($db, $role) {
