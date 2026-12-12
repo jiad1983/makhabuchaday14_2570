@@ -1261,29 +1261,34 @@
   }
 
   function openConfirmModal(title, message, onConfirm, confirmLabel) {
-    const container = document.getElementById('modalContainer');
-    if (!container) return;
-    container.innerHTML =
-      '<div class="modal-backdrop" id="confirmModalBackdrop">' +
-        '<div class="modal-box narrow">' +
-          '<div class="modal-header" style="background:linear-gradient(to right,#be123c,#e11d48);">' +
-            '<strong>' + esc(title) + '</strong>' +
-            '<button type="button" class="btn btn-outline btn-xs" style="background:#fff;color:#be123c;" id="btnConfirmCancelX">✕</button>' +
-          '</div>' +
-          '<div class="modal-body stack">' +
-            '<p style="margin:0;font-size:14px;color:#334155;">' + esc(message) + '</p>' +
-            '<div class="row-wrap" style="justify-content:flex-end;">' +
-              '<button type="button" class="btn btn-outline btn-sm" id="btnConfirmCancel">ยกเลิก</button>' +
-              '<button type="button" class="btn btn-rose-solid btn-sm" id="btnConfirmOk">' + esc(confirmLabel || 'ยืนยันการลบ') + '</button>' +
-            '</div>' +
+    const existing = document.getElementById('confirmModalOverlay');
+    if (existing) existing.remove();
+    const overlay = document.createElement('div');
+    overlay.id = 'confirmModalOverlay';
+    overlay.className = 'modal-backdrop';
+    overlay.style.zIndex = '9999';
+    overlay.innerHTML =
+      '<div class="modal-box narrow">' +
+        '<div class="modal-header" style="background:linear-gradient(to right,#be123c,#e11d48);">' +
+          '<strong>⚠ ' + esc(title) + '</strong>' +
+          '<button type="button" class="btn btn-outline btn-xs" style="background:#fff;color:#be123c;" id="btnConfirmCancelX">✕</button>' +
+        '</div>' +
+        '<div class="modal-body stack">' +
+          '<p style="margin:0;font-size:14px;color:#334155;line-height:1.55;">' + esc(message) + '</p>' +
+          '<div class="row-wrap" style="justify-content:flex-end;">' +
+            '<button type="button" class="btn btn-outline btn-sm" id="btnConfirmCancel">ยกเลิก</button>' +
+            '<button type="button" class="btn btn-rose-solid btn-sm" id="btnConfirmOk">' + esc(confirmLabel || 'ยืนยันการลบ') + '</button>' +
           '</div>' +
         '</div>' +
       '</div>';
-    const close = function () { container.innerHTML = ''; };
-    document.getElementById('confirmModalBackdrop').onclick = function (e) { if (e.target.id === 'confirmModalBackdrop') close(); };
-    document.getElementById('btnConfirmCancelX').onclick = close;
-    document.getElementById('btnConfirmCancel').onclick = close;
-    document.getElementById('btnConfirmOk').onclick = async function () {
+    document.body.appendChild(overlay);
+    const close = function () {
+      if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    };
+    overlay.onclick = function (e) { if (e.target === overlay) close(); };
+    overlay.querySelector('#btnConfirmCancelX').onclick = close;
+    overlay.querySelector('#btnConfirmCancel').onclick = close;
+    overlay.querySelector('#btnConfirmOk').onclick = async function () {
       close();
       await onConfirm();
     };
@@ -1428,6 +1433,30 @@
   }
 
   // ---------------- Print Document Builders ----------------
+  function getCardVisibleLength(text) {
+    return String(text || '').trim().replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length;
+  }
+
+  function getCardDetailsBoxMetrics(lines, hasQrFooter) {
+    const estimateLines = function (charsPerLine) {
+      return lines.reduce(function (sum, line) {
+        return sum + Math.max(1, Math.ceil(getCardVisibleLength(line) / charsPerLine));
+      }, 0);
+    };
+    const firstLineLen = getCardVisibleLength(lines[0] || '');
+    const schoolFontSizePx = firstLineLen <= 26 ? 15 : (firstLineLen <= 36 ? 13.8 : 12.6);
+    if (!hasQrFooter) {
+      if (estimateLines(36) <= 6) return { fontSizePx: 14.5, lineHeight: 1.32, rowGapPx: 3, padding: '9px 14px', schoolFontSizePx: schoolFontSizePx };
+      if (estimateLines(40) <= 8) return { fontSizePx: 13.5, lineHeight: 1.28, rowGapPx: 2.5, padding: '8px 13px', schoolFontSizePx: schoolFontSizePx };
+      if (estimateLines(44) <= 10) return { fontSizePx: 12.4, lineHeight: 1.25, rowGapPx: 2, padding: '7px 12px', schoolFontSizePx: schoolFontSizePx };
+      return { fontSizePx: 11.4, lineHeight: 1.22, rowGapPx: 2, padding: '6px 10px', schoolFontSizePx: schoolFontSizePx };
+    }
+    if (estimateLines(36) <= 6) return { fontSizePx: 12.8, lineHeight: 1.26, rowGapPx: 2, padding: '6px 12px', schoolFontSizePx: schoolFontSizePx };
+    if (estimateLines(40) <= 8) return { fontSizePx: 11.8, lineHeight: 1.23, rowGapPx: 2, padding: '5px 11px', schoolFontSizePx: schoolFontSizePx };
+    if (estimateLines(44) <= 10) return { fontSizePx: 10.8, lineHeight: 1.2, rowGapPx: 1.5, padding: '5px 10px', schoolFontSizePx: schoolFontSizePx };
+    return { fontSizePx: 10.0, lineHeight: 1.18, rowGapPx: 1.5, padding: '4px 9px', schoolFontSizePx: schoolFontSizePx };
+  }
+
   function openPreview(title, bodyHtml, pageSizeCss) {
     P.openPreviewModal(
       { title: title, bodyHtml: bodyHtml, pageSizeCss: pageSizeCss, extraStyleCss: '' },
@@ -1449,7 +1478,7 @@
     const bgUrl = safeImg(state.backgrounds.studentCardBgUrl);
     const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
     const logoImgHtml = logoUrl
-      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11.5mm;max-width:24mm;width:auto;object-fit:contain;margin:0 auto 3px;" />'
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:14mm;max-width:34mm;width:auto;object-fit:contain;margin:0 auto 2px;" />'
       : '';
     const cards = [];
     filtered.forEach(function (reg) {
@@ -1462,35 +1491,47 @@
           ? '<img src="' + esc(bgUrl) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:0;pointer-events:none;" />'
           : '';
         const photo = safeImg(st.photoUrl);
-        const qrDataUrl = P.getTeamQrDataUrl ? P.getTeamQrDataUrl(reg.id, 180) : '';
+        const qrDataUrl = P.getTeamQrDataUrl ? P.getTeamQrDataUrl(reg.id, 220) : '';
+        const boxMetrics = getCardDetailsBoxMetrics(
+          [
+            (sch ? sch.name : '-'),
+            'กิจกรรม: ' + (comp ? comp.name : '-'),
+            'ระดับชั้น: ' + (reg.level || ''),
+            'สถานที่: ' + (sched.venue || ''),
+            'วันที่: 17 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+          ],
+          true
+        );
         cards.push(
-          '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:10px 14px 8px;display:flex;flex-direction:column;gap:5px;position:relative;overflow:hidden;">' +
+          '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:6px 11px 5px;display:flex;flex-direction:column;gap:2.5px;position:relative;overflow:hidden;">' +
             bgImgHtml +
-            '<div style="position:relative;z-index:1;text-align:center;padding:5px 8px 6px;background:rgba(255,255,255,0.68);border-radius:8px;flex-shrink:0;">' +
+            '<div style="position:relative;z-index:1;text-align:center;padding:1px 2px;flex-shrink:0;">' +
               logoImgHtml +
-              '<div style="font-size:13.5px;font-weight:700;color:#78350f;">บัตรประจำตัวผู้เข้าแข่งขัน</div>' +
-              '<div style="font-size:10px;font-weight:700;color:#b45309;line-height:1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-              '<div style="font-size:10px;font-weight:700;color:#92400e;line-height:1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+              '<div style="font-size:16.5px;font-weight:800;color:#78350f;line-height:1.2;paint-order:stroke fill;-webkit-text-stroke:3.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>' +
+              '<div style="font-size:11.8px;font-weight:800;color:#b45309;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+              '<div style="font-size:11.8px;font-weight:800;color:#92400e;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
             '</div>' +
-            '<div style="position:relative;z-index:1;display:flex;justify-content:center;flex-shrink:0;margin-top:1px;">' +
-              '<div style="width:32mm;height:40mm;border-radius:8px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
-                (photo ? '<img src="' + esc(photo) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#94a3b8;text-align:center;">รูปภาพนักเรียน<br/>(คนที่ ' + (idx + 1) + ')</span>') +
+            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;">' +
+              '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
+                '<div style="display:flex;justify-content:center;flex-shrink:0;">' +
+                  '<div style="width:37mm;height:46mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
+                    (photo ? '<img src="' + esc(photo) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#94a3b8;text-align:center;">รูปภาพนักเรียน<br/>(คนที่ ' + (idx + 1) + ')</span>') +
+                  '</div>' +
+                '</div>' +
+                '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#d97706 0%,#b45309 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(st.name) + '</div>' +
               '</div>' +
-            '</div>' +
-            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;gap:4px;">' +
-              '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#d97706 0%,#b45309 100%);border:1.5px solid rgba(255,255,255,0.92);box-shadow:0 2px 5px rgba(180,83,9,0.22);border-radius:8px;padding:3px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(st.name) + '</div>' +
-              '<div style="flex:1;display:flex;flex-direction:column;justify-content:center;background:rgba(255,255,255,0.82);border-radius:10px;padding:8px 12px;font-size:11px;line-height:1.62;">' +
-                '<div><strong>โรงเรียน:</strong> ' + esc(sch ? sch.name : '-') + '</div>' +
-                '<div><strong>กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
-                '<div><strong>ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
-                '<div><strong>สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-                '<div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
+              '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
+                '<div style="text-align:center;font-size:' + boxMetrics.schoolFontSizePx + 'px;font-weight:800;color:#78350f;line-height:1.22;">' + esc(sch ? sch.name : '-') + '</div>' +
+                '<div><strong style="color:#78350f;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
+                '<div><strong style="color:#78350f;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
+                '<div><strong style="color:#78350f;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
+                '<div><strong style="color:#78350f;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#78350f;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0;flex-shrink:0;">' +
-              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:14mm;height:14mm;margin:0 auto;" />' : '') +
-              '<div style="font-size:7.5px;font-weight:700;color:#78350f;line-height:1.15;margin-top:1px;text-shadow:0 0 4px rgba(255,255,255,0.95),0 1px 2px rgba(255,255,255,0.95);">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
-              '<div style="font-size:8px;font-weight:600;color:#92400e;line-height:1.15;margin-top:0;text-shadow:0 0 4px rgba(255,255,255,0.95);">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>' +
+              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:18mm;height:18mm;margin:0 auto;" />' : '') +
+              '<div style="font-size:11px;font-weight:800;color:#78350f;line-height:1.25;margin-top:2px;paint-order:stroke fill;-webkit-text-stroke:3px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
+              '<div style="font-size:10.5px;font-weight:800;color:#92400e;line-height:1.25;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>' +
             '</div>' +
           '</div>'
         );
@@ -1513,7 +1554,7 @@
     const bgUrl = safeImg(state.backgrounds.coachCardBgUrl);
     const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
     const logoImgHtml = logoUrl
-      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11.5mm;max-width:24mm;width:auto;object-fit:contain;margin:0 auto 3px;" />'
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:14mm;max-width:34mm;width:auto;object-fit:contain;margin:0 auto 2px;" />'
       : '';
     const cards = [];
     filtered.forEach(function (reg) {
@@ -1527,34 +1568,47 @@
         const bgImgHtml = bgUrl
           ? '<img src="' + esc(bgUrl) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:0;pointer-events:none;" />'
           : '';
-        const qrDataUrl = P.getTeamQrDataUrl ? P.getTeamQrDataUrl(reg.id, 180) : '';
+        const qrDataUrl = P.getTeamQrDataUrl ? P.getTeamQrDataUrl(reg.id, 220) : '';
+        const boxMetrics = getCardDetailsBoxMetrics(
+          [
+            (sch ? sch.name : '-'),
+            'กิจกรรม: ' + (comp ? comp.name : '-'),
+            'ระดับชั้น: ' + (reg.level || ''),
+            'สถานที่: ' + (sched.venue || ''),
+            'วันที่: 17 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+          ],
+          true
+        );
         cards.push(
-          '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:10px 14px 8px;display:flex;flex-direction:column;gap:5px;position:relative;overflow:hidden;">' +
+          '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:6px 11px 5px;display:flex;flex-direction:column;gap:2.5px;position:relative;overflow:hidden;">' +
             bgImgHtml +
-            '<div style="position:relative;z-index:1;text-align:center;padding:5px 8px 6px;background:rgba(255,255,255,0.68);border-radius:8px;flex-shrink:0;">' +
+            '<div style="position:relative;z-index:1;text-align:center;padding:1px 2px;flex-shrink:0;">' +
               logoImgHtml +
-              '<div style="font-size:13.5px;font-weight:700;color:#064e3b;">บัตรประจำตัวครูผู้ฝึกสอน</div>' +
-              '<div style="font-size:10px;font-weight:700;color:#047857;line-height:1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-              '<div style="font-size:10px;font-weight:700;color:#059669;line-height:1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+              '<div style="font-size:16.5px;font-weight:800;color:#064e3b;line-height:1.2;paint-order:stroke fill;-webkit-text-stroke:3.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>' +
+              '<div style="font-size:11.8px;font-weight:800;color:#047857;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+              '<div style="font-size:11.8px;font-weight:800;color:#059669;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
             '</div>' +
-            '<div style="position:relative;z-index:1;display:flex;justify-content:center;flex-shrink:0;margin-top:1px;">' +
-              '<div style="width:32mm;height:40mm;border-radius:8px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
-                (cPhoto ? '<img src="' + esc(cPhoto) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#64748b;text-align:center;">รูปภาพครูผู้ฝึกสอน<br/>(คนที่ ' + (idx + 1) + ')</span>') +
+            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;">' +
+              '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
+                '<div style="display:flex;justify-content:center;flex-shrink:0;">' +
+                  '<div style="width:37mm;height:46mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
+                    (cPhoto ? '<img src="' + esc(cPhoto) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#64748b;text-align:center;">รูปภาพครูผู้ฝึกสอน<br/>(คนที่ ' + (idx + 1) + ')</span>') +
+                  '</div>' +
+                '</div>' +
+                '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#059669 0%,#047857 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(cName) + '</div>' +
               '</div>' +
-            '</div>' +
-            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;gap:4px;">' +
-              '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#059669 0%,#047857 100%);border:1.5px solid rgba(255,255,255,0.92);box-shadow:0 2px 5px rgba(4,120,87,0.22);border-radius:8px;padding:3px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(cName) + '</div>' +
-              '<div style="flex:1;display:flex;flex-direction:column;justify-content:center;background:rgba(255,255,255,0.82);border-radius:10px;padding:8px 12px;font-size:11px;line-height:1.62;">' +
-                '<div><strong>โรงเรียน:</strong> ' + esc(sch ? sch.name : '-') + '</div>' +
-                '<div><strong>กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
-                '<div><strong>ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
-                '<div><strong>สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-                '<div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
+              '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
+                '<div style="text-align:center;font-size:' + boxMetrics.schoolFontSizePx + 'px;font-weight:800;color:#064e3b;line-height:1.22;">' + esc(sch ? sch.name : '-') + '</div>' +
+                '<div><strong style="color:#064e3b;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
+                '<div><strong style="color:#064e3b;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
+                '<div><strong style="color:#064e3b;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
+                '<div><strong style="color:#064e3b;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#064e3b;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0;flex-shrink:0;">' +
-              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:14mm;height:14mm;margin:0 auto;" />' : '') +
-              '<div style="font-size:7.5px;font-weight:700;color:#065f46;line-height:1.15;margin-top:1px;text-shadow:0 0 4px rgba(255,255,255,0.95),0 1px 2px rgba(255,255,255,0.95);">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
+              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:18mm;height:18mm;margin:0 auto;" />' : '') +
+              '<div style="font-size:11px;font-weight:800;color:#064e3b;line-height:1.25;margin-top:2px;paint-order:stroke fill;-webkit-text-stroke:3px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
+              '<div style="font-size:10.5px;font-weight:800;color:#065f46;line-height:1.25;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>' +
             '</div>' +
           '</div>'
         );
@@ -1572,7 +1626,7 @@
     const bgUrl = safeImg(state.backgrounds.judgeCardBgUrl);
     const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
     const logoImgHtml = logoUrl
-      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11.5mm;max-width:24mm;width:auto;object-fit:contain;margin:0 auto 3px;" />'
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:14mm;max-width:34mm;width:auto;object-fit:contain;margin:0 auto 2px;" />'
       : '';
     const cards = targetJudges.map(function (jdg) {
       const comp = getComp(jdg.competitionId);
@@ -1582,28 +1636,40 @@
         ? '<img src="' + esc(bgUrl) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:0;pointer-events:none;" />'
         : '';
       const photo = safeImg(jdg.photoUrl);
+      const boxMetrics = getCardDetailsBoxMetrics(
+        [
+          'ตำแหน่ง: ' + (jdg.position || ''),
+          'กิจกรรมที่ตัดสิน: ' + (comp ? comp.name : '-'),
+          'ระดับชั้น: ' + (jdg.level || ''),
+          'สถานที่: ' + (sched.venue || ''),
+          'วันที่: 17 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+        ],
+        false
+      );
       return (
-        '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:10px 14px 8px;display:flex;flex-direction:column;gap:5px;position:relative;overflow:hidden;">' +
+        '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:6px 11px 6px;display:flex;flex-direction:column;gap:3px;position:relative;overflow:hidden;">' +
           bgImgHtml +
-          '<div style="position:relative;z-index:1;text-align:center;padding:5px 8px 6px;background:rgba(255,255,255,0.68);border-radius:8px;flex-shrink:0;">' +
+          '<div style="position:relative;z-index:1;text-align:center;padding:1px 2px;flex-shrink:0;">' +
             logoImgHtml +
-            '<div style="font-size:13.5px;font-weight:700;color:#0c4a6e;">บัตรประจำตัวกรรมการตัดสิน</div>' +
-            '<div style="font-size:10px;font-weight:700;color:#0369a1;line-height:1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-            '<div style="font-size:10px;font-weight:700;color:#0284c7;line-height:1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+            '<div style="font-size:16.5px;font-weight:800;color:#0c4a6e;line-height:1.2;paint-order:stroke fill;-webkit-text-stroke:3.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>' +
+            '<div style="font-size:11.8px;font-weight:800;color:#0369a1;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+            '<div style="font-size:11.8px;font-weight:800;color:#0284c7;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
           '</div>' +
-          '<div style="position:relative;z-index:1;display:flex;justify-content:center;flex-shrink:0;margin-top:1px;">' +
-            '<div style="width:32mm;height:40mm;border-radius:8px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
-              (photo ? '<img src="' + esc(photo) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#64748b;text-align:center;">รูปภาพกรรมการ</span>') +
+          '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3.5px;">' +
+            '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
+              '<div style="display:flex;justify-content:center;flex-shrink:0;">' +
+                '<div style="width:37mm;height:46mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
+                  (photo ? '<img src="' + esc(photo) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#64748b;text-align:center;">รูปภาพกรรมการ</span>') +
+                '</div>' +
+              '</div>' +
+              '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#0284c7 0%,#1d4ed8 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(jdg.name) + '</div>' +
             '</div>' +
-          '</div>' +
-          '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;gap:4px;">' +
-            '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#0284c7 0%,#1d4ed8 100%);border:1.5px solid rgba(255,255,255,0.92);box-shadow:0 2px 5px rgba(2,132,199,0.22);border-radius:8px;padding:3px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(jdg.name) + '</div>' +
-            '<div style="flex:1;display:flex;flex-direction:column;justify-content:center;background:rgba(255,255,255,0.82);border-radius:10px;padding:10px 14px;font-size:11.5px;line-height:1.7;">' +
-              '<div><strong>ตำแหน่ง:</strong> ' + esc(jdg.position) + '</div>' +
-              '<div><strong>กิจกรรมที่ตัดสิน:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
-              '<div><strong>ระดับชั้น:</strong> ' + esc(jdg.level) + '</div>' +
-              '<div><strong>สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-              '<div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ' + esc(sched.timeRange) + '</div>' +
+            '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
+              '<div><strong style="color:#0c4a6e;">ตำแหน่ง:</strong> ' + esc(jdg.position) + '</div>' +
+              '<div><strong style="color:#0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
+              '<div><strong style="color:#0c4a6e;">ระดับชั้น:</strong> ' + esc(jdg.level) + '</div>' +
+              '<div><strong style="color:#0c4a6e;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
+              '<div><strong style="color:#0c4a6e;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#0c4a6e;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
             '</div>' +
           '</div>' +
           '<div style="position:relative;z-index:1;text-align:center;font-size:9.5px;font-weight:700;color:#0369a1;line-height:1.2;padding-top:2px;text-shadow:0 0 4px rgba(255,255,255,0.95);flex-shrink:0;">คณะกรรมการตัดสินการแข่งขัน</div>' +
@@ -3262,9 +3328,18 @@
     main.querySelectorAll('.stu-del').forEach(function (btn) {
       btn.onclick = function () {
         const idx = Number(btn.getAttribute('data-idx'));
-        if (f.students[idx] && f.students[idx].photoUrl) cleanupDraftUploads([f.students[idx].photoUrl]);
-        f.students.splice(idx, 1);
-        renderAll();
+        const targetName = f.students[idx] && f.students[idx].name ? f.students[idx].name.trim() : '';
+        const hasPhoto = Boolean(f.students[idx] && f.students[idx].photoUrl);
+        openConfirmModal(
+          'ยืนยันลบรายชื่อผู้เข้าแข่งขัน',
+          'ต้องการลบข้อมูล' + (targetName ? ' "' + targetName + '"' : 'ผู้เข้าแข่งขันคนที่ ' + (idx + 1)) + (hasPhoto ? ' และรูปภาพ' : '') + ' ออกจากแบบฟอร์มใช่หรือไม่?',
+          function () {
+            if (f.students[idx] && f.students[idx].photoUrl) cleanupDraftUploads([f.students[idx].photoUrl]);
+            f.students.splice(idx, 1);
+            showToast('ลบข้อมูลผู้เข้าแข่งขันออกจากรายการแล้ว');
+            renderAll();
+          }
+        );
       };
     });
     main.querySelectorAll('.stu-photo').forEach(function (inp) {
@@ -3285,9 +3360,18 @@
     main.querySelectorAll('.stu-photo-clear').forEach(function (btn) {
       btn.onclick = function () {
         const idx = Number(btn.getAttribute('data-idx'));
-        if (f.students[idx] && f.students[idx].photoUrl) cleanupDraftUploads([f.students[idx].photoUrl]);
-        f.students[idx].photoUrl = '';
-        renderAll();
+        const targetName = f.students[idx] && f.students[idx].name ? f.students[idx].name.trim() : '';
+        openConfirmModal(
+          'ยืนยันลบรูปภาพผู้เข้าแข่งขัน',
+          'ต้องการลบรูปถ่ายของ' + (targetName ? ' "' + targetName + '"' : 'ผู้เข้าแข่งขันคนที่ ' + (idx + 1)) + ' ออกใช่หรือไม่?',
+          function () {
+            if (f.students[idx] && f.students[idx].photoUrl) cleanupDraftUploads([f.students[idx].photoUrl]);
+            f.students[idx].photoUrl = '';
+            showToast('ลบรูปถ่ายผู้เข้าแข่งขันแล้ว');
+            renderAll();
+          },
+          'ยืนยันลบรูป'
+        );
       };
     });
     main.querySelectorAll('.coach-name').forEach(function (inp) {
@@ -3296,9 +3380,18 @@
     main.querySelectorAll('.coach-del').forEach(function (btn) {
       btn.onclick = function () {
         const idx = Number(btn.getAttribute('data-idx'));
-        if (f.coaches[idx] && f.coaches[idx].photoUrl) cleanupDraftUploads([f.coaches[idx].photoUrl]);
-        f.coaches.splice(idx, 1);
-        renderAll();
+        const targetName = f.coaches[idx] && f.coaches[idx].name ? f.coaches[idx].name.trim() : '';
+        const hasPhoto = Boolean(f.coaches[idx] && f.coaches[idx].photoUrl);
+        openConfirmModal(
+          'ยืนยันลบรายชื่อครูผู้ฝึกสอน',
+          'ต้องการลบข้อมูล' + (targetName ? ' "' + targetName + '"' : 'ครูผู้ฝึกสอนคนที่ ' + (idx + 1)) + (hasPhoto ? ' และรูปภาพ' : '') + ' ออกจากแบบฟอร์มใช่หรือไม่?',
+          function () {
+            if (f.coaches[idx] && f.coaches[idx].photoUrl) cleanupDraftUploads([f.coaches[idx].photoUrl]);
+            f.coaches.splice(idx, 1);
+            showToast('ลบข้อมูลครูผู้ฝึกสอนออกจากรายการแล้ว');
+            renderAll();
+          }
+        );
       };
     });
     main.querySelectorAll('.coach-photo').forEach(function (inp) {
@@ -3319,9 +3412,18 @@
     main.querySelectorAll('.coach-photo-clear').forEach(function (btn) {
       btn.onclick = function () {
         const idx = Number(btn.getAttribute('data-idx'));
-        if (f.coaches[idx] && f.coaches[idx].photoUrl) cleanupDraftUploads([f.coaches[idx].photoUrl]);
-        f.coaches[idx].photoUrl = '';
-        renderAll();
+        const targetName = f.coaches[idx] && f.coaches[idx].name ? f.coaches[idx].name.trim() : '';
+        openConfirmModal(
+          'ยืนยันลบรูปภาพครูผู้ฝึกสอน',
+          'ต้องการลบรูปถ่ายของ' + (targetName ? ' "' + targetName + '"' : 'ครูผู้ฝึกสอนคนที่ ' + (idx + 1)) + ' ออกใช่หรือไม่?',
+          function () {
+            if (f.coaches[idx] && f.coaches[idx].photoUrl) cleanupDraftUploads([f.coaches[idx].photoUrl]);
+            f.coaches[idx].photoUrl = '';
+            showToast('ลบรูปถ่ายครูผู้ฝึกสอนแล้ว');
+            renderAll();
+          },
+          'ยืนยันลบรูป'
+        );
       };
     });
     if (document.getElementById('regQSong')) {
@@ -3564,12 +3666,15 @@
       };
     });
     main.querySelectorAll('.doc-del').forEach(function (btn) {
-      btn.onclick = async function () {
-        try {
-          const res = await deleteDocumentFile(btn.getAttribute('data-key'));
-          showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
-          renderAll();
-        } catch (err) { showToast(err.message, 'error'); }
+      btn.onclick = function () {
+        const docKey = btn.getAttribute('data-key');
+        openConfirmModal('ยืนยันลบไฟล์เอกสาร', 'ต้องการลบไฟล์เอกสารรายการนี้ออกจากระบบใช่หรือไม่?', async function () {
+          try {
+            const res = await deleteDocumentFile(docKey);
+            showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
+            renderAll();
+          } catch (err) { showToast(err.message, 'error'); }
+        });
       };
     });
     main.querySelectorAll('.doc-vis-toggle').forEach(function (btn) {
@@ -4695,9 +4800,18 @@
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
           if (draft.students.length <= 1) return;
-          if (draft.students[idx] && draft.students[idx].photoUrl) cleanupDraftUploads([draft.students[idx].photoUrl]);
-          draft.students.splice(idx, 1);
-          renderEditModal();
+          const targetName = draft.students[idx] && draft.students[idx].name ? draft.students[idx].name.trim() : '';
+          const hasPhoto = Boolean(draft.students[idx] && draft.students[idx].photoUrl);
+          openConfirmModal(
+            'ยืนยันลบรายชื่อผู้เข้าแข่งขัน',
+            'ต้องการลบข้อมูล' + (targetName ? ' "' + targetName + '"' : 'ผู้เข้าแข่งขันคนที่ ' + (idx + 1)) + (hasPhoto ? ' และรูปภาพ' : '') + ' ออกจากทีมใช่หรือไม่?',
+            function () {
+              if (draft.students[idx] && draft.students[idx].photoUrl) cleanupDraftUploads([draft.students[idx].photoUrl]);
+              draft.students.splice(idx, 1);
+              showToast('ลบข้อมูลผู้เข้าแข่งขันออกจากรายการแล้ว');
+              renderEditModal();
+            }
+          );
         };
       });
       mc.querySelectorAll('.cm-modal-stu-photo').forEach(function (inp) {
@@ -4714,9 +4828,18 @@
       mc.querySelectorAll('.cm-modal-stu-clear').forEach(function (btn) {
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
-          if (draft.students[idx] && draft.students[idx].photoUrl) cleanupDraftUploads([draft.students[idx].photoUrl]);
-          draft.students[idx].photoUrl = '';
-          renderEditModal();
+          const targetName = draft.students[idx] && draft.students[idx].name ? draft.students[idx].name.trim() : '';
+          openConfirmModal(
+            'ยืนยันลบรูปภาพผู้เข้าแข่งขัน',
+            'ต้องการลบรูปถ่ายของ' + (targetName ? ' "' + targetName + '"' : 'ผู้เข้าแข่งขันคนที่ ' + (idx + 1)) + ' ออกใช่หรือไม่?',
+            function () {
+              if (draft.students[idx] && draft.students[idx].photoUrl) cleanupDraftUploads([draft.students[idx].photoUrl]);
+              draft.students[idx].photoUrl = '';
+              showToast('ลบรูปถ่ายผู้เข้าแข่งขันแล้ว');
+              renderEditModal();
+            },
+            'ยืนยันลบรูป'
+          );
         };
       });
       mc.querySelectorAll('.cm-modal-coach-name').forEach(function (inp) {
@@ -4726,9 +4849,18 @@
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
           if (draft.coaches.length <= 1) return;
-          if (draft.coaches[idx] && draft.coaches[idx].photoUrl) cleanupDraftUploads([draft.coaches[idx].photoUrl]);
-          draft.coaches.splice(idx, 1);
-          renderEditModal();
+          const targetName = draft.coaches[idx] && draft.coaches[idx].name ? draft.coaches[idx].name.trim() : '';
+          const hasPhoto = Boolean(draft.coaches[idx] && draft.coaches[idx].photoUrl);
+          openConfirmModal(
+            'ยืนยันลบรายชื่อครูผู้ฝึกสอน',
+            'ต้องการลบข้อมูล' + (targetName ? ' "' + targetName + '"' : 'ครูผู้ฝึกสอนคนที่ ' + (idx + 1)) + (hasPhoto ? ' และรูปภาพ' : '') + ' ออกจากทีมใช่หรือไม่?',
+            function () {
+              if (draft.coaches[idx] && draft.coaches[idx].photoUrl) cleanupDraftUploads([draft.coaches[idx].photoUrl]);
+              draft.coaches.splice(idx, 1);
+              showToast('ลบข้อมูลครูผู้ฝึกสอนออกจากรายการแล้ว');
+              renderEditModal();
+            }
+          );
         };
       });
       mc.querySelectorAll('.cm-modal-coach-photo').forEach(function (inp) {
@@ -4745,9 +4877,18 @@
       mc.querySelectorAll('.cm-modal-coach-clear').forEach(function (btn) {
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
-          if (draft.coaches[idx] && draft.coaches[idx].photoUrl) cleanupDraftUploads([draft.coaches[idx].photoUrl]);
-          draft.coaches[idx].photoUrl = '';
-          renderEditModal();
+          const targetName = draft.coaches[idx] && draft.coaches[idx].name ? draft.coaches[idx].name.trim() : '';
+          openConfirmModal(
+            'ยืนยันลบรูปภาพครูผู้ฝึกสอน',
+            'ต้องการลบรูปถ่ายของ' + (targetName ? ' "' + targetName + '"' : 'ครูผู้ฝึกสอนคนที่ ' + (idx + 1)) + ' ออกใช่หรือไม่?',
+            function () {
+              if (draft.coaches[idx] && draft.coaches[idx].photoUrl) cleanupDraftUploads([draft.coaches[idx].photoUrl]);
+              draft.coaches[idx].photoUrl = '';
+              showToast('ลบรูปถ่ายครูผู้ฝึกสอนแล้ว');
+              renderEditModal();
+            },
+            'ยืนยันลบรูป'
+          );
         };
       });
       if (document.getElementById('cmModalQSong')) {
@@ -5420,9 +5561,18 @@
       main.querySelectorAll('.cm-stu-del').forEach(function (btn) {
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
-          if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
-          rf.students.splice(idx, 1);
-          renderAll();
+          const targetName = rf.students[idx] && rf.students[idx].name ? rf.students[idx].name.trim() : '';
+          const hasPhoto = Boolean(rf.students[idx] && rf.students[idx].photoUrl);
+          openConfirmModal(
+            'ยืนยันลบช่องผู้เข้าแข่งขัน',
+            'ต้องการลบข้อมูล' + (targetName ? ' "' + targetName + '"' : 'ผู้เข้าแข่งขันคนที่ ' + (idx + 1)) + (hasPhoto ? ' และรูปภาพ' : '') + ' ออกจากแบบฟอร์มใช่หรือไม่?',
+            function () {
+              if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
+              rf.students.splice(idx, 1);
+              showToast('ลบช่องผู้เข้าแข่งขันแล้ว');
+              renderAll();
+            }
+          );
         };
       });
       main.querySelectorAll('.cm-stu-photo').forEach(function (inp) {
@@ -5438,18 +5588,36 @@
       main.querySelectorAll('.cm-stu-photo-clear').forEach(function (btn) {
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
-          if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
-          rf.students[idx].photoUrl = '';
-          renderAll();
+          const targetName = rf.students[idx] && rf.students[idx].name ? rf.students[idx].name.trim() : '';
+          openConfirmModal(
+            'ยืนยันลบรูปภาพผู้เข้าแข่งขัน',
+            'ต้องการลบรูปถ่ายของ' + (targetName ? ' "' + targetName + '"' : 'ผู้เข้าแข่งขันคนที่ ' + (idx + 1)) + ' ออกใช่หรือไม่?',
+            function () {
+              if (rf.students[idx] && rf.students[idx].photoUrl) cleanupDraftUploads([rf.students[idx].photoUrl]);
+              rf.students[idx].photoUrl = '';
+              showToast('ลบรูปถ่ายผู้เข้าแข่งขันแล้ว');
+              renderAll();
+            },
+            'ยืนยันลบรูป'
+          );
         };
       });
       main.querySelectorAll('.cm-coach-name').forEach(function (inp) { inp.oninput = function () { rf.coaches[Number(inp.getAttribute('data-idx'))].name = inp.value; }; });
       main.querySelectorAll('.cm-coach-del').forEach(function (btn) {
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
-          if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
-          rf.coaches.splice(idx, 1);
-          renderAll();
+          const targetName = rf.coaches[idx] && rf.coaches[idx].name ? rf.coaches[idx].name.trim() : '';
+          const hasPhoto = Boolean(rf.coaches[idx] && rf.coaches[idx].photoUrl);
+          openConfirmModal(
+            'ยืนยันลบช่องครูผู้ฝึกสอน',
+            'ต้องการลบข้อมูล' + (targetName ? ' "' + targetName + '"' : 'ครูผู้ฝึกสอนคนที่ ' + (idx + 1)) + (hasPhoto ? ' และรูปภาพ' : '') + ' ออกจากแบบฟอร์มใช่หรือไม่?',
+            function () {
+              if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
+              rf.coaches.splice(idx, 1);
+              showToast('ลบช่องครูผู้ฝึกสอนแล้ว');
+              renderAll();
+            }
+          );
         };
       });
       main.querySelectorAll('.cm-coach-photo').forEach(function (inp) {
@@ -5465,9 +5633,18 @@
       main.querySelectorAll('.cm-coach-photo-clear').forEach(function (btn) {
         btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
-          if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
-          rf.coaches[idx].photoUrl = '';
-          renderAll();
+          const targetName = rf.coaches[idx] && rf.coaches[idx].name ? rf.coaches[idx].name.trim() : '';
+          openConfirmModal(
+            'ยืนยันลบรูปภาพครูผู้ฝึกสอน',
+            'ต้องการลบรูปถ่ายของ' + (targetName ? ' "' + targetName + '"' : 'ครูผู้ฝึกสอนคนที่ ' + (idx + 1)) + ' ออกใช่หรือไม่?',
+            function () {
+              if (rf.coaches[idx] && rf.coaches[idx].photoUrl) cleanupDraftUploads([rf.coaches[idx].photoUrl]);
+              rf.coaches[idx].photoUrl = '';
+              showToast('ลบรูปถ่ายครูผู้ฝึกสอนแล้ว');
+              renderAll();
+            },
+            'ยืนยันลบรูป'
+          );
         };
       });
       if (document.getElementById('cmQSong')) {
@@ -5985,9 +6162,16 @@
     }
     if (document.getElementById('admCritComp')) {
       document.getElementById('admCritComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.editingCriterionIdx = null; renderAll(); };
-      document.getElementById('btnResetCrit').onclick = async function () {
-        try { const res = await apiCall('reset_criteria', { competitionId: comp.id }); state.editingCriterionIdx = null; showToast(res.message); renderAll(); }
-        catch (err) { showToast(err.message, 'error'); }
+      document.getElementById('btnResetCrit').onclick = function () {
+        openConfirmModal(
+          'ยืนยันคืนค่าเกณฑ์เริ่มต้น',
+          'ต้องการคืนค่าเกณฑ์การตัดสินของ "' + comp.name + '" กลับเป็นค่าเริ่มต้นใช่หรือไม่?',
+          async function () {
+            try { const res = await apiCall('reset_criteria', { competitionId: comp.id }); state.editingCriterionIdx = null; showToast(res.message); renderAll(); }
+            catch (err) { showToast(err.message, 'error'); }
+          },
+          'ยืนยันคืนค่าเริ่มต้น'
+        );
       };
       if (document.getElementById('btnCancelCritEdit')) {
         document.getElementById('btnCancelCritEdit').onclick = function () { state.editingCriterionIdx = null; renderAll(); };
@@ -6013,14 +6197,21 @@
         btn.onclick = function () { state.editingCriterionIdx = Number(btn.getAttribute('data-idx')); renderAll(); };
       });
       main.querySelectorAll('.crit-del').forEach(function (btn) {
-        btn.onclick = async function () {
+        btn.onclick = function () {
           const idx = Number(btn.getAttribute('data-idx'));
-          const next = crit.filter(function (_x, i) { return i !== idx; });
-          try {
-            const res = await apiCall('save_criteria', { competitionId: comp.id, criteria: next });
-            if (state.editingCriterionIdx === idx) state.editingCriterionIdx = null;
-            showToast(res.message); renderAll();
-          } catch (err) { showToast(err.message, 'error'); }
+          const targetCrit = crit[idx];
+          openConfirmModal(
+            'ยืนยันลบเกณฑ์การตัดสิน',
+            'ต้องการลบหัวข้อเกณฑ์ "' + (targetCrit ? targetCrit.label : ('ข้อที่ ' + (idx + 1))) + '" ใช่หรือไม่?',
+            async function () {
+              const next = crit.filter(function (_x, i) { return i !== idx; });
+              try {
+                const res = await apiCall('save_criteria', { competitionId: comp.id, criteria: next });
+                if (state.editingCriterionIdx === idx) state.editingCriterionIdx = null;
+                showToast(res.message); renderAll();
+              } catch (err) { showToast(err.message, 'error'); }
+            }
+          );
         };
       });
     }
@@ -6859,9 +7050,18 @@
       };
     });
     main.querySelectorAll('.bg-clear').forEach(function (btn) {
-      btn.onclick = async function () {
-        try { const res = await apiCall('save_background', { key: btn.getAttribute('data-key'), dataUrl: '' }); showToast(res.message); renderAll(); }
-        catch (err) { showToast(err.message, 'error'); }
+      btn.onclick = function () {
+        const bgKey = btn.getAttribute('data-key');
+        const bgMeta = bgLabels.find(function (b) { return b.key === bgKey; });
+        openConfirmModal(
+          'ยืนยันลบรูปภาพ',
+          'ต้องการลบ' + (bgMeta ? bgMeta.label : 'รูปภาพพื้นหลัง') + ' ออกจากระบบใช่หรือไม่?',
+          async function () {
+            try { const res = await apiCall('save_background', { key: bgKey, dataUrl: '' }); showToast(res.message); renderAll(); }
+            catch (err) { showToast(err.message, 'error'); }
+          },
+          'ยืนยันลบรูป'
+        );
       };
     });
     if (document.getElementById('btnGoDocumentsPage')) {
@@ -6883,12 +7083,15 @@
       btn.onclick = function () { openDocumentPreviewModal(btn.getAttribute('data-key')); };
     });
     main.querySelectorAll('.doc-del').forEach(function (btn) {
-      btn.onclick = async function () {
-        try {
-          const res = await deleteDocumentFile(btn.getAttribute('data-key'));
-          showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
-          renderAll();
-        } catch (err) { showToast(err.message, 'error'); }
+      btn.onclick = function () {
+        const docKey = btn.getAttribute('data-key');
+        openConfirmModal('ยืนยันลบไฟล์เอกสาร', 'ต้องการลบไฟล์เอกสารรายการนี้ออกจากระบบใช่หรือไม่?', async function () {
+          try {
+            const res = await deleteDocumentFile(docKey);
+            showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
+            renderAll();
+          } catch (err) { showToast(err.message, 'error'); }
+        });
       };
     });
     main.querySelectorAll('.doc-vis-toggle').forEach(function (btn) {
@@ -6967,9 +7170,17 @@
     }
     if (document.getElementById('btnClearJdgPhoto')) {
       document.getElementById('btnClearJdgPhoto').onclick = function () {
-        if (state.editingJudgePhotoDraft) cleanupDraftUploads([state.editingJudgePhotoDraft]);
-        state.editingJudgePhotoDraft = '';
-        renderAll();
+        openConfirmModal(
+          'ยืนยันลบรูปภาพกรรมการ',
+          'ต้องการลบรูปถ่ายกรรมการออกจากแบบฟอร์มใช่หรือไม่?',
+          function () {
+            if (state.editingJudgePhotoDraft) cleanupDraftUploads([state.editingJudgePhotoDraft]);
+            state.editingJudgePhotoDraft = '';
+            showToast('ลบรูปถ่ายกรรมการแล้ว');
+            renderAll();
+          },
+          'ยืนยันลบรูป'
+        );
       };
     }
     if (document.getElementById('admJdgSchool')) {
@@ -7106,12 +7317,19 @@
     }
 
     if (document.getElementById('btnCleanupUnusedUploads')) {
-      document.getElementById('btnCleanupUnusedUploads').onclick = async function () {
-        try {
-          const res = await apiCall('cleanup_unused_uploads', {});
-          showToast(res.message);
-          renderAll();
-        } catch (err) { showToast(err.message, 'error'); }
+      document.getElementById('btnCleanupUnusedUploads').onclick = function () {
+        openConfirmModal(
+          'ยืนยันล้างไฟล์รูปภาพที่ไม่ได้ใช้',
+          'ต้องการตรวจสอบและลบไฟล์รูปภาพที่ไม่ได้ถูกใช้งานในระบบออกจากเซิร์ฟเวอร์ใช่หรือไม่?',
+          async function () {
+            try {
+              const res = await apiCall('cleanup_unused_uploads', {});
+              showToast(res.message);
+              renderAll();
+            } catch (err) { showToast(err.message, 'error'); }
+          },
+          'ยืนยันล้างไฟล์'
+        );
       };
     }
 

@@ -1809,6 +1809,42 @@ function convertHtmlTextToThaiDigits(htmlString: string) {
   );
 }
 
+function getCardVisibleLength(text: string): number {
+  return String(text || '').trim().replace(/[\u0E31\u0E34-\u0E3A\u0E47-\u0E4E]/g, '').length;
+}
+
+function getCardDetailsBoxMetrics(lines: string[], hasQrFooter = true) {
+  const estimateLines = (charsPerLine: number) =>
+    lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(getCardVisibleLength(line) / charsPerLine)), 0);
+  const firstLineLen = getCardVisibleLength(lines[0] || '');
+  const schoolFontSizePx = firstLineLen <= 26 ? 15 : firstLineLen <= 36 ? 13.8 : 12.6;
+  const previewSchoolCls = firstLineLen <= 26 ? 'text-[13.5px]' : firstLineLen <= 36 ? 'text-[12.5px]' : 'text-[11.5px]';
+
+  if (!hasQrFooter) {
+    if (estimateLines(36) <= 6) {
+      return { fontSizePx: 14.5, lineHeight: 1.32, rowGapPx: 3, padding: '9px 14px', previewTextCls: 'text-[12.5px]', schoolFontSizePx, previewSchoolCls };
+    }
+    if (estimateLines(40) <= 8) {
+      return { fontSizePx: 13.5, lineHeight: 1.28, rowGapPx: 2.5, padding: '8px 13px', previewTextCls: 'text-[12px]', schoolFontSizePx, previewSchoolCls };
+    }
+    if (estimateLines(44) <= 10) {
+      return { fontSizePx: 12.4, lineHeight: 1.25, rowGapPx: 2, padding: '7px 12px', previewTextCls: 'text-[11px]', schoolFontSizePx, previewSchoolCls };
+    }
+    return { fontSizePx: 11.4, lineHeight: 1.22, rowGapPx: 2, padding: '6px 10px', previewTextCls: 'text-[10.5px]', schoolFontSizePx, previewSchoolCls };
+  }
+
+  if (estimateLines(36) <= 6) {
+    return { fontSizePx: 12.8, lineHeight: 1.26, rowGapPx: 2, padding: '6px 12px', previewTextCls: 'text-[12px]', schoolFontSizePx, previewSchoolCls };
+  }
+  if (estimateLines(40) <= 8) {
+    return { fontSizePx: 11.8, lineHeight: 1.23, rowGapPx: 2, padding: '5px 11px', previewTextCls: 'text-[11.5px]', schoolFontSizePx, previewSchoolCls };
+  }
+  if (estimateLines(44) <= 10) {
+    return { fontSizePx: 10.8, lineHeight: 1.2, rowGapPx: 1.5, padding: '5px 10px', previewTextCls: 'text-[10.5px]', schoolFontSizePx, previewSchoolCls };
+  }
+  return { fontSizePx: 10.0, lineHeight: 1.18, rowGapPx: 1.5, padding: '4px 9px', previewTextCls: 'text-[10px]', schoolFontSizePx, previewSchoolCls };
+}
+
 function formatCertificateNumber(roleCode: string, sequenceNum: number) {
   const paddedSeq = String(sequenceNum).padStart(3, '0');
   return `เลขที่ จอ.0010.มฆ_${roleCode}_${paddedSeq} /2570`;
@@ -3041,8 +3077,23 @@ export default function App() {
     finalSong: ''
   });
 
-  // By-School Inline Registration Edit Modal & Safe Delete Confirmation
-  const [confirmDeleteRegId, setConfirmDeleteRegId] = useState<string | null>(null);
+  // Unified Delete/Remove Confirmation Modal & By-School Inline Registration Edit Modal
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    onConfirm: () => Promise<void> | void;
+  } | null>(null);
+  const [isConfirmDialogBusy, setIsConfirmDialogBusy] = useState(false);
+
+  const openConfirmDialog = (
+    title: string,
+    message: string,
+    onConfirm: () => Promise<void> | void,
+    confirmLabel = 'ยืนยันการลบ'
+  ) => {
+    setConfirmDialog({ title, message, confirmLabel, onConfirm });
+  };
   const [bySchoolEditForm, setBySchoolEditForm] = useState<{
     id: string;
     schoolId: string;
@@ -3698,20 +3749,27 @@ export default function App() {
     }
   };
 
-  const handleDeleteDocumentFile = async (key: DocumentKey) => {
+  const handleDeleteDocumentFile = (key: DocumentKey) => {
     if (authSession.role !== 'admin') return;
-    setUploadingDocumentKey(key);
-    try {
-      const res = await appApiCall('/admin/documents', { key, dataUrl: '' });
-      if (previewDocumentKey === key) {
-        setPreviewDocumentKey(null);
+    const metaTitle = DOCUMENT_META_LIST.find((m) => m.key === key)?.title || 'ไฟล์เอกสาร';
+    openConfirmDialog(
+      'ยืนยันลบไฟล์เอกสาร',
+      `ต้องการลบไฟล์เอกสาร "${metaTitle}" ออกจากระบบใช่หรือไม่?`,
+      async () => {
+        setUploadingDocumentKey(key);
+        try {
+          const res = await appApiCall('/admin/documents', { key, dataUrl: '' });
+          if (previewDocumentKey === key) {
+            setPreviewDocumentKey(null);
+          }
+          showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'ไม่สามารถลบไฟล์เอกสารได้', 'error');
+        } finally {
+          setUploadingDocumentKey(null);
+        }
       }
-      showToast(res.message || 'ลบไฟล์เอกสารเรียบร้อยแล้ว');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'ไม่สามารถลบไฟล์เอกสารได้', 'error');
-    } finally {
-      setUploadingDocumentKey(null);
-    }
+    );
   };
 
   const handleToggleDocumentVisibility = async (key: DocumentKey) => {
@@ -4748,7 +4806,6 @@ export default function App() {
       if (bySchoolEditForm?.id === regId) {
         setBySchoolEditForm(null);
       }
-      setConfirmDeleteRegId(null);
       showToast(res.message || 'ลบรายการสมัครเรียบร้อยแล้ว');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'ไม่สามารถลบรายการสมัครได้', 'error');
@@ -4924,7 +4981,7 @@ export default function App() {
     const safeBgUrl = safeImageUrl(studentCardBgUrl);
     const safeLogoUrl = safeImageUrl(cardLogoUrl);
     const logoImgHtml = safeLogoUrl
-      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11.5mm; max-width: 24mm; width: auto; object-fit: contain; margin: 0 auto 3px;" />`
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 14mm; max-width: 34mm; width: auto; object-fit: contain; margin: 0 auto 2px;" />`
       : '';
     filteredRegs.forEach((reg) => {
       const school = schools.find((s) => s.id === reg.schoolId);
@@ -4940,50 +4997,61 @@ export default function App() {
           ? `<img src="${escapeHtml(safeBgUrl)}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: 0; pointer-events: none;" />`
           : '';
         const safePhoto = safeImageUrl(st.photoUrl);
-        const qrDataUrl = getTeamQrDataUrl(reg.id, 180);
+        const qrDataUrl = getTeamQrDataUrl(reg.id, 220);
+        const boxMetrics = getCardDetailsBoxMetrics(
+          [
+            `${school ? school.name : '-'}`,
+            `กิจกรรม: ${comp ? comp.name : '-'}`,
+            `ระดับชั้น: ${reg.level}`,
+            `สถานที่: ${sched.venue}`,
+            `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+          ],
+          true
+        );
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 5px; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 5px; display: flex; flex-direction: column; gap: 2.5px; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding: 5px 8px 6px; background: rgba(255,255,255,0.68); border-radius: 8px; flex-shrink: 0;">
+            <div style="position: relative; z-index: 1; text-align: center; padding: 1px 2px; flex-shrink: 0;">
               ${logoImgHtml}
-              <div style="font-size: 13.5px; font-weight: 700; color: #78350f;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
-              <div style="font-size: 10px; font-weight: 700; color: #b45309; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 10px; font-weight: 700; color: #92400e; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 16.5px; font-weight: 800; color: #78350f; line-height: 1.2; paint-order: stroke fill; -webkit-text-stroke: 3.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
+              <div style="font-size: 11.8px; font-weight: 800; color: #b45309; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 11.8px; font-weight: 800; color: #92400e; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
-            <div style="position: relative; z-index: 1; display: flex; justify-content: center; flex-shrink: 0; margin-top: 1px;">
-              <div style="width: 32mm; height: 40mm; border-radius: 8px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                ${
-                  safePhoto
-                    ? `<img src="${escapeHtml(safePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
-                    : `<span style="font-size: 10.5px; color: #94a3b8; text-align: center; padding: 6px;">รูปภาพนักเรียน<br/>(คนที่ ${idx + 1})</span>`
-                }
+            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
+              <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
+                <div style="display: flex; justify-content: center; flex-shrink: 0;">
+                  <div style="width: 37mm; height: 46mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                    ${
+                      safePhoto
+                        ? `<img src="${escapeHtml(safePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
+                        : `<span style="font-size: 10.5px; color: #94a3b8; text-align: center; padding: 6px;">รูปภาพนักเรียน<br/>(คนที่ ${idx + 1})</span>`
+                    }
+                  </div>
+                </div>
+                <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #d97706 0%, #b45309 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                  ${escapeHtml(st.name)}
+                </div>
               </div>
-            </div>
 
-            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px;">
-              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #d97706 0%, #b45309 100%); border: 1.5px solid rgba(255,255,255,0.92); box-shadow: 0 2px 5px rgba(180,83,9,0.22); border-radius: 8px; padding: 3px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
-                ${escapeHtml(st.name)}
-              </div>
-
-              <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; background: rgba(255,255,255,0.82); border-radius: 10px; padding: 8px 12px; font-size: 11px; line-height: 1.62;">
-                <div><strong>โรงเรียน:</strong> ${escapeHtml(school ? school.name : '-')}</div>
-                <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
-                <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
-                <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-                <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+              <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.88); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
+                <div style="text-align: center; font-size: ${boxMetrics.schoolFontSizePx}px; font-weight: 800; color: #78350f; line-height: 1.22;">${escapeHtml(school ? school.name : '-')}</div>
+                <div><strong style="color: #78350f;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
+                <div><strong style="color: #78350f;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
+                <div><strong style="color: #78350f;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
+                <div><strong style="color: #78350f;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #78350f;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
               </div>
             </div>
 
             <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
               ${
                 qrDataUrl
-                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 14mm; height: 14mm; margin: 0 auto;" />`
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 18mm; height: 18mm; margin: 0 auto;" />`
                   : ''
               }
-              <div style="font-size: 7.5px; font-weight: 700; color: #78350f; line-height: 1.15; margin-top: 1px; text-shadow: 0 0 4px rgba(255,255,255,0.95), 0 1px 2px rgba(255,255,255,0.95);">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
-              <div style="font-size: 8px; font-weight: 600; color: #92400e; line-height: 1.15; margin-top: 0; text-shadow: 0 0 4px rgba(255,255,255,0.95);">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
+              <div style="font-size: 11px; font-weight: 800; color: #78350f; line-height: 1.25; margin-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 3px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 10.5px; font-weight: 800; color: #92400e; line-height: 1.25; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
             </div>
           </div>
         `);
@@ -5024,7 +5092,7 @@ export default function App() {
     const safeBgUrl = safeImageUrl(coachCardBgUrl);
     const safeLogoUrl = safeImageUrl(cardLogoUrl);
     const logoImgHtml = safeLogoUrl
-      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11.5mm; max-width: 24mm; width: auto; object-fit: contain; margin: 0 auto 3px;" />`
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 14mm; max-width: 34mm; width: auto; object-fit: contain; margin: 0 auto 2px;" />`
       : '';
     filteredRegs.forEach((reg) => {
       const school = schools.find((s) => s.id === reg.schoolId);
@@ -5041,49 +5109,61 @@ export default function App() {
         const bgImgHtml = safeBgUrl
           ? `<img src="${escapeHtml(safeBgUrl)}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: 0; pointer-events: none;" />`
           : '';
-        const qrDataUrl = getTeamQrDataUrl(reg.id, 180);
+        const qrDataUrl = getTeamQrDataUrl(reg.id, 220);
+        const boxMetrics = getCardDetailsBoxMetrics(
+          [
+            `${school ? school.name : '-'}`,
+            `กิจกรรม: ${comp ? comp.name : '-'}`,
+            `ระดับชั้น: ${reg.level}`,
+            `สถานที่: ${sched.venue}`,
+            `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+          ],
+          true
+        );
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 5px; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 5px; display: flex; flex-direction: column; gap: 2.5px; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding: 5px 8px 6px; background: rgba(255,255,255,0.68); border-radius: 8px; flex-shrink: 0;">
+            <div style="position: relative; z-index: 1; text-align: center; padding: 1px 2px; flex-shrink: 0;">
               ${logoImgHtml}
-              <div style="font-size: 13.5px; font-weight: 700; color: #064e3b;">บัตรประจำตัวครูผู้ฝึกสอน</div>
-              <div style="font-size: 10px; font-weight: 700; color: #047857; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 10px; font-weight: 700; color: #059669; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 16.5px; font-weight: 800; color: #064e3b; line-height: 1.2; paint-order: stroke fill; -webkit-text-stroke: 3.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>
+              <div style="font-size: 11.8px; font-weight: 800; color: #047857; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 11.8px; font-weight: 800; color: #059669; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
-            <div style="position: relative; z-index: 1; display: flex; justify-content: center; flex-shrink: 0; margin-top: 1px;">
-              <div style="width: 32mm; height: 40mm; border-radius: 8px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                ${
-                  coachPhoto
-                    ? `<img src="${escapeHtml(coachPhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
-                    : `<span style="font-size: 10.5px; color: #64748b; text-align: center; padding: 6px;">รูปภาพครูผู้ฝึกสอน<br/>(คนที่ ${cIdx + 1})</span>`
-                }
+            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
+              <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
+                <div style="display: flex; justify-content: center; flex-shrink: 0;">
+                  <div style="width: 37mm; height: 46mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                    ${
+                      coachPhoto
+                        ? `<img src="${escapeHtml(coachPhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
+                        : `<span style="font-size: 10.5px; color: #64748b; text-align: center; padding: 6px;">รูปภาพครูผู้ฝึกสอน<br/>(คนที่ ${cIdx + 1})</span>`
+                    }
+                  </div>
+                </div>
+                <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                  ${escapeHtml(coachName)}
+                </div>
               </div>
-            </div>
 
-            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px;">
-              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: 1.5px solid rgba(255,255,255,0.92); box-shadow: 0 2px 5px rgba(4,120,87,0.22); border-radius: 8px; padding: 3px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
-                ${escapeHtml(coachName)}
-              </div>
-
-              <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; background: rgba(255,255,255,0.82); border-radius: 10px; padding: 8px 12px; font-size: 11px; line-height: 1.62;">
-                <div><strong>โรงเรียน:</strong> ${escapeHtml(school ? school.name : '-')}</div>
-                <div><strong>กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
-                <div><strong>ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
-                <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-                <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+              <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.88); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
+                <div style="text-align: center; font-size: ${boxMetrics.schoolFontSizePx}px; font-weight: 800; color: #064e3b; line-height: 1.22;">${escapeHtml(school ? school.name : '-')}</div>
+                <div><strong style="color: #064e3b;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
+                <div><strong style="color: #064e3b;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
+                <div><strong style="color: #064e3b;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
+                <div><strong style="color: #064e3b;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #064e3b;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
               </div>
             </div>
 
             <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
               ${
                 qrDataUrl
-                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 14mm; height: 14mm; margin: 0 auto;" />`
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 18mm; height: 18mm; margin: 0 auto;" />`
                   : ''
               }
-              <div style="font-size: 7.5px; font-weight: 700; color: #065f46; line-height: 1.15; margin-top: 1px; text-shadow: 0 0 4px rgba(255,255,255,0.95), 0 1px 2px rgba(255,255,255,0.95);">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 11px; font-weight: 800; color: #064e3b; line-height: 1.25; margin-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 3px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 10.5px; font-weight: 800; color: #065f46; line-height: 1.25; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
             </div>
           </div>
         `);
@@ -5112,7 +5192,7 @@ export default function App() {
     const safeBgUrl = safeImageUrl(judgeCardBgUrl);
     const safeLogoUrl = safeImageUrl(cardLogoUrl);
     const logoImgHtml = safeLogoUrl
-      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11.5mm; max-width: 24mm; width: auto; object-fit: contain; margin: 0 auto 3px;" />`
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 14mm; max-width: 34mm; width: auto; object-fit: contain; margin: 0 auto 2px;" />`
       : '';
     const cardsHtml = targetJudges.map((jdg) => {
       const comp = COMPETITIONS.find((c) => c.id === jdg.competitionId);
@@ -5125,38 +5205,49 @@ export default function App() {
         ? `<img src="${escapeHtml(safeBgUrl)}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: 0; pointer-events: none;" />`
         : '';
       const safeJudgePhoto = safeImageUrl(jdg.photoUrl);
+      const boxMetrics = getCardDetailsBoxMetrics(
+        [
+          `ตำแหน่ง: ${jdg.position}`,
+          `กิจกรรมที่ตัดสิน: ${comp ? comp.name : '-'}`,
+          `ระดับชั้น: ${jdg.level}`,
+          `สถานที่: ${sched.venue}`,
+          `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+        ],
+        false
+      );
 
       return `
-        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 10px 14px 8px; display: flex; flex-direction: column; gap: 5px; position: relative; overflow: hidden;">
+        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 6px; display: flex; flex-direction: column; gap: 3px; position: relative; overflow: hidden;">
           ${bgImgHtml}
-          <div style="position: relative; z-index: 1; text-align: center; padding: 5px 8px 6px; background: rgba(255,255,255,0.68); border-radius: 8px; flex-shrink: 0;">
+          <div style="position: relative; z-index: 1; text-align: center; padding: 1px 2px; flex-shrink: 0;">
             ${logoImgHtml}
-            <div style="font-size: 13.5px; font-weight: 700; color: #0c4a6e;">บัตรประจำตัวกรรมการตัดสิน</div>
-            <div style="font-size: 10px; font-weight: 700; color: #0369a1; line-height: 1.3;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-            <div style="font-size: 10px; font-weight: 700; color: #0284c7; line-height: 1.3;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+            <div style="font-size: 16.5px; font-weight: 800; color: #0c4a6e; line-height: 1.2; paint-order: stroke fill; -webkit-text-stroke: 3.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>
+            <div style="font-size: 11.8px; font-weight: 800; color: #0369a1; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+            <div style="font-size: 11.8px; font-weight: 800; color: #0284c7; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
           </div>
 
-          <div style="position: relative; z-index: 1; display: flex; justify-content: center; flex-shrink: 0; margin-top: 1px;">
-            <div style="width: 32mm; height: 40mm; border-radius: 8px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
-              ${
-                safeJudgePhoto
-                  ? `<img src="${escapeHtml(safeJudgePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
-                  : `<span style="font-size: 10.5px; color: #64748b; text-align: center; padding: 6px;">รูปภาพกรรมการ</span>`
-              }
+          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3.5px;">
+            <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
+              <div style="display: flex; justify-content: center; flex-shrink: 0;">
+                <div style="width: 37mm; height: 46mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                  ${
+                    safeJudgePhoto
+                      ? `<img src="${escapeHtml(safeJudgePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
+                      : `<span style="font-size: 10.5px; color: #64748b; text-align: center; padding: 6px;">รูปภาพกรรมการ</span>`
+                  }
+                </div>
+              </div>
+              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                ${escapeHtml(jdg.name)}
+              </div>
             </div>
-          </div>
 
-          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 4px;">
-            <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%); border: 1.5px solid rgba(255,255,255,0.92); box-shadow: 0 2px 5px rgba(2,132,199,0.22); border-radius: 8px; padding: 3px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
-              ${escapeHtml(jdg.name)}
-            </div>
-
-            <div style="flex: 1; display: flex; flex-direction: column; justify-content: center; background: rgba(255,255,255,0.82); border-radius: 10px; padding: 10px 14px; font-size: 11.5px; line-height: 1.7;">
-              <div><strong>ตำแหน่ง:</strong> ${escapeHtml(jdg.position)}</div>
-              <div><strong>กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
-              <div><strong>ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
-              <div><strong>สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-              <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> ${escapeHtml(sched.timeRange)}</div>
+            <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.88); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
+              <div><strong style="color: #0c4a6e;">ตำแหน่ง:</strong> ${escapeHtml(jdg.position)}</div>
+              <div><strong style="color: #0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
+              <div><strong style="color: #0c4a6e;">ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
+              <div><strong style="color: #0c4a6e;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
+              <div><strong style="color: #0c4a6e;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #0c4a6e;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
             </div>
           </div>
 
@@ -8162,16 +8253,26 @@ export default function App() {
     };
 
     const handleRemoveStudentSlot = (idx: number) => {
-      const removedUrl = regForm.studentPhotos[idx];
-      if (removedUrl) void cleanupDraftUploads([removedUrl]);
-      setRegForm((prev) => {
-        if (prev.studentNames.length <= 1) return prev;
-        return {
-          ...prev,
-          studentNames: prev.studentNames.filter((_, i) => i !== idx),
-          studentPhotos: prev.studentPhotos.filter((_, i) => i !== idx)
-        };
-      });
+      if (regForm.studentNames.length <= 1) return;
+      const stName = regForm.studentNames[idx]?.trim();
+      const hasPhoto = Boolean(regForm.studentPhotos[idx]);
+      openConfirmDialog(
+        'ยืนยันลบรายชื่อผู้เข้าแข่งขัน',
+        `ต้องการลบข้อมูล${stName ? ` "${stName}"` : `ผู้เข้าแข่งขันคนที่ ${idx + 1}`}${hasPhoto ? ' และรูปภาพ' : ''} ออกจากแบบฟอร์มใช่หรือไม่?`,
+        () => {
+          const removedUrl = regForm.studentPhotos[idx];
+          if (removedUrl) void cleanupDraftUploads([removedUrl]);
+          setRegForm((prev) => {
+            if (prev.studentNames.length <= 1) return prev;
+            return {
+              ...prev,
+              studentNames: prev.studentNames.filter((_, i) => i !== idx),
+              studentPhotos: prev.studentPhotos.filter((_, i) => i !== idx)
+            };
+          });
+          showToast('ลบข้อมูลผู้เข้าแข่งขันออกจากรายการแล้ว');
+        }
+      );
     };
 
     const handleCoachNameChange = (idx: number, val: string) => {
@@ -8197,16 +8298,26 @@ export default function App() {
     };
 
     const handleRemoveCoachSlot = (idx: number) => {
-      const removedUrl = regForm.coachPhotos[idx];
-      if (removedUrl) void cleanupDraftUploads([removedUrl]);
-      setRegForm((prev) => {
-        if (prev.coachNames.length <= 1) return prev;
-        return {
-          ...prev,
-          coachNames: prev.coachNames.filter((_, i) => i !== idx),
-          coachPhotos: prev.coachPhotos.filter((_, i) => i !== idx)
-        };
-      });
+      if (regForm.coachNames.length <= 1) return;
+      const cName = regForm.coachNames[idx]?.trim();
+      const hasPhoto = Boolean(regForm.coachPhotos[idx]);
+      openConfirmDialog(
+        'ยืนยันลบรายชื่อครูผู้ฝึกสอน',
+        `ต้องการลบข้อมูล${cName ? ` "${cName}"` : `ครูผู้ฝึกสอนคนที่ ${idx + 1}`}${hasPhoto ? ' และรูปภาพ' : ''} ออกจากแบบฟอร์มใช่หรือไม่?`,
+        () => {
+          const removedUrl = regForm.coachPhotos[idx];
+          if (removedUrl) void cleanupDraftUploads([removedUrl]);
+          setRegForm((prev) => {
+            if (prev.coachNames.length <= 1) return prev;
+            return {
+              ...prev,
+              coachNames: prev.coachNames.filter((_, i) => i !== idx),
+              coachPhotos: prev.coachPhotos.filter((_, i) => i !== idx)
+            };
+          });
+          showToast('ลบข้อมูลครูผู้ฝึกสอนออกจากรายการแล้ว');
+        }
+      );
     };
 
     return (
@@ -8366,13 +8477,22 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            const oldUrl = regForm.studentPhotos[idx];
-                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                            setRegForm((prev) => {
-                              const nextPhotos = [...prev.studentPhotos];
-                              nextPhotos[idx] = '';
-                              return { ...prev, studentPhotos: nextPhotos };
-                            });
+                            const targetName = regForm.studentNames[idx]?.trim();
+                            openConfirmDialog(
+                              'ยืนยันลบรูปภาพผู้เข้าแข่งขัน',
+                              `ต้องการลบรูปถ่ายของ${targetName ? ` "${targetName}"` : `ผู้เข้าแข่งขันคนที่ ${idx + 1}`} ออกใช่หรือไม่?`,
+                              () => {
+                                const oldUrl = regForm.studentPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                setRegForm((prev) => {
+                                  const nextPhotos = [...prev.studentPhotos];
+                                  nextPhotos[idx] = '';
+                                  return { ...prev, studentPhotos: nextPhotos };
+                                });
+                                showToast('ลบรูปถ่ายผู้เข้าแข่งขันแล้ว');
+                              },
+                              'ยืนยันลบรูป'
+                            );
                           }}
                           className="text-rose-600 hover:underline font-semibold cursor-pointer"
                         >
@@ -8462,13 +8582,22 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            const oldUrl = regForm.coachPhotos[idx];
-                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                            setRegForm((prev) => {
-                              const nextPhotos = [...prev.coachPhotos];
-                              nextPhotos[idx] = '';
-                              return { ...prev, coachPhotos: nextPhotos };
-                            });
+                            const targetName = regForm.coachNames[idx]?.trim();
+                            openConfirmDialog(
+                              'ยืนยันลบรูปภาพครูผู้ฝึกสอน',
+                              `ต้องการลบรูปถ่ายของ${targetName ? ` "${targetName}"` : `ครูผู้ฝึกสอนคนที่ ${idx + 1}`} ออกใช่หรือไม่?`,
+                              () => {
+                                const oldUrl = regForm.coachPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                setRegForm((prev) => {
+                                  const nextPhotos = [...prev.coachPhotos];
+                                  nextPhotos[idx] = '';
+                                  return { ...prev, coachPhotos: nextPhotos };
+                                });
+                                showToast('ลบรูปถ่ายครูผู้ฝึกสอนแล้ว');
+                              },
+                              'ยืนยันลบรูป'
+                            );
                           }}
                           className="text-rose-600 hover:underline font-semibold cursor-pointer"
                         >
@@ -8574,7 +8703,6 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          setConfirmDeleteRegId(null);
                           prepareRegistrationForm(reg.competitionId, reg.level, reg);
                           window.scrollTo({ top: 0, behavior: 'smooth' });
                         }}
@@ -8583,33 +8711,21 @@ export default function App() {
                         <Edit3 className="w-3.5 h-3.5" />
                         <span>แก้ไข</span>
                       </button>
-                      {confirmDeleteRegId === reg.id ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRegistration(reg.id)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 text-xs font-bold cursor-pointer"
-                          >
-                            <span>ยืนยันยกเลิก</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteRegId(null)}
-                            className="rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
-                          >
-                            กลับ
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteRegId(reg.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>ยกเลิกการสมัครแข่งขัน</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openConfirmDialog(
+                            'ยืนยันยกเลิกการสมัครแข่งขัน',
+                            `ต้องการยกเลิกการสมัครแข่งขัน "${comp?.name || ''}" (${reg.level}) ใช่หรือไม่? (คะแนนที่เกี่ยวข้องจะถูกลบด้วย)`,
+                            () => handleDeleteRegistration(reg.id),
+                            'ยืนยันยกเลิกการสมัคร'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>ยกเลิกการสมัครแข่งขัน</span>
+                      </button>
                     </div>
                   </div>
                 );
@@ -9401,7 +9517,6 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setConfirmDeleteRegId(null);
                                     openBySchoolEditModal(reg);
                                   }}
                                   className="inline-flex items-center gap-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200/70 px-3 py-1.5 text-xs font-bold transition cursor-pointer"
@@ -9409,33 +9524,21 @@ export default function App() {
                                   <Edit3 className="w-3.5 h-3.5" />
                                   <span>แก้ไขข้อมูลการสมัคร</span>
                                 </button>
-                                {confirmDeleteRegId === reg.id ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteRegistration(reg.id)}
-                                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 text-xs font-bold transition cursor-pointer"
-                                    >
-                                      <span>ยืนยันยกเลิก</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteRegId(null)}
-                                      className="rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 px-2.5 py-1.5 text-xs font-bold transition cursor-pointer"
-                                    >
-                                      กลับ
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteRegId(reg.id)}
-                                    className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 px-3 py-1.5 text-xs font-bold transition cursor-pointer"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                    <span>ยกเลิกการสมัครแข่งขัน</span>
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openConfirmDialog(
+                                      'ยืนยันยกเลิกการสมัครแข่งขัน',
+                                      `ต้องการยกเลิกการสมัครแข่งขัน "${comp?.name || ''}" (${reg.level}) ใช่หรือไม่?`,
+                                      () => handleDeleteRegistration(reg.id),
+                                      'ยืนยันยกเลิกการสมัคร'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200/70 px-3 py-1.5 text-xs font-bold transition cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>ยกเลิกการสมัครแข่งขัน</span>
+                                </button>
                               </div>
                             )}
                           </div>
@@ -9989,7 +10092,7 @@ export default function App() {
               return (
               <div
                 key={`${reg.id}-${sIdx}`}
-                className="relative overflow-hidden w-[265px] min-h-[395px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-3 flex flex-col gap-1.5 shadow-md"
+                className="relative overflow-hidden w-[274px] min-h-[390px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-2.5 flex flex-col gap-1.5 shadow-md"
               >
                 {safeStuBg && (
                   <img
@@ -9998,54 +10101,110 @@ export default function App() {
                     className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                   />
                 )}
-                <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2 shrink-0">
+                <div className="relative z-10 text-center py-0.5 px-0.5 shrink-0">
                   {safeCardLogo && (
                     <img
                       src={safeCardLogo}
                       alt="ตราสัญลักษณ์"
-                      className="h-9 max-w-[68px] w-auto object-contain mx-auto mb-1"
+                      className="h-11 max-w-[96px] w-auto object-contain mx-auto mb-1"
                     />
                   )}
-                  <div className="text-xs font-bold text-slate-800">บัตรประจำตัวผู้เข้าแข่งขัน</div>
-                  <div className="text-[9.5px] font-bold text-amber-700 leading-tight">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-                  <div className="text-[9.5px] font-bold text-amber-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
-                </div>
-
-                <div className="relative z-10 flex justify-center shrink-0">
-                  <div className="w-[86px] h-[108px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
-                    {safeStuPhoto ? (
-                      <img src={safeStuPhoto} alt={st.name} className="w-full h-full object-cover object-top" />
-                    ) : (
-                      <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพนักเรียน</span>
-                    )}
+                  <div
+                    className="text-[15px] font-extrabold text-amber-950 leading-tight"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '3px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
+                    บัตรประจำตัวผู้เข้าแข่งขัน
+                  </div>
+                  <div
+                    className="text-[10.8px] font-extrabold text-amber-700 leading-tight"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '2.4px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
+                    งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา
+                  </div>
+                  <div
+                    className="text-[10.8px] font-extrabold text-amber-800 leading-tight"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '2.4px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
+                    วันมาฆบูชา ครั้งที่ 14 ปี 2570
                   </div>
                 </div>
 
-                <div className="relative z-10 flex-1 flex flex-col gap-1 min-h-0">
-                  <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 border border-white/90 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shadow-sm shrink-0">
-                    {st.name}
+                <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-1 min-h-0">
+                  <div className="flex flex-col items-center gap-[3px] shrink-0 max-w-full">
+                    <div className="flex justify-center shrink-0">
+                      <div className="w-[100px] h-[124px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
+                        {safeStuPhoto ? (
+                          <img src={safeStuPhoto} alt={st.name} className="w-full h-full object-cover object-top" />
+                        ) : (
+                          <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพนักเรียน</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shrink-0">
+                      {st.name}
+                    </div>
                   </div>
 
-                  <div className="flex-1 flex flex-col justify-center bg-white/80 rounded-xl p-2.5 text-[11px] space-y-1 leading-snug">
-                    <div><strong>โรงเรียน:</strong> {sch?.name}</div>
-                    <div><strong>กิจกรรม:</strong> {comp?.name}</div>
-                    <div><strong>ระดับ:</strong> {reg.level}</div>
-                    <div><strong>สถานที่:</strong> {sched.venue}</div>
-                    <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
-                  </div>
+                  {(() => {
+                    const previewMetrics = getCardDetailsBoxMetrics(
+                      [
+                        `${sch?.name || '-'}`,
+                        `กิจกรรม: ${comp?.name || '-'}`,
+                        `ระดับ: ${reg.level}`,
+                        `สถานที่: ${sched.venue}`,
+                        `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                      ],
+                      true
+                    );
+                    return (
+                      <div className={`w-fit min-w-[88%] max-w-full flex flex-col gap-[2px] bg-white/88 rounded-xl px-2.5 py-2 ${previewMetrics.previewTextCls} text-slate-900 font-medium leading-[1.28] break-words`}>
+                        <div className={`text-center font-extrabold ${previewMetrics.previewSchoolCls} text-amber-950 leading-tight`}>{sch?.name || '-'}</div>
+                        <div><strong className="text-amber-900">กิจกรรม:</strong> {comp?.name}</div>
+                        <div><strong className="text-amber-900">ระดับ:</strong> {reg.level}</div>
+                        <div><strong className="text-amber-900">สถานที่:</strong> {sched.venue}</div>
+                        <div><strong className="text-amber-900">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-amber-900">เวลา:</strong> {sched.timeRange}</span></div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
                   {(() => {
-                    const qrUrl = getTeamQrDataUrl(reg.id, 140);
+                    const qrUrl = getTeamQrDataUrl(reg.id, 200);
                     return qrUrl ? (
-                      <img src={qrUrl} alt="QR" className="w-11 h-11 block mx-auto" />
+                      <img src={qrUrl} alt="QR" className="w-[54px] h-[54px] block mx-auto" />
                     ) : null;
                   })()}
-                  <div className="text-[9px] font-bold text-amber-900 leading-tight mt-[1px] whitespace-nowrap [text-shadow:0_0_4px_rgba(255,255,255,0.95)]">
+                  <div
+                    className="text-[11px] font-extrabold text-amber-950 leading-tight mt-0.5 whitespace-nowrap"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '2.5px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
                     รหัสทีม: {reg.id}
                   </div>
-                  <div className="text-[8.5px] font-semibold text-amber-800 leading-tight [text-shadow:0_0_4px_rgba(255,255,255,0.95)]">
+                  <div
+                    className="text-[10px] font-extrabold text-amber-900 leading-tight mt-[1px]"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '2.5px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
                     กรุณาติดบัตรนี้ตลอดการแข่งขัน
                   </div>
                 </div>
@@ -10177,7 +10336,7 @@ export default function App() {
               return (
                 <div
                   key={`${reg.id}-coach-${cIdx}`}
-                  className="relative overflow-hidden w-[265px] min-h-[395px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-3 flex flex-col gap-1.5 shadow-md"
+                  className="relative overflow-hidden w-[274px] min-h-[390px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-2.5 flex flex-col gap-1.5 shadow-md"
                 >
                   {safeCoachBg && (
                     <img
@@ -10186,52 +10345,111 @@ export default function App() {
                       className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                     />
                   )}
-                  <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2 shrink-0">
+                  <div className="relative z-10 text-center py-0.5 px-0.5 shrink-0">
                     {safeCardLogo && (
                       <img
                         src={safeCardLogo}
                         alt="ตราสัญลักษณ์"
-                        className="h-9 max-w-[68px] w-auto object-contain mx-auto mb-1"
+                        className="h-11 max-w-[96px] w-auto object-contain mx-auto mb-1"
                       />
                     )}
-                    <div className="text-xs font-bold text-slate-800">บัตรประจำตัวครูผู้ฝึกสอน</div>
-                    <div className="text-[9.5px] font-bold text-emerald-700 leading-tight">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-                    <div className="text-[9.5px] font-bold text-emerald-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
-                  </div>
-
-                  <div className="relative z-10 flex justify-center shrink-0">
-                    <div className="w-[86px] h-[108px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
-                      {coachPhoto ? (
-                        <img src={coachPhoto} alt={coachName} className="w-full h-full object-cover object-top" />
-                      ) : (
-                        <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพครูผู้ฝึกสอน</span>
-                      )}
+                    <div
+                      className="text-[15px] font-extrabold text-emerald-950 leading-tight"
+                      style={{
+                        paintOrder: 'stroke fill',
+                        WebkitTextStroke: '3px #ffffff',
+                        textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                      }}
+                    >
+                      บัตรประจำตัวครูผู้ฝึกสอน
+                    </div>
+                    <div
+                      className="text-[10.8px] font-extrabold text-emerald-700 leading-tight"
+                      style={{
+                        paintOrder: 'stroke fill',
+                        WebkitTextStroke: '2.4px #ffffff',
+                        textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                      }}
+                    >
+                      งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา
+                    </div>
+                    <div
+                      className="text-[10.8px] font-extrabold text-emerald-800 leading-tight"
+                      style={{
+                        paintOrder: 'stroke fill',
+                        WebkitTextStroke: '2.4px #ffffff',
+                        textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                      }}
+                    >
+                      วันมาฆบูชา ครั้งที่ 14 ปี 2570
                     </div>
                   </div>
 
-                  <div className="relative z-10 flex-1 flex flex-col gap-1 min-h-0">
-                    <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-700 border border-white/90 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shadow-sm shrink-0">
-                      {coachName}
+                  <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-1 min-h-0">
+                    <div className="flex flex-col items-center gap-[3px] shrink-0 max-w-full">
+                      <div className="flex justify-center shrink-0">
+                        <div className="w-[100px] h-[124px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
+                          {coachPhoto ? (
+                            <img src={coachPhoto} alt={coachName} className="w-full h-full object-cover object-top" />
+                          ) : (
+                            <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพครูผู้ฝึกสอน</span>
+                          )}
+                        </div>
+                      </div>
+                      <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-700 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shrink-0">
+                        {coachName}
+                      </div>
                     </div>
 
-                    <div className="flex-1 flex flex-col justify-center bg-white/80 rounded-xl p-2.5 text-[11px] space-y-1 leading-snug">
-                      <div><strong className="text-slate-800">โรงเรียน:</strong> {sch?.name}</div>
-                      <div><strong className="text-slate-800">กิจกรรม:</strong> {comp?.name}</div>
-                      <div><strong className="text-slate-800">ระดับ:</strong> {reg.level}</div>
-                      <div><strong className="text-slate-800">สถานที่:</strong> {sched.venue}</div>
-                      <div><strong className="text-slate-800">วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong className="text-slate-800">เวลา:</strong> {sched.timeRange}</div>
-                    </div>
+                    {(() => {
+                      const previewMetrics = getCardDetailsBoxMetrics(
+                        [
+                          `${sch?.name || '-'}`,
+                          `กิจกรรม: ${comp?.name || '-'}`,
+                          `ระดับ: ${reg.level}`,
+                          `สถานที่: ${sched.venue}`,
+                          `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                        ],
+                        true
+                      );
+                      return (
+                        <div className={`w-fit min-w-[88%] max-w-full flex flex-col gap-[2px] bg-white/88 rounded-xl px-2.5 py-2 ${previewMetrics.previewTextCls} text-slate-900 font-medium leading-[1.28] break-words`}>
+                          <div className={`text-center font-extrabold ${previewMetrics.previewSchoolCls} text-emerald-950 leading-tight`}>{sch?.name || '-'}</div>
+                          <div><strong className="text-emerald-900">กิจกรรม:</strong> {comp?.name}</div>
+                          <div><strong className="text-emerald-900">ระดับ:</strong> {reg.level}</div>
+                          <div><strong className="text-emerald-900">สถานที่:</strong> {sched.venue}</div>
+                          <div><strong className="text-emerald-900">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-emerald-900">เวลา:</strong> {sched.timeRange}</span></div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
                     {(() => {
-                      const qrUrl = getTeamQrDataUrl(reg.id, 140);
+                      const qrUrl = getTeamQrDataUrl(reg.id, 200);
                       return qrUrl ? (
-                        <img src={qrUrl} alt="QR" className="w-11 h-11 block mx-auto" />
+                        <img src={qrUrl} alt="QR" className="w-[54px] h-[54px] block mx-auto" />
                       ) : null;
                     })()}
-                    <div className="text-[9px] font-bold text-emerald-900 leading-tight mt-[1px] whitespace-nowrap [text-shadow:0_0_4px_rgba(255,255,255,0.95)]">
+                    <div
+                      className="text-[11px] font-extrabold text-emerald-950 leading-tight mt-0.5 whitespace-nowrap"
+                      style={{
+                        paintOrder: 'stroke fill',
+                        WebkitTextStroke: '2.5px #ffffff',
+                        textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                      }}
+                    >
                       รหัสทีม: {reg.id}
+                    </div>
+                    <div
+                      className="text-[10px] font-extrabold text-emerald-900 leading-tight mt-[1px]"
+                      style={{
+                        paintOrder: 'stroke fill',
+                        WebkitTextStroke: '2.5px #ffffff',
+                        textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                      }}
+                    >
+                      กรุณาติดบัตรนี้ตลอดการแข่งขัน
                     </div>
                   </div>
                 </div>
@@ -10329,7 +10547,7 @@ export default function App() {
             return (
               <div
                 key={jdg.id}
-                className="relative overflow-hidden w-[265px] min-h-[395px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-3 flex flex-col gap-1.5 shadow-md"
+                className="relative overflow-hidden w-[274px] min-h-[390px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-2.5 flex flex-col gap-1.5 shadow-md"
               >
                 {safeJudgeBg && (
                   <img
@@ -10338,41 +10556,83 @@ export default function App() {
                     className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                   />
                 )}
-                <div className="relative z-10 text-center bg-white/70 rounded-xl py-1.5 px-2 shrink-0">
+                <div className="relative z-10 text-center py-0.5 px-0.5 shrink-0">
                   {safeCardLogo && (
                     <img
                       src={safeCardLogo}
                       alt="ตราสัญลักษณ์"
-                      className="h-9 max-w-[68px] w-auto object-contain mx-auto mb-1"
+                      className="h-11 max-w-[96px] w-auto object-contain mx-auto mb-1"
                     />
                   )}
-                  <div className="text-xs font-bold text-slate-800">บัตรประจำตัวกรรมการตัดสิน</div>
-                  <div className="text-[9.5px] font-bold text-sky-700 leading-tight">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-                  <div className="text-[9.5px] font-bold text-sky-800 leading-tight">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
-                </div>
-
-                <div className="relative z-10 flex justify-center shrink-0">
-                  <div className="w-[86px] h-[108px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
-                    {safeJudgePhoto ? (
-                      <img src={safeJudgePhoto} alt={jdg.name} className="w-full h-full object-cover object-top" />
-                    ) : (
-                      <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพกรรมการ</span>
-                    )}
+                  <div
+                    className="text-[15px] font-extrabold text-sky-950 leading-tight"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '3px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
+                    บัตรประจำตัวกรรมการตัดสิน
+                  </div>
+                  <div
+                    className="text-[10.8px] font-extrabold text-sky-700 leading-tight"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '2.4px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
+                    งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา
+                  </div>
+                  <div
+                    className="text-[10.8px] font-extrabold text-sky-800 leading-tight"
+                    style={{
+                      paintOrder: 'stroke fill',
+                      WebkitTextStroke: '2.4px #ffffff',
+                      textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
+                    }}
+                  >
+                    วันมาฆบูชา ครั้งที่ 14 ปี 2570
                   </div>
                 </div>
 
-                <div className="relative z-10 flex-1 flex flex-col gap-1 min-h-0">
-                  <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-sky-600 to-indigo-600 border border-white/90 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shadow-sm shrink-0">
-                    {jdg.name}
+                <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-1 min-h-0">
+                  <div className="flex flex-col items-center gap-[3px] shrink-0 max-w-full">
+                    <div className="flex justify-center shrink-0">
+                      <div className="w-[100px] h-[124px] rounded-xl border-2 border-white shadow-sm bg-white/75 overflow-hidden flex items-center justify-center">
+                        {safeJudgePhoto ? (
+                          <img src={safeJudgePhoto} alt={jdg.name} className="w-full h-full object-cover object-top" />
+                        ) : (
+                          <span className="text-[10.5px] text-slate-400 text-center px-2">รูปภาพกรรมการ</span>
+                        )}
+                      </div>
+                    </div>
+                    <div className="self-center text-[13px] font-bold text-white bg-gradient-to-r from-sky-600 to-indigo-600 rounded-lg px-3.5 py-0.5 text-center leading-tight max-w-full shrink-0">
+                      {jdg.name}
+                    </div>
                   </div>
 
-                  <div className="flex-1 flex flex-col justify-center bg-white/80 rounded-xl p-2.5 text-[11px] space-y-1 leading-snug">
-                    <div><strong>ตำแหน่ง:</strong> {jdg.position}</div>
-                    <div><strong>กิจกรรม:</strong> {comp?.name}</div>
-                    <div><strong>ระดับ:</strong> {jdg.level}</div>
-                    <div><strong>สถานที่:</strong> {sched.venue}</div>
-                    <div><strong>วันที่:</strong> 17 กุมภาพันธ์ 2570 <strong>เวลา:</strong> {sched.timeRange}</div>
-                  </div>
+                  {(() => {
+                    const previewMetrics = getCardDetailsBoxMetrics(
+                      [
+                        `ตำแหน่ง: ${jdg.position}`,
+                        `กิจกรรม: ${comp?.name || '-'}`,
+                        `ระดับ: ${jdg.level}`,
+                        `สถานที่: ${sched.venue}`,
+                        `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                      ],
+                      false
+                    );
+                    return (
+                      <div className={`w-fit min-w-[88%] max-w-full flex flex-col gap-[2px] bg-white/88 rounded-xl px-2.5 py-2 ${previewMetrics.previewTextCls} text-slate-900 font-medium leading-[1.28] break-words`}>
+                        <div><strong className="text-sky-900">ตำแหน่ง:</strong> {jdg.position}</div>
+                        <div><strong className="text-sky-900">กิจกรรม:</strong> {comp?.name}</div>
+                        <div><strong className="text-sky-900">ระดับ:</strong> {jdg.level}</div>
+                        <div><strong className="text-sky-900">สถานที่:</strong> {sched.venue}</div>
+                        <div><strong className="text-sky-900">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-sky-900">เวลา:</strong> {sched.timeRange}</span></div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="relative z-10 text-center text-[11px] font-bold text-sky-800 leading-tight pt-0.5 [text-shadow:0_0_4px_rgba(255,255,255,0.95)] shrink-0">
@@ -13534,13 +13794,22 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            const oldUrl = compManageRegForm.studentPhotos[idx];
-                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                            setCompManageRegForm((p) => {
-                              const nextPhotos = [...p.studentPhotos];
-                              nextPhotos[idx] = '';
-                              return { ...p, studentPhotos: nextPhotos };
-                            });
+                            const targetName = compManageRegForm.studentNames[idx]?.trim();
+                            openConfirmDialog(
+                              'ยืนยันลบรูปภาพผู้เข้าแข่งขัน',
+                              `ต้องการลบรูปถ่ายของ${targetName ? ` "${targetName}"` : `ผู้เข้าแข่งขันคนที่ ${idx + 1}`} ออกใช่หรือไม่?`,
+                              () => {
+                                const oldUrl = compManageRegForm.studentPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                setCompManageRegForm((p) => {
+                                  const nextPhotos = [...p.studentPhotos];
+                                  nextPhotos[idx] = '';
+                                  return { ...p, studentPhotos: nextPhotos };
+                                });
+                                showToast('ลบรูปถ่ายผู้เข้าแข่งขันแล้ว');
+                              },
+                              'ยืนยันลบรูป'
+                            );
                           }}
                           className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                         >
@@ -13551,13 +13820,22 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            const oldUrl = compManageRegForm.studentPhotos[idx];
-                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                            setCompManageRegForm((p) => ({
-                              ...p,
-                              studentNames: p.studentNames.filter((_, i) => i !== idx),
-                              studentPhotos: p.studentPhotos.filter((_, i) => i !== idx)
-                            }));
+                            const targetName = compManageRegForm.studentNames[idx]?.trim();
+                            const hasPhoto = Boolean(compManageRegForm.studentPhotos[idx]);
+                            openConfirmDialog(
+                              'ยืนยันลบช่องผู้เข้าแข่งขัน',
+                              `ต้องการลบข้อมูล${targetName ? ` "${targetName}"` : `ผู้เข้าแข่งขันคนที่ ${idx + 1}`}${hasPhoto ? ' และรูปภาพ' : ''} ออกจากแบบฟอร์มใช่หรือไม่?`,
+                              () => {
+                                const oldUrl = compManageRegForm.studentPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                setCompManageRegForm((p) => ({
+                                  ...p,
+                                  studentNames: p.studentNames.filter((_, i) => i !== idx),
+                                  studentPhotos: p.studentPhotos.filter((_, i) => i !== idx)
+                                }));
+                                showToast('ลบช่องผู้เข้าแข่งขันแล้ว');
+                              }
+                            );
                           }}
                           className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                         >
@@ -13640,13 +13918,22 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            const oldUrl = compManageRegForm.coachPhotos[idx];
-                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                            setCompManageRegForm((p) => {
-                              const nextPhotos = [...p.coachPhotos];
-                              nextPhotos[idx] = '';
-                              return { ...p, coachPhotos: nextPhotos };
-                            });
+                            const targetName = compManageRegForm.coachNames[idx]?.trim();
+                            openConfirmDialog(
+                              'ยืนยันลบรูปภาพครูผู้ฝึกสอน',
+                              `ต้องการลบรูปถ่ายของ${targetName ? ` "${targetName}"` : `ครูผู้ฝึกสอนคนที่ ${idx + 1}`} ออกใช่หรือไม่?`,
+                              () => {
+                                const oldUrl = compManageRegForm.coachPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                setCompManageRegForm((p) => {
+                                  const nextPhotos = [...p.coachPhotos];
+                                  nextPhotos[idx] = '';
+                                  return { ...p, coachPhotos: nextPhotos };
+                                });
+                                showToast('ลบรูปถ่ายครูผู้ฝึกสอนแล้ว');
+                              },
+                              'ยืนยันลบรูป'
+                            );
                           }}
                           className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                         >
@@ -13657,13 +13944,22 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => {
-                            const oldUrl = compManageRegForm.coachPhotos[idx];
-                            if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                            setCompManageRegForm((p) => ({
-                              ...p,
-                              coachNames: p.coachNames.filter((_, i) => i !== idx),
-                              coachPhotos: p.coachPhotos.filter((_, i) => i !== idx)
-                            }));
+                            const targetName = compManageRegForm.coachNames[idx]?.trim();
+                            const hasPhoto = Boolean(compManageRegForm.coachPhotos[idx]);
+                            openConfirmDialog(
+                              'ยืนยันลบช่องครูผู้ฝึกสอน',
+                              `ต้องการลบข้อมูล${targetName ? ` "${targetName}"` : `ครูผู้ฝึกสอนคนที่ ${idx + 1}`}${hasPhoto ? ' และรูปภาพ' : ''} ออกจากแบบฟอร์มใช่หรือไม่?`,
+                              () => {
+                                const oldUrl = compManageRegForm.coachPhotos[idx];
+                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                setCompManageRegForm((p) => ({
+                                  ...p,
+                                  coachNames: p.coachNames.filter((_, i) => i !== idx),
+                                  coachPhotos: p.coachPhotos.filter((_, i) => i !== idx)
+                                }));
+                                showToast('ลบช่องครูผู้ฝึกสอนแล้ว');
+                              }
+                            );
                           }}
                           className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                         >
@@ -13903,7 +14199,6 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setConfirmDeleteRegId(null);
                                     openBySchoolEditModal(reg);
                                   }}
                                   className="p-1.5 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
@@ -13911,37 +14206,25 @@ export default function App() {
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                 </button>
-                                {confirmDeleteRegId === reg.id ? (
-                                  <span className="inline-flex items-center gap-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteRegistration(reg.id)}
-                                      className="px-2 py-1 rounded-lg bg-rose-600 text-white font-bold cursor-pointer"
-                                    >
-                                      ยืนยันถอนทีม
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setConfirmDeleteRegId(null)}
-                                      className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 font-bold cursor-pointer"
-                                    >
-                                      กลับ
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={metaApproved}
-                                    onClick={() => setConfirmDeleteRegId(reg.id)}
-                                    className={`px-2 py-1 rounded-lg font-bold border ${
-                                      metaApproved
-                                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                        : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 cursor-pointer'
-                                    }`}
-                                  >
-                                    ถอนทีม
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  disabled={metaApproved}
+                                  onClick={() =>
+                                    openConfirmDialog(
+                                      'ยืนยันถอนทีม / ยกเลิกการลงทะเบียน',
+                                      `ต้องการถอนทีม "${school.name}" (${reg.level}) และยกเลิกการลงทะเบียนรายการนี้ใช่หรือไม่?`,
+                                      () => handleDeleteRegistration(reg.id),
+                                      'ยืนยันถอนทีม'
+                                    )
+                                  }
+                                  className={`px-2 py-1 rounded-lg font-bold border ${
+                                    metaApproved
+                                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 cursor-pointer'
+                                  }`}
+                                >
+                                  ถอนทีม
+                                </button>
                               </div>
                             </div>
                           );
@@ -14063,7 +14346,6 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => {
-                                setConfirmDeleteRegId(null);
                                 openBySchoolEditModal(reg);
                               }}
                               className="p-1.5 rounded-lg bg-sky-50 text-sky-700 hover:bg-sky-100 cursor-pointer"
@@ -14071,34 +14353,22 @@ export default function App() {
                             >
                               <Edit3 className="w-4 h-4" />
                             </button>
-                            {confirmDeleteRegId === reg.id ? (
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteRegistration(reg.id)}
-                                  className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
-                                >
-                                  ยืนยันยกเลิกทีม
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteRegId(null)}
-                                  className="px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold cursor-pointer"
-                                >
-                                  กลับ
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteRegId(reg.id)}
-                                className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
-                                aria-label="ยกเลิกการลงทะเบียนทีม"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                <span>ถอนทีม</span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openConfirmDialog(
+                                  'ยืนยันถอนทีม / ยกเลิกการลงทะเบียน',
+                                  `ต้องการถอนทีม "${sch?.name || ''}" (${reg.level}) และยกเลิกการลงทะเบียนรายการนี้ใช่หรือไม่?`,
+                                  () => handleDeleteRegistration(reg.id),
+                                  'ยืนยันถอนทีม'
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-100 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1"
+                              aria-label="ยกเลิกการลงทะเบียนทีม"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>ถอนทีม</span>
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -14211,7 +14481,7 @@ export default function App() {
       setNewCriterionMax(String(target.max));
     };
 
-    const handleDeleteCriterion = async (idx: number) => {
+    const handleDeleteCriterion = (idx: number) => {
       const baseList = hasCustomCriteria
         ? [...customCriteriaByComp[selectedComp.id]]
         : getCompetitionCriteria(selectedComp.id, null).map((c) => ({
@@ -14226,30 +14496,44 @@ export default function App() {
         return;
       }
 
-      const filtered = baseList.filter((_, i) => i !== idx);
-      try {
-        await appApiCall('/criteria/save', { competitionId: selectedComp.id, criteria: filtered });
-        if (editingCriterionIdx === idx) {
-          setEditingCriterionIdx(null);
-          setNewCriterionLabel('');
-          setNewCriterionMax('10');
+      const targetCrit = baseList[idx];
+      openConfirmDialog(
+        'ยืนยันลบเกณฑ์การตัดสิน',
+        `ต้องการลบเกณฑ์ "${targetCrit?.label || `ข้อที่ ${idx + 1}`}" (${targetCrit?.max || 0} คะแนน) ใช่หรือไม่?`,
+        async () => {
+          const filtered = baseList.filter((_, i) => i !== idx);
+          try {
+            await appApiCall('/criteria/save', { competitionId: selectedComp.id, criteria: filtered });
+            if (editingCriterionIdx === idx) {
+              setEditingCriterionIdx(null);
+              setNewCriterionLabel('');
+              setNewCriterionMax('10');
+            }
+            showToast('ลบเกณฑ์การตัดสินเรียบร้อยแล้ว');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'ไม่สามารถลบเกณฑ์การตัดสินได้', 'error');
+          }
         }
-        showToast('ลบเกณฑ์การตัดสินเรียบร้อยแล้ว');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถลบเกณฑ์การตัดสินได้', 'error');
-      }
+      );
     };
 
-    const handleResetDefaultCriteria = async () => {
-      try {
-        await appApiCall('/criteria/reset', { competitionId: selectedComp.id });
-        setEditingCriterionIdx(null);
-        setNewCriterionLabel('');
-        setNewCriterionMax('10');
-        showToast(`คืนค่าเกณฑ์เริ่มต้นของ "${selectedComp.name}" เรียบร้อยแล้ว`);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถคืนค่าเกณฑ์เริ่มต้นได้', 'error');
-      }
+    const handleResetDefaultCriteria = () => {
+      openConfirmDialog(
+        'ยืนยันคืนค่าเกณฑ์เริ่มต้น',
+        `ต้องการคืนค่าเกณฑ์การตัดสินของ "${selectedComp.name}" กลับเป็นค่าเริ่มต้นใช่หรือไม่? (เกณฑ์ที่แก้ไขไว้จะถูกลบ)`,
+        async () => {
+          try {
+            await appApiCall('/criteria/reset', { competitionId: selectedComp.id });
+            setEditingCriterionIdx(null);
+            setNewCriterionLabel('');
+            setNewCriterionMax('10');
+            showToast(`คืนค่าเกณฑ์เริ่มต้นของ "${selectedComp.name}" เรียบร้อยแล้ว`);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'ไม่สามารถคืนค่าเกณฑ์เริ่มต้นได้', 'error');
+          }
+        },
+        'ยืนยันคืนค่าเริ่มต้น'
+      );
     };
 
     const isTwoRoundSelected = isTwoRoundCompetition(selectedComp.id);
@@ -15806,13 +16090,20 @@ export default function App() {
       }
     };
 
-    const handleDeleteSchoolAdmin = async (schoolId: string) => {
-      try {
-        const res = await appApiCall('/admin/schools/delete', { id: schoolId });
-        showToast(res.message || 'ลบโรงเรียนเรียบร้อยแล้ว');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถลบโรงเรียนได้', 'error');
-      }
+    const handleDeleteSchoolAdmin = (schoolId: string) => {
+      const target = schools.find((s) => s.id === schoolId);
+      openConfirmDialog(
+        'ยืนยันลบข้อมูลโรงเรียน',
+        `ต้องการลบข้อมูลโรงเรียน "${target?.name || schoolId}" และรายการสมัครของโรงเรียนนี้ทั้งหมดใช่หรือไม่?`,
+        async () => {
+          try {
+            const res = await appApiCall('/admin/schools/delete', { id: schoolId });
+            showToast(res.message || 'ลบโรงเรียนเรียบร้อยแล้ว');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'ไม่สามารถลบโรงเรียนได้', 'error');
+          }
+        }
+      );
     };
 
     const handleSaveJudgeAdmin = async (e: React.FormEvent) => {
@@ -15854,13 +16145,20 @@ export default function App() {
       }
     };
 
-    const handleDeleteJudgeAdmin = async (judgeId: string) => {
-      try {
-        const res = await appApiCall('/admin/judges/delete', { id: judgeId });
-        showToast(res.message || 'ลบข้อมูลกรรมการเรียบร้อยแล้ว');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถลบข้อมูลกรรมการได้', 'error');
-      }
+    const handleDeleteJudgeAdmin = (judgeId: string) => {
+      const target = judges.find((j) => j.id === judgeId);
+      openConfirmDialog(
+        'ยืนยันลบข้อมูลกรรมการตัดสิน',
+        `ต้องการลบรายชื่อกรรมการตัดสิน "${target?.name || judgeId}" ออกจากระบบใช่หรือไม่?`,
+        async () => {
+          try {
+            const res = await appApiCall('/admin/judges/delete', { id: judgeId });
+            showToast(res.message || 'ลบข้อมูลกรรมการเรียบร้อยแล้ว');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'ไม่สามารถลบข้อมูลกรรมการได้', 'error');
+          }
+        }
+      );
     };
 
     const handleJudgePhotoAdminUpload = async (file?: File) => {
@@ -15905,13 +16203,20 @@ export default function App() {
       }
     };
 
-    const handleDeleteManagerAdmin = async (managerId: string) => {
-      try {
-        const res = await appApiCall('/admin/managers/delete', { id: managerId });
-        showToast(res.message || 'ลบผู้จัดการแข่งขันเรียบร้อยแล้ว');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถลบผู้จัดการแข่งขันได้', 'error');
-      }
+    const handleDeleteManagerAdmin = (managerId: string) => {
+      const target = managers.find((m) => m.id === managerId);
+      openConfirmDialog(
+        'ยืนยันลบผู้จัดการแข่งขัน',
+        `ต้องการลบบัญชีผู้จัดการแข่งขัน "${target?.name || managerId}" ออกจากระบบใช่หรือไม่?`,
+        async () => {
+          try {
+            const res = await appApiCall('/admin/managers/delete', { id: managerId });
+            showToast(res.message || 'ลบผู้จัดการแข่งขันเรียบร้อยแล้ว');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'ไม่สามารถลบผู้จัดการแข่งขันได้', 'error');
+          }
+        }
+      );
     };
 
     const handleSaveRegistrarAdmin = async (e: React.FormEvent) => {
@@ -15943,13 +16248,20 @@ export default function App() {
       }
     };
 
-    const handleDeleteRegistrarAdmin = async (registrarId: string) => {
-      try {
-        const res = await appApiCall('/admin/registrars/delete', { id: registrarId });
-        showToast(res.message || 'ลบเจ้าหน้าที่ลงทะเบียนเรียบร้อยแล้ว');
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถลบเจ้าหน้าที่ลงทะเบียนได้', 'error');
-      }
+    const handleDeleteRegistrarAdmin = (registrarId: string) => {
+      const target = registrars.find((r) => r.id === registrarId);
+      openConfirmDialog(
+        'ยืนยันลบเจ้าหน้าที่ลงทะเบียน',
+        `ต้องการลบบัญชีเจ้าหน้าที่ลงทะเบียน "${target?.name || registrarId}" ออกจากระบบใช่หรือไม่?`,
+        async () => {
+          try {
+            const res = await appApiCall('/admin/registrars/delete', { id: registrarId });
+            showToast(res.message || 'ลบเจ้าหน้าที่ลงทะเบียนเรียบร้อยแล้ว');
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'ไม่สามารถลบเจ้าหน้าที่ลงทะเบียนได้', 'error');
+          }
+        }
+      );
     };
 
     const handleBgFileUpload = async (
@@ -15975,17 +16287,32 @@ export default function App() {
       }
     };
 
-    const handleBgFileRemove = async (
+    const handleBgFileRemove = (
       bgKey: BackgroundKey,
       _setter: React.Dispatch<React.SetStateAction<string>>,
       message: string
     ) => {
-      try {
-        await appApiCall('/admin/backgrounds', { key: bgKey, dataUrl: '' });
-        showToast(message);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'ไม่สามารถลบรูปภาพพื้นหลังได้', 'error');
-      }
+      const bgLabelMap: Record<BackgroundKey, string> = {
+        cardLogoUrl: 'ตราสัญลักษณ์หัวบัตร',
+        bannerBgUrl: 'รูปภาพแบนเนอร์หน้าแรก',
+        studentCardBgUrl: 'รูปพื้นหลังบัตรประจำตัวผู้เข้าแข่งขัน',
+        coachCardBgUrl: 'รูปพื้นหลังบัตรประจำตัวครูผู้ฝึกสอน',
+        judgeCardBgUrl: 'รูปพื้นหลังบัตรประจำตัวกรรมการตัดสิน',
+        certBgUrl: 'รูปพื้นหลังเกียรติบัตร'
+      };
+      openConfirmDialog(
+        'ยืนยันลบรูปภาพ',
+        `ต้องการลบ${bgLabelMap[bgKey] || 'รูปภาพนี้'} ออกจากระบบใช่หรือไม่?`,
+        async () => {
+          try {
+            await appApiCall('/admin/backgrounds', { key: bgKey, dataUrl: '' });
+            showToast(message);
+          } catch (err) {
+            showToast(err instanceof Error ? err.message : 'ไม่สามารถลบรูปภาพพื้นหลังได้', 'error');
+          }
+        },
+        'ยืนยันลบรูป'
+      );
     };
 
     const selectedJudgeComp = COMPETITIONS.find((c) => c.id === adminJudgeForm.competitionId) || COMPETITIONS[0];
@@ -16685,24 +17012,30 @@ export default function App() {
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              try {
-                                const res = await appApiCall('/admin/announcements/delete', { id: item.id });
-                                if (announcementForm.id === item.id) {
-                                  setAnnouncementForm({
-                                    id: null,
-                                    title: '',
-                                    description: '',
-                                    mediaType: 'image',
-                                    mediaUrl: '',
-                                    visible: true
-                                  });
+                            onClick={() =>
+                              openConfirmDialog(
+                                'ยืนยันลบประกาศ',
+                                `ต้องการลบประกาศ "${item.title}" ออกจากข่าวสารและประกาศใช่หรือไม่?`,
+                                async () => {
+                                  try {
+                                    const res = await appApiCall('/admin/announcements/delete', { id: item.id });
+                                    if (announcementForm.id === item.id) {
+                                      setAnnouncementForm({
+                                        id: null,
+                                        title: '',
+                                        description: '',
+                                        mediaType: 'image',
+                                        mediaUrl: '',
+                                        visible: true
+                                      });
+                                    }
+                                    showToast(res.message || 'ลบประกาศเรียบร้อยแล้ว');
+                                  } catch (err) {
+                                    showToast(err instanceof Error ? err.message : 'ลบประกาศไม่สำเร็จ', 'error');
+                                  }
                                 }
-                                showToast(res.message || 'ลบประกาศเรียบร้อยแล้ว');
-                              } catch (err) {
-                                showToast(err instanceof Error ? err.message : 'ลบประกาศไม่สำเร็จ', 'error');
-                              }
-                            }}
+                              )
+                            }
                             className="inline-flex items-center gap-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -17358,11 +17691,19 @@ export default function App() {
                   <span className="text-xs font-semibold text-emerald-700">บันทึกรูปแล้ว</span>
                   <button
                     type="button"
-                    onClick={() => {
-                      const oldUrl = adminJudgeForm.photoUrl;
-                      if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                      setAdminJudgeForm((p) => ({ ...p, photoUrl: '' }));
-                    }}
+                    onClick={() =>
+                      openConfirmDialog(
+                        'ยืนยันลบรูปภาพกรรมการ',
+                        'ต้องการลบรูปถ่ายกรรมการออกจากแบบฟอร์มใช่หรือไม่?',
+                        () => {
+                          const oldUrl = adminJudgeForm.photoUrl;
+                          if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                          setAdminJudgeForm((p) => ({ ...p, photoUrl: '' }));
+                          showToast('ลบรูปถ่ายกรรมการแล้ว');
+                        },
+                        'ยืนยันลบรูป'
+                      )
+                    }
                     className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
                   >
                     ลบรูป
@@ -17796,17 +18137,24 @@ export default function App() {
               <button
                 type="button"
                 disabled={isCleaningStorage}
-                onClick={async () => {
-                  setIsCleaningStorage(true);
-                  try {
-                    const res = await appApiCall<{ removedCount?: number }>('/admin/storage/cleanup', {});
-                    showToast(res.message || 'ตรวจสอบและล้างไฟล์รูปภาพที่ไม่ได้ใช้งานเรียบร้อยแล้ว');
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : 'ไม่สามารถล้างไฟล์รูปภาพที่ไม่ได้ใช้งานได้', 'error');
-                  } finally {
-                    setIsCleaningStorage(false);
-                  }
-                }}
+                onClick={() =>
+                  openConfirmDialog(
+                    'ยืนยันล้างไฟล์รูปภาพที่ไม่ได้ใช้',
+                    'ต้องการตรวจสอบและลบไฟล์รูปภาพที่ไม่ได้ถูกใช้งานในระบบออกจากเซิร์ฟเวอร์ใช่หรือไม่?',
+                    async () => {
+                      setIsCleaningStorage(true);
+                      try {
+                        const res = await appApiCall<{ removedCount?: number }>('/admin/storage/cleanup', {});
+                        showToast(res.message || 'ตรวจสอบและล้างไฟล์รูปภาพที่ไม่ได้ใช้งานเรียบร้อยแล้ว');
+                      } catch (err) {
+                        showToast(err instanceof Error ? err.message : 'ไม่สามารถล้างไฟล์รูปภาพที่ไม่ได้ใช้งานได้', 'error');
+                      } finally {
+                        setIsCleaningStorage(false);
+                      }
+                    },
+                    'ยืนยันล้างไฟล์'
+                  )
+                }
                 className="inline-flex items-center gap-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-60 text-rose-700 px-3.5 py-2.5 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
               >
                 {isCleaningStorage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
@@ -21297,16 +21645,25 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => {
-                                const oldUrl = bySchoolEditForm.studentPhotos[idx];
-                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                                setBySchoolEditForm((p) =>
-                                  p && p.studentNames.length > 1
-                                    ? {
-                                        ...p,
-                                        studentNames: p.studentNames.filter((_, i) => i !== idx),
-                                        studentPhotos: p.studentPhotos.filter((_, i) => i !== idx)
-                                      }
-                                    : p
+                                const targetName = bySchoolEditForm.studentNames[idx]?.trim();
+                                const hasPhoto = Boolean(bySchoolEditForm.studentPhotos[idx]);
+                                openConfirmDialog(
+                                  'ยืนยันลบรายชื่อผู้เข้าแข่งขัน',
+                                  `ต้องการลบข้อมูล${targetName ? ` "${targetName}"` : `ผู้เข้าแข่งขันคนที่ ${idx + 1}`}${hasPhoto ? ' และรูปภาพ' : ''} ออกจากทีมใช่หรือไม่?`,
+                                  () => {
+                                    const oldUrl = bySchoolEditForm.studentPhotos[idx];
+                                    if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                    setBySchoolEditForm((p) =>
+                                      p && p.studentNames.length > 1
+                                        ? {
+                                            ...p,
+                                            studentNames: p.studentNames.filter((_, i) => i !== idx),
+                                            studentPhotos: p.studentPhotos.filter((_, i) => i !== idx)
+                                          }
+                                        : p
+                                    );
+                                    showToast('ลบข้อมูลผู้เข้าแข่งขันออกจากรายการแล้ว');
+                                  }
                                 );
                               }}
                               className="p-2 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
@@ -21347,14 +21704,23 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const oldUrl = bySchoolEditForm.studentPhotos[idx];
-                                  if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                                  setBySchoolEditForm((p) => {
-                                    if (!p) return null;
-                                    const next = [...p.studentPhotos];
-                                    next[idx] = '';
-                                    return { ...p, studentPhotos: next };
-                                  });
+                                  const targetName = bySchoolEditForm.studentNames[idx]?.trim();
+                                  openConfirmDialog(
+                                    'ยืนยันลบรูปภาพผู้เข้าแข่งขัน',
+                                    `ต้องการลบรูปถ่ายของ${targetName ? ` "${targetName}"` : `ผู้เข้าแข่งขันคนที่ ${idx + 1}`} ออกใช่หรือไม่?`,
+                                    () => {
+                                      const oldUrl = bySchoolEditForm.studentPhotos[idx];
+                                      if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                      setBySchoolEditForm((p) => {
+                                        if (!p) return null;
+                                        const next = [...p.studentPhotos];
+                                        next[idx] = '';
+                                        return { ...p, studentPhotos: next };
+                                      });
+                                      showToast('ลบรูปถ่ายผู้เข้าแข่งขันแล้ว');
+                                    },
+                                    'ยืนยันลบรูป'
+                                  );
                                 }}
                                 className="text-rose-600 hover:underline font-semibold cursor-pointer"
                               >
@@ -21428,16 +21794,25 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => {
-                                const oldUrl = bySchoolEditForm.coachPhotos[idx];
-                                if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                                setBySchoolEditForm((p) =>
-                                  p && p.coachNames.length > 1
-                                    ? {
-                                        ...p,
-                                        coachNames: p.coachNames.filter((_, i) => i !== idx),
-                                        coachPhotos: p.coachPhotos.filter((_, i) => i !== idx)
-                                      }
-                                    : p
+                                const targetName = bySchoolEditForm.coachNames[idx]?.trim();
+                                const hasPhoto = Boolean(bySchoolEditForm.coachPhotos[idx]);
+                                openConfirmDialog(
+                                  'ยืนยันลบรายชื่อครูผู้ฝึกสอน',
+                                  `ต้องการลบข้อมูล${targetName ? ` "${targetName}"` : `ครูผู้ฝึกสอนคนที่ ${idx + 1}`}${hasPhoto ? ' และรูปภาพ' : ''} ออกจากทีมใช่หรือไม่?`,
+                                  () => {
+                                    const oldUrl = bySchoolEditForm.coachPhotos[idx];
+                                    if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                    setBySchoolEditForm((p) =>
+                                      p && p.coachNames.length > 1
+                                        ? {
+                                            ...p,
+                                            coachNames: p.coachNames.filter((_, i) => i !== idx),
+                                            coachPhotos: p.coachPhotos.filter((_, i) => i !== idx)
+                                          }
+                                        : p
+                                    );
+                                    showToast('ลบข้อมูลครูผู้ฝึกสอนออกจากรายการแล้ว');
+                                  }
                                 );
                               }}
                               className="p-2 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 cursor-pointer"
@@ -21478,14 +21853,23 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const oldUrl = bySchoolEditForm.coachPhotos[idx];
-                                  if (oldUrl) void cleanupDraftUploads([oldUrl]);
-                                  setBySchoolEditForm((p) => {
-                                    if (!p) return null;
-                                    const next = [...p.coachPhotos];
-                                    next[idx] = '';
-                                    return { ...p, coachPhotos: next };
-                                  });
+                                  const targetName = bySchoolEditForm.coachNames[idx]?.trim();
+                                  openConfirmDialog(
+                                    'ยืนยันลบรูปภาพครูผู้ฝึกสอน',
+                                    `ต้องการลบรูปถ่ายของ${targetName ? ` "${targetName}"` : `ครูผู้ฝึกสอนคนที่ ${idx + 1}`} ออกใช่หรือไม่?`,
+                                    () => {
+                                      const oldUrl = bySchoolEditForm.coachPhotos[idx];
+                                      if (oldUrl) void cleanupDraftUploads([oldUrl]);
+                                      setBySchoolEditForm((p) => {
+                                        if (!p) return null;
+                                        const next = [...p.coachPhotos];
+                                        next[idx] = '';
+                                        return { ...p, coachPhotos: next };
+                                      });
+                                      showToast('ลบรูปถ่ายครูผู้ฝึกสอนแล้ว');
+                                    },
+                                    'ยืนยันลบรูป'
+                                  );
                                 }}
                                 className="text-rose-600 hover:underline font-semibold cursor-pointer"
                               >
@@ -21716,7 +22100,6 @@ export default function App() {
         onEditRegistration={(reg) => {
           const fullReg = registrations.find((item) => item.id === reg.id);
           if (fullReg) {
-            setConfirmDeleteRegId(null);
             openBySchoolEditModal(fullReg);
           }
         }}
@@ -22079,6 +22462,83 @@ export default function App() {
               >
                 รับทราบ / ปิดหน้าต่าง
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Alert & Confirmation Modal for Data / Image Deletion */}
+      {confirmDialog && (
+        <div
+          onClick={() => {
+            if (!isConfirmDialogBusy) setConfirmDialog(null);
+          }}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-dialog-title"
+            className="relative w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl border border-rose-100"
+          >
+            <div className="bg-gradient-to-r from-rose-600 via-rose-500 to-orange-500 px-6 py-4 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-white/20 ring-2 ring-white/25 shrink-0">
+                  <AlertTriangle className="h-5 w-5 text-white" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-rose-100">
+                    แจ้งเตือนและยืนยันการดำเนินการ
+                  </div>
+                  <h3 id="confirm-dialog-title" className="text-base sm:text-lg font-extrabold truncate">
+                    {confirmDialog.title}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isConfirmDialogBusy}
+                onClick={() => setConfirmDialog(null)}
+                aria-label="ปิดหน้าต่างยืนยัน"
+                className="rounded-full bg-white/20 hover:bg-white/30 disabled:opacity-50 p-1.5 text-white transition cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="rounded-2xl bg-rose-50/75 border border-rose-100 px-4 py-3.5 text-sm font-semibold text-slate-700 leading-relaxed">
+                {confirmDialog.message}
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={isConfirmDialogBusy}
+                  onClick={() => setConfirmDialog(null)}
+                  className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 px-4 py-2.5 text-sm font-bold text-slate-700 transition cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={isConfirmDialogBusy}
+                  onClick={async () => {
+                    setIsConfirmDialogBusy(true);
+                    try {
+                      await confirmDialog.onConfirm();
+                      setConfirmDialog(null);
+                    } finally {
+                      setIsConfirmDialogBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-red-600 hover:opacity-95 disabled:opacity-60 px-5 py-2.5 text-sm font-bold text-white shadow-md transition cursor-pointer"
+                >
+                  {isConfirmDialogBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                  <span>{confirmDialog.confirmLabel || 'ยืนยันการลบ'}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
