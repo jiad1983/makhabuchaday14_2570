@@ -55,6 +55,11 @@
     tieBreakNotes: initialState.tieBreakNotes || {},
     tieNoteDrafts: {},
     savingTieNoteId: null,
+    dharmaQuizConfigs: initialState.dharmaQuizConfigs || {},
+    dharmaQuizSheets: initialState.dharmaQuizSheets || {},
+    judgeDharmaModeByReg: {},
+    dharmaSheetDrafts: {},
+    dharmaBulkInputByReg: {},
     customCriteriaByComp: initialState.customCriteriaByComp || {},
 
     // UI State
@@ -232,6 +237,8 @@
     state.absentRegs = s.absentRegs || {};
     state.recusedJudges = s.recusedJudges || {};
     state.tieBreakNotes = s.tieBreakNotes || {};
+    state.dharmaQuizConfigs = s.dharmaQuizConfigs || {};
+    state.dharmaQuizSheets = s.dharmaQuizSheets || {};
     state.customCriteriaByComp = s.customCriteriaByComp || {};
     if (s.certNumberConfig && typeof s.certNumberConfig === 'object') {
       state.certNumberConfig = mergeClientCertConfig(s.certNumberConfig);
@@ -929,6 +936,436 @@
     };
   }
 
+  function normalizeDharmaChoice(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const upper = s.toUpperCase();
+    if (upper === 'A' || s === 'ก' || s === '1' || s === '๑') return 'A';
+    if (upper === 'B' || s === 'ข' || s === '2' || s === '๒') return 'B';
+    if (upper === 'C' || s === 'ค' || s === '3' || s === '๓') return 'C';
+    if (upper === 'D' || s === 'ง' || s === '4' || s === '๔') return 'D';
+    return '';
+  }
+
+  function getDharmaChoiceLabels(style) {
+    if (style === 'num') return { A: '1', B: '2', C: '3', D: '4' };
+    return { A: 'ก', B: 'ข', C: 'ค', D: 'ง' };
+  }
+
+  function getResolvedDharmaConfig(level) {
+    const raw = (state.dharmaQuizConfigs && state.dharmaQuizConfigs['comp-7__' + level]) || null;
+    const qRaw = Number(raw && raw.questionCount);
+    const questionCount = Number.isFinite(qRaw) && qRaw >= 1 ? Math.min(100, Math.round(qRaw)) : 50;
+    const defPts = Number((100 / questionCount).toFixed(2));
+    const pRaw = Number(raw && raw.pointsPerQuestion);
+    const pointsPerQuestion = Number.isFinite(pRaw) && pRaw > 0 ? Number(Math.min(100, pRaw).toFixed(2)) : defPts;
+    const choiceStyle = raw && raw.choiceStyle === 'num' ? 'num' : 'thai';
+    const rawKey = Array.isArray(raw && raw.answerKey) ? raw.answerKey : [];
+    const answerKey = [];
+    for (let i = 0; i < questionCount; i += 1) {
+      answerKey.push(normalizeDharmaChoice(rawKey[i] || ''));
+    }
+    return {
+      questionCount: questionCount,
+      pointsPerQuestion: pointsPerQuestion,
+      choiceStyle: choiceStyle,
+      answerKey: answerKey,
+      answerKeyConfiguredCount: raw && typeof raw.answerKeyConfiguredCount === 'number'
+        ? raw.answerKeyConfiguredCount
+        : answerKey.filter(Boolean).length,
+      updatedAt: (raw && raw.updatedAt) || '',
+      updatedBy: (raw && raw.updatedBy) || '',
+    };
+  }
+
+  function parseDharmaAnswerString(rawText, qCount) {
+    const out = [];
+    for (let i = 0; i < qCount; i += 1) out.push('');
+    const chars = String(rawText || '').replace(/[^กขคงABCDabcd1-4๑-๔]/g, '');
+    for (let i = 0; i < qCount && i < chars.length; i += 1) {
+      out[i] = normalizeDharmaChoice(chars[i]);
+    }
+    return out;
+  }
+
+  function answersToBulkString(answers, style, qCount) {
+    const labels = getDharmaChoiceLabels(style);
+    const out = [];
+    for (let i = 0; i < qCount; i += 1) {
+      const c = normalizeDharmaChoice(answers && answers[i]);
+      out.push(c ? labels[c] : '-');
+    }
+    return out.join('');
+  }
+
+  function gradeDharmaQuizPreview(cfg, rawAnswers) {
+    let correctCount = 0;
+    let answeredCount = 0;
+    for (let i = 0; i < cfg.questionCount; i += 1) {
+      const a = normalizeDharmaChoice(rawAnswers && rawAnswers[i]);
+      if (a) answeredCount += 1;
+      const k = normalizeDharmaChoice(cfg.answerKey && cfg.answerKey[i]);
+      if (k && a === k) correctCount += 1;
+    }
+    const score = Number(Math.min(100, correctCount * cfg.pointsPerQuestion).toFixed(2));
+    return { correctCount: correctCount, answeredCount: answeredCount, score: score };
+  }
+
+  function renderDharmaBubbleGridHtml(opts) {
+    const qCount = opts.questionCount || 50;
+    const style = opts.choiceStyle || 'thai';
+    const labels = getDharmaChoiceLabels(style);
+    const answers = opts.answers || [];
+    const answerKey = opts.answerKey || null;
+    const disabled = Boolean(opts.disabled);
+    const dataPrefix = opts.dataAttr || 'data-dharma-q';
+    const colSize = 10;
+    const numCols = Math.ceil(qCount / colSize);
+    const cols = [];
+    for (let c = 0; c < numCols; c += 1) {
+      const start = c * colSize;
+      const end = Math.min(qCount, start + colSize);
+      const rows = [];
+      for (let i = start; i < end; i += 1) {
+        const chosen = normalizeDharmaChoice(answers[i]);
+        const keyChoice = answerKey ? normalizeDharmaChoice(answerKey[i]) : '';
+        const btns = ['A', 'B', 'C', 'D'].map(function (code) {
+          const isSel = chosen === code;
+          let styleStr = 'width:26px;height:26px;border-radius:999px;border:1px solid #cbd5e1;background:#fff;color:#475569;font-size:11.5px;font-weight:700;cursor:' + (disabled ? 'not-allowed' : 'pointer') + ';';
+          if (isSel) {
+            if (keyChoice) {
+              styleStr = (chosen === keyChoice)
+                ? 'width:26px;height:26px;border-radius:999px;border:1px solid #059669;background:#059669;color:#fff;font-size:11.5px;font-weight:800;cursor:' + (disabled ? 'not-allowed' : 'pointer') + ';'
+                : 'width:26px;height:26px;border-radius:999px;border:1px solid #e11d48;background:#e11d48;color:#fff;font-size:11.5px;font-weight:800;cursor:' + (disabled ? 'not-allowed' : 'pointer') + ';';
+            } else {
+              styleStr = 'width:26px;height:26px;border-radius:999px;border:1px solid #0284c7;background:#0284c7;color:#fff;font-size:11.5px;font-weight:800;cursor:' + (disabled ? 'not-allowed' : 'pointer') + ';';
+            }
+          } else if (keyChoice && chosen && chosen !== keyChoice && code === keyChoice) {
+            styleStr = 'width:26px;height:26px;border-radius:999px;border:1.5px dashed #10b981;background:#ecfdf5;color:#047857;font-size:11.5px;font-weight:800;cursor:' + (disabled ? 'not-allowed' : 'pointer') + ';';
+          }
+          return '<button type="button" class="dharma-bubble-btn" ' + dataPrefix + '="' + i + '" data-choice="' + code + '"' + (disabled ? ' disabled' : '') + ' style="' + styleStr + '">' + esc(labels[code]) + '</button>';
+        }).join('');
+        rows.push(
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:4px;padding:3px 4px;border-bottom:1px solid #f1f5f9;">' +
+            '<span style="font-size:11.5px;font-weight:700;color:#475569;min-width:24px;text-align:right;">' + (i + 1) + '.</span>' +
+            '<div style="display:flex;gap:3px;">' + btns + '</div>' +
+          '</div>'
+        );
+      }
+      cols.push(
+        '<div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:6px;">' +
+          '<div style="font-size:11px;font-weight:800;color:#0f172a;text-align:center;background:#f8fafc;border-radius:6px;padding:3px 0;margin-bottom:4px;">ข้อ ' + (start + 1) + '–' + end + '</div>' +
+          rows.join('') +
+        '</div>'
+      );
+    }
+    return '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:8px;">' + cols.join('') + '</div>';
+  }
+
+  function printBlankDharmaAnswerSheet(level) {
+    const cfg = getResolvedDharmaConfig(level);
+    const labels = getDharmaChoiceLabels(cfg.choiceStyle);
+    const qCount = cfg.questionCount;
+    const perCol = qCount <= 50 ? 25 : 25;
+    const numCols = Math.ceil(qCount / perCol);
+    const colsHtml = [];
+    for (let c = 0; c < numCols; c += 1) {
+      const start = c * perCol;
+      const end = Math.min(qCount, start + perCol);
+      const rows = [];
+      for (let i = start; i < end; i += 1) {
+        rows.push(
+          '<tr>' +
+            '<td style="border:1px solid #94a3b8;padding:3px 6px;text-align:right;font-weight:700;width:28px;">' + (i + 1) + '</td>' +
+            ['A', 'B', 'C', 'D'].map(function (code) {
+              return '<td style="border:1px solid #94a3b8;padding:3px 6px;text-align:center;width:30px;"><span style="display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border:1.2px solid #334155;border-radius:999px;font-size:10px;font-weight:700;">' + esc(labels[code]) + '</span></td>';
+            }).join('') +
+          '</tr>'
+        );
+      }
+      colsHtml.push(
+        '<table style="border-collapse:collapse;font-size:11px;flex:1;">' +
+          '<thead><tr style="background:#f1f5f9;"><th style="border:1px solid #94a3b8;padding:3px;">ข้อ</th>' +
+          ['A', 'B', 'C', 'D'].map(function (c2) { return '<th style="border:1px solid #94a3b8;padding:3px;">' + esc(labels[c2]) + '</th>'; }).join('') +
+          '</tr></thead><tbody>' + rows.join('') + '</tbody>' +
+        '</table>'
+      );
+    }
+    const html =
+      '<div style="width:210mm;min-height:297mm;background:#fff;padding:16px 22px;">' +
+        '<div style="text-align:center;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:10px;">' +
+          '<div style="font-size:16px;font-weight:800;">กระดาษคำตอบ กิจกรรมตอบปัญหาธรรมะ (' + qCount + ' ข้อ)</div>' +
+          '<div style="font-size:13px;font-weight:700;margin-top:2px;">ระดับ: ' + esc(level) + ' • ข้อละ ' + cfg.pointsPerQuestion + ' คะแนน (คะแนนเต็ม ' + (qCount * cfg.pointsPerQuestion).toFixed(2) + ')</div>' +
+          '<div style="font-size:11.5px;color:#475569;margin-top:2px;">' + esc(state.eventMeta.titleTh || '') + ' • ' + esc(state.eventMeta.dateTh || '') + '</div>' +
+        '</div>' +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;margin-bottom:12px;border:1px solid #cbd5e1;padding:10px;border-radius:8px;">' +
+          '<div>โรงเรียน: .......................................................................</div>' +
+          '<div>รหัสทีม / หมายเลข: ..................................................</div>' +
+          '<div>ผู้เข้าแข่งขัน 1: ............................................................</div>' +
+          '<div>ผู้เข้าแข่งขัน 2: ............................................................</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:10px;align-items:flex-start;">' + colsHtml.join('') + '</div>' +
+        '<div style="margin-top:12px;font-size:11px;color:#475569;display:flex;justify-content:space-between;">' +
+          '<span>คำชี้แจง: ให้ระบาย/กากบาททับตัวเลือกที่ถูกต้องที่สุดเพียงข้อเดียว</span>' +
+          '<span>สำหรับกรรมการ: ได้คะแนน ............... / ' + (qCount * cfg.pointsPerQuestion).toFixed(2) + '</span>' +
+        '</div>' +
+      '</div>';
+    openPreview('กระดาษคำตอบตอบปัญหาธรรมะ (' + qCount + ' ข้อ)', html, 'A4 portrait');
+  }
+
+  function openDharmaConfigModal(level, onSaved) {
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    let draft = getResolvedDharmaConfig(level);
+    let bulkText = answersToBulkString(draft.answerKey, draft.choiceStyle, draft.questionCount);
+
+    function renderModal() {
+      const labels = getDharmaChoiceLabels(draft.choiceStyle);
+      const maxTotal = Number((draft.questionCount * draft.pointsPerQuestion).toFixed(2));
+      const keyFilled = draft.answerKey.filter(Boolean).length;
+      mc.innerHTML =
+        '<div class="modal-backdrop z-results" id="dharmaCfgBackdrop">' +
+          '<div class="modal-box wide" style="display:flex;flex-direction:column;">' +
+            '<div class="modal-header" style="background:linear-gradient(to right,#0284c7,#0f766e);color:#fff;">' +
+              '<div><strong>📋 ตั้งค่ากระดาษคำตอบและเฉลย (ตอบปัญหาธรรมะ)</strong><div style="font-size:12px;opacity:0.9;">ระดับ: ' + esc(level) + '</div></div>' +
+              '<button type="button" class="btn btn-outline btn-xs" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);" id="btnCloseDharmaCfgX">✕</button>' +
+            '</div>' +
+            '<div class="modal-body stack" style="overflow-y:auto;flex:1;">' +
+              '<div class="card-compact row-wrap" style="background:#f8fafc;gap:12px;align-items:flex-end;">' +
+                '<div>' +
+                  '<label class="field-label">จำนวนข้อสอบ</label>' +
+                  '<div class="row-wrap" style="gap:6px;">' +
+                    '<button type="button" class="btn btn-xs ' + (draft.questionCount === 50 ? 'btn-sky' : 'btn-outline') + '" id="btnDharmaPreset50">50 ข้อ</button>' +
+                    '<button type="button" class="btn btn-xs ' + (draft.questionCount === 100 ? 'btn-sky' : 'btn-outline') + '" id="btnDharmaPreset100">100 ข้อ</button>' +
+                    '<input type="number" min="1" max="100" id="inpDharmaQCount" class="input" style="width:76px;text-align:center;" value="' + draft.questionCount + '" />' +
+                  '</div>' +
+                '</div>' +
+                '<div>' +
+                  '<label class="field-label">คะแนนต่อข้อ</label>' +
+                  '<input type="number" min="0.01" max="100" step="0.01" id="inpDharmaPts" class="input" style="width:92px;text-align:center;" value="' + draft.pointsPerQuestion + '" />' +
+                '</div>' +
+                '<div>' +
+                  '<label class="field-label">รูปแบบตัวเลือก</label>' +
+                  '<select id="selDharmaChoiceStyle" class="select" style="width:auto;">' +
+                    '<option value="thai"' + (draft.choiceStyle === 'thai' ? ' selected' : '') + '>ก ข ค ง</option>' +
+                    '<option value="num"' + (draft.choiceStyle === 'num' ? ' selected' : '') + '>1 2 3 4</option>' +
+                  '</select>' +
+                '</div>' +
+                '<div style="font-size:12px;font-weight:700;color:' + (maxTotal > 100 ? '#be123c' : '#047857') + ';">' +
+                  'คะแนนเต็มรวม: ' + maxTotal.toFixed(2) + ' / 100 • เฉลยแล้ว ' + keyFilled + '/' + draft.questionCount + ' ข้อ' +
+                '</div>' +
+              '</div>' +
+              '<div class="stack-sm">' +
+                '<label class="field-label">⚡ พิมพ์/วางเฉลยรวดเดียว (เช่น ' + labels.A + labels.B + labels.C + labels.D + '...)</label>' +
+                '<div class="row-wrap" style="gap:8px;">' +
+                  '<input type="text" class="input" id="inpDharmaKeyBulk" style="flex:1;min-width:240px;font-family:monospace;letter-spacing:1.5px;" value="' + esc(bulkText) + '" placeholder="พิมพ์ กขคง หรือ 1234 ต่อกันได้ทันที" />' +
+                  '<button type="button" class="btn btn-rose btn-xs" id="btnDharmaKeyClear">ล้างเฉลย</button>' +
+                '</div>' +
+              '</div>' +
+              '<div id="dharmaCfgGridWrap">' +
+                renderDharmaBubbleGridHtml({ questionCount: draft.questionCount, choiceStyle: draft.choiceStyle, answers: draft.answerKey, dataAttr: 'data-cfg-q' }) +
+              '</div>' +
+            '</div>' +
+            '<div style="padding:14px 20px;border-top:1px solid #e2e8f0;background:#f8fafc;display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;">' +
+              '<button type="button" class="btn btn-outline btn-sm" id="btnDharmaCfgPrintBlank">🖨 พิมพ์กระดาษคำตอบเปล่า</button>' +
+              '<div class="row-wrap">' +
+                '<button type="button" class="btn btn-outline btn-sm" id="btnCancelDharmaCfg">ยกเลิก</button>' +
+                '<button type="button" class="btn btn-primary btn-sm" id="btnSaveDharmaCfg">💾 บันทึกกระดาษคำตอบและเฉลย</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+
+      const close = function () { mc.innerHTML = ''; };
+      document.getElementById('dharmaCfgBackdrop').onclick = function (e) { if (e.target.id === 'dharmaCfgBackdrop') close(); };
+      document.getElementById('btnCloseDharmaCfgX').onclick = close;
+      document.getElementById('btnCancelDharmaCfg').onclick = close;
+      document.getElementById('btnDharmaCfgPrintBlank').onclick = function () { printBlankDharmaAnswerSheet(level); };
+      const applyQCount = function (nextQ) {
+        const q = Math.max(1, Math.min(100, Number(nextQ) || 50));
+        const nextKey = [];
+        for (let i = 0; i < q; i += 1) nextKey.push(draft.answerKey[i] || '');
+        draft = Object.assign({}, draft, {
+          questionCount: q,
+          pointsPerQuestion: Number((100 / q).toFixed(2)),
+          answerKey: nextKey,
+        });
+        bulkText = answersToBulkString(draft.answerKey, draft.choiceStyle, draft.questionCount);
+        renderModal();
+      };
+      document.getElementById('btnDharmaPreset50').onclick = function () { applyQCount(50); };
+      document.getElementById('btnDharmaPreset100').onclick = function () { applyQCount(100); };
+      document.getElementById('inpDharmaQCount').onchange = function (e) { applyQCount(e.target.value); };
+      document.getElementById('inpDharmaPts').onchange = function (e) {
+        const p = Number(e.target.value);
+        if (Number.isFinite(p) && p > 0) {
+          draft.pointsPerQuestion = Number(Math.min(100, p).toFixed(2));
+          renderModal();
+        }
+      };
+      document.getElementById('selDharmaChoiceStyle').onchange = function (e) {
+        draft.choiceStyle = e.target.value === 'num' ? 'num' : 'thai';
+        bulkText = answersToBulkString(draft.answerKey, draft.choiceStyle, draft.questionCount);
+        renderModal();
+      };
+      document.getElementById('inpDharmaKeyBulk').oninput = function (e) {
+        bulkText = e.target.value;
+        draft.answerKey = parseDharmaAnswerString(bulkText, draft.questionCount);
+        const gridEl = document.getElementById('dharmaCfgGridWrap');
+        if (gridEl) {
+          gridEl.innerHTML = renderDharmaBubbleGridHtml({ questionCount: draft.questionCount, choiceStyle: draft.choiceStyle, answers: draft.answerKey, dataAttr: 'data-cfg-q' });
+          bindGridClicks();
+        }
+      };
+      document.getElementById('btnDharmaKeyClear').onclick = function () {
+        draft.answerKey = draft.answerKey.map(function () { return ''; });
+        bulkText = '';
+        renderModal();
+      };
+      function bindGridClicks() {
+        mc.querySelectorAll('.dharma-bubble-btn[data-cfg-q]').forEach(function (btn) {
+          btn.onclick = function () {
+            const idx = Number(btn.getAttribute('data-cfg-q'));
+            const ch = btn.getAttribute('data-choice') || '';
+            draft.answerKey[idx] = draft.answerKey[idx] === ch ? '' : ch;
+            bulkText = answersToBulkString(draft.answerKey, draft.choiceStyle, draft.questionCount);
+            renderModal();
+          };
+        });
+      }
+      bindGridClicks();
+      document.getElementById('btnSaveDharmaCfg').onclick = async function () {
+        if (draft.questionCount * draft.pointsPerQuestion > 100.001) {
+          showToast('คะแนนเต็มรวม (' + (draft.questionCount * draft.pointsPerQuestion).toFixed(2) + ') ต้องไม่เกิน 100 คะแนน', 'error');
+          return;
+        }
+        const btn = document.getElementById('btnSaveDharmaCfg');
+        btn.disabled = true;
+        try {
+          const res = await apiCall('save_dharma_quiz_config', {
+            level: level,
+            questionCount: draft.questionCount,
+            pointsPerQuestion: draft.pointsPerQuestion,
+            choiceStyle: draft.choiceStyle,
+            answerKey: draft.answerKey,
+          });
+          close();
+          showToast(res.message || 'บันทึกกระดาษคำตอบและเฉลยเรียบร้อยแล้ว');
+          if (typeof onSaved === 'function') onSaved();
+          renderAll();
+        } catch (err) {
+          btn.disabled = false;
+          showToast(err.message, 'error');
+        }
+      };
+    }
+    renderModal();
+  }
+
+  function openAdminDharmaGradeModal(regId, onSaved) {
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    const reg = state.registrations.find(function (r) { return r.id === regId; });
+    if (!reg) return;
+    const sch = getSchool(reg.schoolId);
+    const cfg = getResolvedDharmaConfig(reg.level);
+    const existingSheet = state.dharmaQuizSheets && state.dharmaQuizSheets[reg.id];
+    const levelJudges = state.judges.filter(function (j) {
+      return j.competitionId === 'comp-7' && String(j.level || '').trim() === String(reg.level || '').trim();
+    });
+    let answers = [];
+    for (let i = 0; i < cfg.questionCount; i += 1) {
+      answers.push(normalizeDharmaChoice(existingSheet && existingSheet.answers ? existingSheet.answers[i] : ''));
+    }
+    let bulkText = answersToBulkString(answers, cfg.choiceStyle, cfg.questionCount);
+    let graderJudgeId = (existingSheet && existingSheet.gradedByJudgeId) || (levelJudges[0] ? levelJudges[0].id : 'admin');
+    const isApproved = Boolean(state.evalMeta['comp-7__' + reg.level] && state.evalMeta['comp-7__' + reg.level].approved);
+
+    function renderModal() {
+      const labels = getDharmaChoiceLabels(cfg.choiceStyle);
+      const preview = gradeDharmaQuizPreview(cfg, answers);
+      mc.innerHTML =
+        '<div class="modal-backdrop z-results" id="dharmaAdminGradeBackdrop">' +
+          '<div class="modal-box wide" style="display:flex;flex-direction:column;">' +
+            '<div class="modal-header" style="background:linear-gradient(to right,#0284c7,#4f46e5);color:#fff;">' +
+              '<div><strong>📝 ตรวจกระดาษคำตอบ: ' + esc(sch ? sch.name : '-') + '</strong><div style="font-size:12px;opacity:0.9;">' + esc((reg.students || []).map(function (s) { return s.name; }).join(', ')) + ' • ' + esc(reg.level) + '</div></div>' +
+              '<button type="button" class="btn btn-outline btn-xs" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);" id="btnCloseAdminDharmaX">✕</button>' +
+            '</div>' +
+            '<div class="modal-body stack" style="overflow-y:auto;flex:1;">' +
+              (cfg.answerKeyConfiguredCount === 0
+                ? '<div class="card-compact" style="background:#fff1f2;border-color:#fda4af;color:#9f1239;font-weight:700;">⚠️ ยังไม่ได้ตั้งค่าเฉลยสำหรับระดับชั้นนี้ กรุณากดปุ่ม &quot;ตั้งค่ากระดาษคำตอบและเฉลย&quot; ก่อนตรวจ</div>'
+                : '') +
+              '<div class="row-wrap" style="gap:10px;align-items:center;">' +
+                '<div style="flex:1;min-width:220px;"><label class="field-label">คีย์คำตอบรวดเดียว (' + labels.A + '/' + labels.B + '/' + labels.C + '/' + labels.D + ')</label><input type="text" class="input" id="inpAdminDharmaBulk" style="font-family:monospace;letter-spacing:1.5px;" value="' + esc(bulkText) + '"' + (isApproved ? ' disabled' : '') + ' /></div>' +
+                (levelJudges.length > 0
+                  ? '<div><label class="field-label">ผู้ตรวจบันทึก</label><select class="select" id="selAdminDharmaGrader"' + (isApproved ? ' disabled' : '') + '>' +
+                      levelJudges.map(function (j) { return '<option value="' + esc(j.id) + '"' + (j.id === graderJudgeId ? ' selected' : '') + '>' + esc(j.name) + '</option>'; }).join('') +
+                    '</select></div>'
+                  : '') +
+              '</div>' +
+              '<div id="adminDharmaGridWrap">' +
+                renderDharmaBubbleGridHtml({ questionCount: cfg.questionCount, choiceStyle: cfg.choiceStyle, answers: answers, answerKey: cfg.answerKey, disabled: isApproved, dataAttr: 'data-ag-q' }) +
+              '</div>' +
+              '<div class="card-compact row-between" style="background:#f0f9ff;border-color:#bae6fd;color:#0c4a6e;font-weight:700;">' +
+                '<span>ตอบแล้ว ' + preview.answeredCount + '/' + cfg.questionCount + ' ข้อ • ถูก <span style="color:#047857;">' + preview.correctCount + '</span> ข้อ (ข้อละ ' + cfg.pointsPerQuestion + ')</span>' +
+                '<span style="font-size:15px;color:#047857;">คะแนนอัตโนมัติ: ' + preview.score.toFixed(2) + ' คะแนน</span>' +
+              '</div>' +
+            '</div>' +
+            '<div style="padding:14px 20px;border-top:1px solid #e2e8f0;background:#f8fafc;display:flex;justify-content:flex-end;gap:10px;">' +
+              '<button type="button" class="btn btn-outline btn-sm" id="btnCancelAdminDharma">ปิด</button>' +
+              (!isApproved
+                ? '<button type="button" class="btn btn-primary btn-sm" id="btnSaveAdminDharmaGrade"' + (cfg.answerKeyConfiguredCount === 0 ? ' disabled' : '') + '>✓ ตรวจและบันทึกคะแนน (' + preview.score.toFixed(2) + ')</button>'
+                : '') +
+            '</div>' +
+          '</div>' +
+        '</div>';
+
+      const close = function () { mc.innerHTML = ''; };
+      document.getElementById('dharmaAdminGradeBackdrop').onclick = function (e) { if (e.target.id === 'dharmaAdminGradeBackdrop') close(); };
+      document.getElementById('btnCloseAdminDharmaX').onclick = close;
+      document.getElementById('btnCancelAdminDharma').onclick = close;
+      if (document.getElementById('selAdminDharmaGrader')) {
+        document.getElementById('selAdminDharmaGrader').onchange = function (e) { graderJudgeId = e.target.value; };
+      }
+      document.getElementById('inpAdminDharmaBulk').oninput = function (e) {
+        bulkText = e.target.value;
+        answers = parseDharmaAnswerString(bulkText, cfg.questionCount);
+        renderModal();
+      };
+      mc.querySelectorAll('.dharma-bubble-btn[data-ag-q]').forEach(function (btn) {
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-ag-q'));
+          const ch = btn.getAttribute('data-choice') || '';
+          answers[idx] = answers[idx] === ch ? '' : ch;
+          bulkText = answersToBulkString(answers, cfg.choiceStyle, cfg.questionCount);
+          renderModal();
+        };
+      });
+      if (document.getElementById('btnSaveAdminDharmaGrade')) {
+        document.getElementById('btnSaveAdminDharmaGrade').onclick = async function () {
+          const btn = document.getElementById('btnSaveAdminDharmaGrade');
+          btn.disabled = true;
+          try {
+            const res = await apiCall('grade_dharma_quiz_sheet', {
+              registrationId: reg.id,
+              answers: answers,
+              graderJudgeId: graderJudgeId,
+            });
+            delete state.scoreEntryDrafts[reg.id];
+            close();
+            showToast(res.message || 'ตรวจกระดาษคำตอบเรียบร้อยแล้ว');
+            if (typeof onSaved === 'function') onSaved();
+            renderAll();
+          } catch (err) {
+            btn.disabled = false;
+            showToast(err.message, 'error');
+          }
+        };
+      }
+    }
+    renderModal();
+  }
+
   function buildCompetitionRankedList(compId, level) {
     const normalizedLevel = String(level || '').trim();
     const levelRegs = state.registrations.filter(function (r) {
@@ -938,20 +1375,6 @@
     const isDharmaQuiz = compId === 'comp-7';
 
     if (!isTwoRound) {
-      let dharmaChairmanIds = null;
-      if (isDharmaQuiz) {
-        dharmaChairmanIds = {};
-        state.judges.forEach(function (j) {
-          if (
-            j.competitionId === compId &&
-            String(j.level || '').trim() === normalizedLevel &&
-            isChairmanJudgePosition(j.position)
-          ) {
-            dharmaChairmanIds[j.id] = true;
-          }
-        });
-      }
-
       const sorted = levelRegs
         .map(function (reg, idx) {
           const isAbsent = Boolean(state.absentRegs[reg.id]);
@@ -960,7 +1383,6 @@
           const filteredJudgeScores = {};
           Object.keys(rawScores).forEach(function (jid) {
             if (excludedForReg[jid]) return;
-            if (dharmaChairmanIds && !dharmaChairmanIds[jid]) return;
             filteredJudgeScores[jid] = rawScores[jid];
           });
 
@@ -968,11 +1390,11 @@
           let hasScore = false;
           if (!isAbsent) {
             if (isDharmaQuiz) {
-              const chairmanVals = Object.keys(filteredJudgeScores)
+              const vals = Object.keys(filteredJudgeScores)
                 .map(function (jid) { return filteredJudgeScores[jid]; })
                 .filter(function (v) { return typeof v === 'number' && !Number.isNaN(v); });
-              if (chairmanVals.length > 0) {
-                entryScore = Number(chairmanVals[0].toFixed(2));
+              if (vals.length > 0) {
+                entryScore = Number(vals[0].toFixed(2));
                 hasScore = true;
               }
             } else {
@@ -1442,23 +1864,33 @@
     const jdg = getCurrentJudge();
     if (!jdg) return;
     const isTwoRound = isTwoRoundComp(jdg.competitionId);
+    const isDharmaQuiz = jdg.competitionId === 'comp-7';
     const activeRound = roundOverride || state.judgeScoringRound || 'qualifying';
     const criteriaList = getCriteria(jdg.competitionId);
     const draft = {};
+    const dharmaDrafts = {};
+    const dharmaBulk = {};
+    const dharmaCfg = isDharmaQuiz ? getResolvedDharmaConfig(jdg.level) : null;
     state.registrations
       .filter(function (r) { return r.competitionId === jdg.competitionId && r.level === jdg.level; })
       .forEach(function (r) {
         const hasRoundStore = Boolean(state.roundScores[r.id] || state.roundScoreCriteriaDetails[r.id]);
+        const regScoreObj = state.scores[r.id] || {};
+        const dharmaFirstKey = isDharmaQuiz ? Object.keys(regScoreObj)[0] : '';
         const existingDetail = isTwoRound
           ? ((state.roundScoreCriteriaDetails[r.id] && state.roundScoreCriteriaDetails[r.id][activeRound] && state.roundScoreCriteriaDetails[r.id][activeRound][jdg.id])
             || (activeRound === 'qualifying' && !hasRoundStore && state.scoreCriteriaDetails[r.id] ? state.scoreCriteriaDetails[r.id][jdg.id] : null))
-          : ((state.scoreCriteriaDetails[r.id] && state.scoreCriteriaDetails[r.id][jdg.id]) || null);
+          : (isDharmaQuiz
+              ? ((state.scoreCriteriaDetails[r.id] && state.scoreCriteriaDetails[r.id][jdg.id]) || (dharmaFirstKey && state.scoreCriteriaDetails[r.id] && state.scoreCriteriaDetails[r.id][dharmaFirstKey]) || null)
+              : ((state.scoreCriteriaDetails[r.id] && state.scoreCriteriaDetails[r.id][jdg.id]) || null));
         const existingTotal = isTwoRound
           ? ((state.roundScores[r.id] && state.roundScores[r.id][activeRound] ? state.roundScores[r.id][activeRound][jdg.id] : undefined)
             !== undefined
               ? state.roundScores[r.id][activeRound][jdg.id]
               : (activeRound === 'qualifying' && !hasRoundStore && state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined))
-          : (state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined);
+          : (isDharmaQuiz
+              ? (regScoreObj[jdg.id] !== undefined ? regScoreObj[jdg.id] : (dharmaFirstKey ? regScoreObj[dharmaFirstKey] : undefined))
+              : regScoreObj[jdg.id]);
         const row = {};
         criteriaList.forEach(function (c, idx) {
           if (existingDetail && existingDetail[c.key] !== undefined) {
@@ -1470,8 +1902,21 @@
           }
         });
         draft[r.id] = row;
+        if (isDharmaQuiz && dharmaCfg) {
+          const savedSheet = state.dharmaQuizSheets && state.dharmaQuizSheets[r.id];
+          const ansArr = [];
+          for (let i = 0; i < dharmaCfg.questionCount; i += 1) {
+            ansArr.push(normalizeDharmaChoice(savedSheet && savedSheet.answers ? savedSheet.answers[i] : ''));
+          }
+          dharmaDrafts[r.id] = ansArr;
+          dharmaBulk[r.id] = answersToBulkString(ansArr, dharmaCfg.choiceStyle, dharmaCfg.questionCount);
+        }
       });
     state.draftCriteriaScores = draft;
+    if (isDharmaQuiz) {
+      state.dharmaSheetDrafts = dharmaDrafts;
+      state.dharmaBulkInputByReg = dharmaBulk;
+    }
   }
 
   async function doLogout() {
@@ -1503,17 +1948,17 @@
       }, 0);
     };
     const firstLineLen = getCardVisibleLength(lines[0] || '');
-    const schoolFontSizePx = firstLineLen <= 26 ? 15 : (firstLineLen <= 36 ? 13.8 : 12.6);
+    const schoolFontSizePx = firstLineLen <= 26 ? 14.2 : (firstLineLen <= 36 ? 13.0 : 12.0);
     if (!hasQrFooter) {
-      if (estimateLines(36) <= 6) return { fontSizePx: 14.5, lineHeight: 1.32, rowGapPx: 3, padding: '9px 14px', schoolFontSizePx: schoolFontSizePx };
-      if (estimateLines(40) <= 8) return { fontSizePx: 13.5, lineHeight: 1.28, rowGapPx: 2.5, padding: '8px 13px', schoolFontSizePx: schoolFontSizePx };
-      if (estimateLines(44) <= 10) return { fontSizePx: 12.4, lineHeight: 1.25, rowGapPx: 2, padding: '7px 12px', schoolFontSizePx: schoolFontSizePx };
-      return { fontSizePx: 11.4, lineHeight: 1.22, rowGapPx: 2, padding: '6px 10px', schoolFontSizePx: schoolFontSizePx };
+      if (estimateLines(36) <= 6) return { fontSizePx: 13.6, lineHeight: 1.28, rowGapPx: 2.5, padding: '8px 13px', schoolFontSizePx: schoolFontSizePx };
+      if (estimateLines(40) <= 8) return { fontSizePx: 12.6, lineHeight: 1.25, rowGapPx: 2, padding: '7px 12px', schoolFontSizePx: schoolFontSizePx };
+      if (estimateLines(44) <= 10) return { fontSizePx: 11.8, lineHeight: 1.22, rowGapPx: 2, padding: '6px 11px', schoolFontSizePx: schoolFontSizePx };
+      return { fontSizePx: 10.8, lineHeight: 1.2, rowGapPx: 1.5, padding: '5px 10px', schoolFontSizePx: schoolFontSizePx };
     }
-    if (estimateLines(36) <= 6) return { fontSizePx: 12.8, lineHeight: 1.26, rowGapPx: 2, padding: '6px 12px', schoolFontSizePx: schoolFontSizePx };
-    if (estimateLines(40) <= 8) return { fontSizePx: 11.8, lineHeight: 1.23, rowGapPx: 2, padding: '5px 11px', schoolFontSizePx: schoolFontSizePx };
-    if (estimateLines(44) <= 10) return { fontSizePx: 10.8, lineHeight: 1.2, rowGapPx: 1.5, padding: '5px 10px', schoolFontSizePx: schoolFontSizePx };
-    return { fontSizePx: 10.0, lineHeight: 1.18, rowGapPx: 1.5, padding: '4px 9px', schoolFontSizePx: schoolFontSizePx };
+    if (estimateLines(36) <= 6) return { fontSizePx: 12.0, lineHeight: 1.24, rowGapPx: 1.5, padding: '5px 11px', schoolFontSizePx: schoolFontSizePx };
+    if (estimateLines(40) <= 8) return { fontSizePx: 11.2, lineHeight: 1.21, rowGapPx: 1.5, padding: '4.5px 10px', schoolFontSizePx: schoolFontSizePx };
+    if (estimateLines(44) <= 10) return { fontSizePx: 10.4, lineHeight: 1.18, rowGapPx: 1.5, padding: '4px 9px', schoolFontSizePx: schoolFontSizePx };
+    return { fontSizePx: 9.8, lineHeight: 1.16, rowGapPx: 1.5, padding: '4px 8px', schoolFontSizePx: schoolFontSizePx };
   }
 
   function openPreview(title, bodyHtml, pageSizeCss) {
@@ -1537,7 +1982,7 @@
     const bgUrl = safeImg(state.backgrounds.studentCardBgUrl);
     const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
     const logoImgHtml = logoUrl
-      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:14mm;max-width:34mm;width:auto;object-fit:contain;margin:0 auto 2px;" />'
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11mm;max-width:32mm;width:auto;object-fit:contain;margin:0 auto 1px;" />'
       : '';
     const cards = [];
     filtered.forEach(function (reg) {
@@ -1562,42 +2007,42 @@
           true
         );
         cards.push(
-          '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:6px 11px 5px;display:flex;flex-direction:column;gap:2.5px;position:relative;overflow:hidden;">' +
+          '<div class="card-item" style="width:100mm;height:140mm;' + bgFallback + 'border-radius:12px;padding:5px 10px 5px;display:flex;flex-direction:column;gap:2px;position:relative;overflow:hidden;">' +
             bgImgHtml +
-            '<div style="position:relative;z-index:1;text-align:center;padding:1px 2px;flex-shrink:0;">' +
+            '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:2.5px;text-align:center;padding:1px 2px;flex-shrink:0;">' +
               logoImgHtml +
-              '<div style="font-size:16.5px;font-weight:800;color:#78350f;line-height:1.2;paint-order:stroke fill;-webkit-text-stroke:3.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>' +
-              '<div style="font-size:11.8px;font-weight:800;color:#b45309;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-              '<div style="font-size:11.8px;font-weight:800;color:#92400e;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+              '<div style="font-size:15.5px;font-weight:800;color:#78350f;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>' +
+              '<div style="font-size:11px;font-weight:800;color:#b45309;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+              '<div style="font-size:11px;font-weight:800;color:#92400e;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
             '</div>' +
-            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;">' +
-              '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
+            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;">' +
+              '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;flex-shrink:0;max-width:100%;">' +
                 '<div style="display:flex;justify-content:center;flex-shrink:0;">' +
-                  '<div style="width:37mm;height:46mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
+                  '<div style="width:33mm;height:40mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
                     (photo ? '<img src="' + esc(photo) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#94a3b8;text-align:center;">รูปภาพนักเรียน<br/>(คนที่ ' + (idx + 1) + ')</span>') +
                   '</div>' +
                 '</div>' +
-                '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#d97706 0%,#b45309 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(st.name) + '</div>' +
+                '<div style="align-self:center;font-size:13px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#d97706 0%,#b45309 100%);border:none;border-radius:8px;padding:2px 12px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(st.name) + '</div>' +
               '</div>' +
               '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
-                '<div style="text-align:center;font-size:' + boxMetrics.schoolFontSizePx + 'px;font-weight:800;color:#78350f;line-height:1.22;">' + esc(sch ? sch.name : '-') + '</div>' +
+                '<div style="text-align:center;font-size:' + boxMetrics.schoolFontSizePx + 'px;font-weight:800;color:#78350f;line-height:1.2;">' + esc(sch ? sch.name : '-') + '</div>' +
                 '<div><strong style="color:#78350f;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
                 '<div><strong style="color:#78350f;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
                 '<div><strong style="color:#78350f;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
                 '<div><strong style="color:#78350f;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#78350f;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
-            '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0;flex-shrink:0;">' +
-              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:18mm;height:18mm;margin:0 auto;" />' : '') +
-              '<div style="font-size:11px;font-weight:800;color:#78350f;line-height:1.25;margin-top:2px;paint-order:stroke fill;-webkit-text-stroke:3px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
-              '<div style="font-size:10.5px;font-weight:800;color:#92400e;line-height:1.25;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>' +
+            '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;text-align:center;padding:1px 0;flex-shrink:0;">' +
+              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:16mm;height:16mm;margin:0 auto;" />' : '') +
+              '<div style="font-size:10.8px;font-weight:800;color:#78350f;line-height:1.38;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.4px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
+              '<div style="font-size:10.2px;font-weight:800;color:#92400e;line-height:1.38;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>' +
             '</div>' +
           '</div>'
         );
       });
     });
     const is4 = layoutMode === '4-up';
-    openPreview('บัตรประจำตัวผู้เข้าแข่งขัน (' + (is4 ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง' : '148.5 x 105 มม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '105mm 148.5mm portrait');
+    openPreview('บัตรประจำตัวผู้เข้าแข่งขัน (' + (is4 ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '100mm 140mm portrait');
   }
 
   function printCoachCards(targetSchoolId, targetCompId, layoutMode) {
@@ -1613,7 +2058,7 @@
     const bgUrl = safeImg(state.backgrounds.coachCardBgUrl);
     const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
     const logoImgHtml = logoUrl
-      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:14mm;max-width:34mm;width:auto;object-fit:contain;margin:0 auto 2px;" />'
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11mm;max-width:32mm;width:auto;object-fit:contain;margin:0 auto 1px;" />'
       : '';
     const cards = [];
     filtered.forEach(function (reg) {
@@ -1639,42 +2084,42 @@
           true
         );
         cards.push(
-          '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:6px 11px 5px;display:flex;flex-direction:column;gap:2.5px;position:relative;overflow:hidden;">' +
+          '<div class="card-item" style="width:100mm;height:140mm;' + bgFallback + 'border-radius:12px;padding:5px 10px 5px;display:flex;flex-direction:column;gap:2px;position:relative;overflow:hidden;">' +
             bgImgHtml +
-            '<div style="position:relative;z-index:1;text-align:center;padding:1px 2px;flex-shrink:0;">' +
+            '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:2.5px;text-align:center;padding:1px 2px;flex-shrink:0;">' +
               logoImgHtml +
-              '<div style="font-size:16.5px;font-weight:800;color:#064e3b;line-height:1.2;paint-order:stroke fill;-webkit-text-stroke:3.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>' +
-              '<div style="font-size:11.8px;font-weight:800;color:#047857;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-              '<div style="font-size:11.8px;font-weight:800;color:#059669;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+              '<div style="font-size:15.5px;font-weight:800;color:#064e3b;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>' +
+              '<div style="font-size:11px;font-weight:800;color:#047857;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+              '<div style="font-size:11px;font-weight:800;color:#059669;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
             '</div>' +
-            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;">' +
-              '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
+            '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;">' +
+              '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;flex-shrink:0;max-width:100%;">' +
                 '<div style="display:flex;justify-content:center;flex-shrink:0;">' +
-                  '<div style="width:37mm;height:46mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
+                  '<div style="width:33mm;height:40mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
                     (cPhoto ? '<img src="' + esc(cPhoto) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#64748b;text-align:center;">รูปภาพครูผู้ฝึกสอน<br/>(คนที่ ' + (idx + 1) + ')</span>') +
                   '</div>' +
                 '</div>' +
-                '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#059669 0%,#047857 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(cName) + '</div>' +
-                '<div style="font-size:11.8px;font-weight:800;color:#064e3b;line-height:1.2;text-align:center;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;flex-shrink:0;">ครูผู้ฝึกสอน</div>' +
+                '<div style="align-self:center;font-size:13px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#059669 0%,#047857 100%);border:none;border-radius:8px;padding:2px 12px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(cName) + '</div>' +
+                '<div style="font-size:11.2px;font-weight:800;color:#064e3b;line-height:1.3;text-align:center;paint-order:stroke fill;-webkit-text-stroke:2.4px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;flex-shrink:0;">ครูผู้ฝึกสอน</div>' +
               '</div>' +
               '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
-                '<div style="text-align:center;font-size:' + boxMetrics.schoolFontSizePx + 'px;font-weight:800;color:#064e3b;line-height:1.22;">' + esc(sch ? sch.name : '-') + '</div>' +
+                '<div style="text-align:center;font-size:' + boxMetrics.schoolFontSizePx + 'px;font-weight:800;color:#064e3b;line-height:1.2;">' + esc(sch ? sch.name : '-') + '</div>' +
                 '<div><strong style="color:#064e3b;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
                 '<div><strong style="color:#064e3b;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
                 '<div><strong style="color:#064e3b;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
                 '<div><strong style="color:#064e3b;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#064e3b;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
-            '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0;flex-shrink:0;">' +
-              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:18mm;height:18mm;margin:0 auto;" />' : '') +
-              '<div style="font-size:11px;font-weight:800;color:#064e3b;line-height:1.25;margin-top:2px;paint-order:stroke fill;-webkit-text-stroke:3px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
+            '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;text-align:center;padding:1px 0;flex-shrink:0;">' +
+              (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:16mm;height:16mm;margin:0 auto;" />' : '') +
+              '<div style="font-size:10.8px;font-weight:800;color:#064e3b;line-height:1.38;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.4px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">' + esc(reg.id) + '</span></div>' +
             '</div>' +
           '</div>'
         );
       });
     });
     const is4 = layoutMode === '4-up';
-    openPreview('บัตรประจำตัวครูผู้ฝึกสอน (' + (is4 ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง' : '148.5 x 105 มม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '105mm 148.5mm portrait');
+    openPreview('บัตรประจำตัวครูผู้ฝึกสอน (' + (is4 ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '100mm 140mm portrait');
   }
 
   function printJudgeCards(targetJudges, layoutMode) {
@@ -1685,7 +2130,7 @@
     const bgUrl = safeImg(state.backgrounds.judgeCardBgUrl);
     const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
     const logoImgHtml = logoUrl
-      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:14mm;max-width:34mm;width:auto;object-fit:contain;margin:0 auto 2px;" />'
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11mm;max-width:32mm;width:auto;object-fit:contain;margin:0 auto 1px;" />'
       : '';
     const cards = targetJudges.map(function (jdg) {
       const comp = getComp(jdg.competitionId);
@@ -1695,6 +2140,7 @@
         ? '<img src="' + esc(bgUrl) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:0;pointer-events:none;" />'
         : '';
       const photo = safeImg(jdg.photoUrl);
+      const qrDataUrl = (jdg.qrToken && P.getJudgeQrDataUrl) ? P.getJudgeQrDataUrl(jdg.qrToken, 220) : '';
       const boxMetrics = getCardDetailsBoxMetrics(
         [
           'ตำแหน่ง: ' + (jdg.position || ''),
@@ -1703,26 +2149,25 @@
           'สถานที่: ' + (sched.venue || ''),
           'วันที่: 17 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
         ],
-        false
+        Boolean(qrDataUrl)
       );
-      const qrDataUrl = (jdg.qrToken && P.getJudgeQrDataUrl) ? P.getJudgeQrDataUrl(jdg.qrToken, 220) : '';
       return (
-        '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:6px 11px 5px;display:flex;flex-direction:column;gap:2.5px;position:relative;overflow:hidden;">' +
+        '<div class="card-item" style="width:100mm;height:140mm;' + bgFallback + 'border-radius:12px;padding:5px 10px 5px;display:flex;flex-direction:column;gap:2px;position:relative;overflow:hidden;">' +
           bgImgHtml +
-          '<div style="position:relative;z-index:1;text-align:center;padding:1px 2px;flex-shrink:0;">' +
+          '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:2.5px;text-align:center;padding:1px 2px;flex-shrink:0;">' +
             logoImgHtml +
-            '<div style="font-size:16.5px;font-weight:800;color:#0c4a6e;line-height:1.2;paint-order:stroke fill;-webkit-text-stroke:3.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>' +
-            '<div style="font-size:11.8px;font-weight:800;color:#0369a1;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-            '<div style="font-size:11.8px;font-weight:800;color:#0284c7;line-height:1.22;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+            '<div style="font-size:15.5px;font-weight:800;color:#0c4a6e;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>' +
+            '<div style="font-size:11px;font-weight:800;color:#0369a1;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+            '<div style="font-size:11px;font-weight:800;color:#0284c7;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
           '</div>' +
-          '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;">' +
-            '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
+          '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;">' +
+            '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;flex-shrink:0;max-width:100%;">' +
               '<div style="display:flex;justify-content:center;flex-shrink:0;">' +
-                '<div style="width:37mm;height:46mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
+                '<div style="width:33mm;height:40mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.78);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
                   (photo ? '<img src="' + esc(photo) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#64748b;text-align:center;">รูปภาพกรรมการ</span>') +
                 '</div>' +
               '</div>' +
-              '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#0284c7 0%,#1d4ed8 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(jdg.name) + '</div>' +
+              '<div style="align-self:center;font-size:13px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#0284c7 0%,#1d4ed8 100%);border:none;border-radius:8px;padding:2px 12px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(jdg.name) + '</div>' +
             '</div>' +
             '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
               '<div><strong style="color:#0c4a6e;">ตำแหน่ง:</strong> ' + esc(jdg.position) + '</div>' +
@@ -1733,18 +2178,18 @@
             '</div>' +
           '</div>' +
           (qrDataUrl
-            ? '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:0;flex-shrink:0;">' +
+            ? '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;text-align:center;padding:1px 0;flex-shrink:0;">' +
                 '<div style="background:rgba(255,255,255,0.96);border-radius:6px;padding:2px;box-shadow:0 1px 4px rgba(15,23,42,0.12);">' +
-                  '<img src="' + qrDataUrl + '" alt="QR เข้าสู่ระบบกรรมการ" style="display:block;width:16.5mm;height:16.5mm;margin:0 auto;" />' +
+                  '<img src="' + qrDataUrl + '" alt="QR เข้าสู่ระบบกรรมการ" style="display:block;width:15.5mm;height:15.5mm;margin:0 auto;" />' +
                 '</div>' +
-                '<div style="font-size:9.8px;font-weight:800;color:#0c4a6e;line-height:1.25;margin-top:2px;paint-order:stroke fill;-webkit-text-stroke:2.5px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)</div>' +
+                '<div style="font-size:9.6px;font-weight:800;color:#0c4a6e;line-height:1.38;margin-top:1px;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)</div>' +
               '</div>'
-            : '<div style="position:relative;z-index:1;text-align:center;font-size:9.5px;font-weight:700;color:#0369a1;line-height:1.2;padding-top:2px;text-shadow:0 0 4px rgba(255,255,255,0.95);flex-shrink:0;">คณะกรรมการตัดสินการแข่งขัน</div>') +
+            : '<div style="position:relative;z-index:1;text-align:center;font-size:9.5px;font-weight:700;color:#0369a1;line-height:1.38;padding-top:2px;text-shadow:0 0 4px rgba(255,255,255,0.95);flex-shrink:0;">คณะกรรมการตัดสินการแข่งขัน</div>') +
         '</div>'
       );
     });
     const is4 = layoutMode === '4-up';
-    openPreview('บัตรประจำตัวกรรมการตัดสิน (' + (is4 ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง' : '148.5 x 105 มม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '105mm 148.5mm portrait');
+    openPreview('บัตรประจำตัวกรรมการตัดสิน (' + (is4 ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '100mm 140mm portrait');
   }
 
   function printCertificates(certsList, docTitle) {
@@ -1784,10 +2229,10 @@
     function resolveCertTheme(cert) {
       const num = String(cert.certNumber || '');
       const inferred = cert.certType || (
-        (num.indexOf('_นร_') !== -1 || num.indexOf('_ผข_') !== -1) ? 'student'
-          : (num.indexOf('_คฝ_') !== -1) ? 'coach'
-          : (num.indexOf('_ผอ_') !== -1) ? 'director'
-          : (num.indexOf('_รร_') !== -1) ? 'school'
+        (num.indexOf('.นร.') !== -1 || num.indexOf('.ผข.') !== -1 || num.indexOf('_นร_') !== -1 || num.indexOf('_ผข_') !== -1) ? 'student'
+          : (num.indexOf('.คฝ.') !== -1 || num.indexOf('_คฝ_') !== -1) ? 'coach'
+          : (num.indexOf('.ผอ.') !== -1 || num.indexOf('_ผอ_') !== -1) ? 'director'
+          : (num.indexOf('.รร.') !== -1 || num.indexOf('_รร_') !== -1) ? 'school'
           : 'judge'
       );
       if (inferred === 'student') return { line1: '#1e3a8a', line2: '#1e40af', line3: '#0f172a', num: '#0f172a' };
@@ -1831,7 +2276,7 @@
       return (
         '<div class="page-break" style="width:297mm;height:210mm;' + bgFallback + 'padding:16mm;position:relative;overflow:hidden;display:flex;justify-content:center;">' +
           bgImgHtml +
-          (cert.certNumber ? '<div style="position:absolute;top:4cm;right:1cm;z-index:1;font-size:10pt;font-weight:600;color:' + certTheme.num + ';text-align:right;">' + esc(cert.certNumber) + '</div>' : '') +
+          (cert.certNumber ? '<div style="position:absolute;top:4cm;right:1cm;z-index:1;font-size:10pt;font-weight:400;color:' + certTheme.num + ';text-align:right;">' + esc(cert.certNumber) + '</div>' : '') +
           '<div style="position:absolute;top:' + (typeof cert.centerTopCm === 'number' ? cert.centerTopCm : 7.3) + 'cm;left:0;right:0;width:100%;z-index:1;padding:0 36px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:' + containerGapPx + 'px;">' +
             '<div style="font-size:' + line1Pt + 'pt;font-weight:700;color:' + certTheme.line1 + ';line-height:' + line12Lh + ';">' + esc(cert.line1Name) + '</div>' +
             (String(cert.line2Position || '').trim() ? '<div style="font-size:' + line2Pt + 'pt;font-weight:700;color:' + certTheme.line2 + ';line-height:' + line12Lh + ';">' + esc(cert.line2Position) + '</div>' : '') +
@@ -2391,9 +2836,7 @@
             return j.competitionId === comp.id && String(j.level || '').trim() === lvl.trim();
           });
           const isDharmaQuiz = comp.id === 'comp-7';
-          const scoreJudges = isDharmaQuiz
-            ? levelJudges.filter(function (j) { return isChairmanJudgePosition(j.position); })
-            : levelJudges;
+          const scoreJudges = levelJudges;
           if (regs.length === 0 && levelJudges.length === 0) return;
           const rankedList = buildCompetitionRankedList(comp.id, lvl);
           const rankByRegId = {};
@@ -3544,18 +3987,7 @@
       btn.onclick = function () {
         const r = state.registrations.find(function (x) { return x.id === btn.getAttribute('data-id'); });
         if (!r) return;
-        state.regForm = {
-          editingId: r.id,
-          schoolId: r.schoolId,
-          competitionId: r.competitionId,
-          level: r.level,
-          students: (r.students || []).map(function (s) { return { name: s.name || '', photoUrl: s.photoUrl || '' }; }),
-          coaches: (r.coaches || []).map(function (c) { return typeof c === 'string' ? { name: c, photoUrl: '' } : { name: c.name || '', photoUrl: c.photoUrl || '' }; }),
-          qualifyingSong: r.qualifyingSong || '',
-          finalSong: r.finalSong || '',
-        };
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        renderAll();
+        openCompManageEditModal(r);
       };
     });
 
@@ -3948,9 +4380,9 @@
       main.innerHTML =
         '<div class="stack">' +
           '<div class="card row-between">' +
-            '<div><h2 style="margin:0;">🪪 พิมพ์บัตรกรรมการตัดสิน (14.85 x 10.5 ซม.)</h2></div>' +
+            '<div><h2 style="margin:0;">🪪 พิมพ์บัตรกรรมการตัดสิน (10 x 14 ซม. แนวตั้ง)</h2></div>' +
             '<div class="row-wrap">' +
-              '<select class="select" style="width:auto;" id="cardLayoutSel"><option value="4-up"' + (state.cardPrintLayout === '4-up' ? ' selected' : '') + '>4 ใบ / แผ่น A4</option><option value="1-up"' + (state.cardPrintLayout === '1-up' ? ' selected' : '') + '>1 ใบ / หน้า</option></select>' +
+              '<select class="select" style="width:auto;" id="cardLayoutSel"><option value="4-up"' + (state.cardPrintLayout === '4-up' ? ' selected' : '') + '>4 ใบ / แผ่น A4</option><option value="1-up"' + (state.cardPrintLayout === '1-up' ? ' selected' : '') + '>1 ใบ / หน้า (10×14 ซม.)</option></select>' +
               '<button type="button" class="btn btn-sky" id="btnPrintAllJdgCards">🖨 พิมพ์บัตรกรรมการ (' + targetJudges.length + ' ท่าน)</button>' +
             '</div>' +
           '</div>' +
@@ -3964,11 +4396,11 @@
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">🪪 ' + (kind === 'student' ? 'พิมพ์บัตรประจำตัวผู้เข้าแข่งขัน' : 'พิมพ์บัตรประจำตัวครูผู้ฝึกสอน') + '</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ขนาดบัตร 14.85 x 10.5 ซม. (4 ต่อ 1 หรือ 1 ต่อ 1)</p></div>' +
+          '<div><h2 style="margin:0;">🪪 ' + (kind === 'student' ? 'พิมพ์บัตรประจำตัวผู้เข้าแข่งขัน' : 'พิมพ์บัตรประจำตัวครูผู้ฝึกสอน') + '</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ขนาดบัตร 10 x 14 ซม. แนวตั้ง (4 ต่อ 1 แผ่น A4 หรือ 1 ต่อ 1)</p></div>' +
           '<div class="row-wrap">' +
             (isAdminOrManager ? '<select class="select" style="width:auto;" id="cardSchSel"><option value="all">ทุกโรงเรียน</option>' + state.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + (schId === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') + '</select>' : '') +
             '<select class="select" style="width:auto;" id="cardCompSel"><option value="all">ทุกกิจกรรม</option>' + state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (state.selectedCompFilter === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select>' +
-            '<select class="select" style="width:auto;" id="cardLayoutSel"><option value="4-up"' + (state.cardPrintLayout === '4-up' ? ' selected' : '') + '>4 ใบ / แผ่น A4</option><option value="1-up"' + (state.cardPrintLayout === '1-up' ? ' selected' : '') + '>1 ใบ / หน้า</option></select>' +
+            '<select class="select" style="width:auto;" id="cardLayoutSel"><option value="4-up"' + (state.cardPrintLayout === '4-up' ? ' selected' : '') + '>4 ใบ / แผ่น A4</option><option value="1-up"' + (state.cardPrintLayout === '1-up' ? ' selected' : '') + '>1 ใบ / หน้า (10×14 ซม.)</option></select>' +
             '<button type="button" class="btn btn-primary" id="btnPrintCards">🖨 พิมพ์บัตรทั้งหมด</button>' +
           '</div>' +
         '</div>' +
@@ -4774,8 +5206,10 @@
   function openCompManageEditModal(reg) {
     if (!reg) return;
     const role = state.authSession.role;
-    if (role !== 'admin' && role !== 'manager' && role !== 'registrar') return;
+    const isOwnSchool = role === 'school' && reg.schoolId === state.authSession.schoolId;
+    if (role !== 'admin' && role !== 'manager' && role !== 'registrar' && !isOwnSchool) return;
     const isRegistrar = role === 'registrar';
+    const hideSchoolPicker = isRegistrar || isOwnSchool;
     const mc = document.getElementById('modalContainer');
     if (!mc) return;
 
@@ -4869,7 +5303,7 @@
             '<div class="modal-body">' +
               '<form id="cmEditModalForm" class="stack">' +
                 '<div class="grid-2">' +
-                  (!isRegistrar
+                  (!hideSchoolPicker
                     ? '<div style="grid-column:1 / -1;"><label class="field-label">โรงเรียนที่สมัคร</label><select class="select" id="cmEditSchSel">' +
                         state.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + (s.id === draft.schoolId ? ' selected' : '') + '>[' + esc(s.schoolCode) + '] ' + esc(s.name) + '</option>'; }).join('') +
                       '</select></div>'
@@ -5079,6 +5513,468 @@
     }
 
     renderEditModal();
+  }
+
+  function openAdminSchoolEditModal(sch) {
+    if (!sch) return;
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    mc.innerHTML =
+      '<div class="modal-backdrop" id="admSchModalBackdrop">' +
+        '<div class="modal-box" style="max-width:640px;">' +
+          '<div class="modal-header">' +
+            '<div><div style="font-weight:800;font-size:16px;">✏ แก้ไขข้อมูลโรงเรียน</div><div style="font-size:12px;color:#d1fae5;">[' + esc(sch.schoolCode) + '] ' + esc(sch.name) + '</div></div>' +
+            '<button type="button" class="btn btn-rose btn-sm" id="btnCloseAdmSchModal">✕ ปิด</button>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            '<form id="admSchModalForm" class="stack">' +
+              '<div class="grid-2">' +
+                '<div><label class="field-label">รหัสสถานศึกษา (User) *</label><input type="text" class="input" id="mSchCode" value="' + esc(sch.schoolCode) + '" required /></div>' +
+                '<div><label class="field-label">ชื่อโรงเรียน *</label><input type="text" class="input" id="mSchName" value="' + esc(sch.name) + '" required /></div>' +
+                '<div><label class="field-label">ชื่อผู้อำนวยการ *</label><input type="text" class="input" id="mSchDir" value="' + esc(sch.director) + '" required /></div>' +
+                '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="mSchPhone" value="' + esc(sch.phone || '') + '" /></div>' +
+                '<div><label class="field-label">ตำบล</label><input type="text" class="input" id="mSchSubdistrict" value="' + esc(sch.subdistrict || '') + '" /></div>' +
+                '<div><label class="field-label">อำเภอ</label><input type="text" class="input" id="mSchDistrict" value="' + esc(sch.district || '') + '" /></div>' +
+                '<div><label class="field-label">จังหวัด</label><input type="text" class="input" id="mSchProvince" value="' + esc(sch.province || '') + '" /></div>' +
+                '<div><label class="field-label">รหัสไปรษณีย์ (5 หลัก)</label><input type="text" class="input" id="mSchPostal" inputmode="numeric" maxlength="5" value="' + esc(sch.postalCode || '') + '" /></div>' +
+                '<div style="grid-column:1 / -1;"><label class="field-label">รหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)</label><input type="password" class="input" id="mSchPass" placeholder="ระบุเฉพาะกรณีต้องการเปลี่ยนรหัสผ่าน" /></div>' +
+              '</div>' +
+              '<div class="row-between" style="justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                '<button type="button" class="btn btn-outline btn-sm" id="btnCancelAdmSchModal">ยกเลิก</button>' +
+                '<button type="submit" class="btn btn-primary btn-sm">✓ บันทึกการแก้ไข</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.getElementById('admSchModalBackdrop').onclick = function (e) { if (e.target.id === 'admSchModalBackdrop') mc.innerHTML = ''; };
+    document.getElementById('btnCloseAdmSchModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('btnCancelAdmSchModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('mSchPostal').oninput = function (e) { e.target.value = String(e.target.value || '').replace(/\D/g, '').slice(0, 5); };
+    document.getElementById('admSchModalForm').onsubmit = async function (e) {
+      e.preventDefault();
+      const postalCode = document.getElementById('mSchPostal').value.trim();
+      if (postalCode && !/^\d{5}$/.test(postalCode)) {
+        showToast('รหัสไปรษณีย์ต้องเป็นตัวเลข 5 หลัก', 'error');
+        document.getElementById('mSchPostal').focus();
+        return;
+      }
+      try {
+        const res = await apiCall('save_admin_school', {
+          id: sch.id,
+          schoolCode: document.getElementById('mSchCode').value,
+          name: document.getElementById('mSchName').value,
+          director: document.getElementById('mSchDir').value,
+          phone: document.getElementById('mSchPhone').value,
+          subdistrict: document.getElementById('mSchSubdistrict').value,
+          district: document.getElementById('mSchDistrict').value,
+          province: document.getElementById('mSchProvince').value,
+          postalCode: postalCode,
+          password: document.getElementById('mSchPass').value,
+        });
+        mc.innerHTML = '';
+        showToast(res.message || 'แก้ไขข้อมูลโรงเรียนเรียบร้อยแล้ว');
+        renderAll();
+      } catch (err) { showToast(err.message, 'error'); }
+    };
+  }
+
+  function openAdminJudgeEditModal(j) {
+    if (!j) return;
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    const initialPhotoUrl = j.photoUrl || '';
+    const draft = {
+      id: j.id,
+      username: j.username || '',
+      password: '',
+      pin: '',
+      name: j.name || '',
+      position: j.position || 'กรรมการตัดสิน',
+      competitionId: j.competitionId || (state.competitions[0] ? state.competitions[0].id : ''),
+      level: j.level || '',
+      schoolId: j.schoolId || '',
+      photoUrl: initialPhotoUrl,
+    };
+    function closeJdgModal() {
+      if (draft.photoUrl && draft.photoUrl !== initialPhotoUrl) cleanupDraftUploads([draft.photoUrl]);
+      mc.innerHTML = '';
+    }
+    function renderJdgModal() {
+      const cObj = getComp(draft.competitionId) || state.competitions[0];
+      if (cObj.levels.indexOf(draft.level) === -1) draft.level = cObj.levels[0] || '';
+      mc.innerHTML =
+        '<div class="modal-backdrop" id="admJdgModalBackdrop">' +
+          '<div class="modal-box" style="max-width:680px;">' +
+            '<div class="modal-header" style="background:linear-gradient(135deg,#0284c7,#4338ca);">' +
+              '<div><div style="font-weight:800;font-size:16px;">✏ แก้ไขข้อมูลกรรมการตัดสิน</div><div style="font-size:12px;color:#e0f2fe;">' + esc(j.name) + ' (' + esc(j.username) + ')</div></div>' +
+              '<button type="button" class="btn btn-rose btn-sm" id="btnCloseAdmJdgModal">✕ ปิด</button>' +
+            '</div>' +
+            '<div class="modal-body">' +
+              '<form id="admJdgModalForm" class="stack">' +
+                '<div class="grid-2">' +
+                  '<div><label class="field-label">Username *</label><input type="text" class="input" id="mJdgUser" value="' + esc(draft.username) + '" required /></div>' +
+                  '<div><label class="field-label">รหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)</label><input type="password" class="input" id="mJdgPass" value="' + esc(draft.password) + '" /></div>' +
+                  '<div><label class="field-label">PIN สแกน QR 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label><input type="text" inputmode="numeric" maxlength="6" class="input" id="mJdgPin" value="' + esc(draft.pin) + '" placeholder="เช่น 1234" /></div>' +
+                  '<div><label class="field-label">ชื่อ-นามสกุลกรรมการ *</label><input type="text" class="input" id="mJdgName" value="' + esc(draft.name) + '" required /></div>' +
+                  '<div><label class="field-label">ตำแหน่ง</label><select class="select" id="mJdgPos">' +
+                    '<option value="ประธานกรรมการตัดสิน"' + (draft.position === 'ประธานกรรมการตัดสิน' ? ' selected' : '') + '>ประธานกรรมการตัดสิน</option>' +
+                    '<option value="กรรมการตัดสิน"' + (draft.position !== 'ประธานกรรมการตัดสิน' ? ' selected' : '') + '>กรรมการตัดสิน</option>' +
+                  '</select></div>' +
+                  '<div><label class="field-label">กิจกรรมที่รับผิดชอบ</label><select class="select" id="mJdgComp">' +
+                    state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (draft.competitionId === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') +
+                  '</select></div>' +
+                  '<div><label class="field-label">ระดับชั้น</label><select class="select" id="mJdgLvl">' +
+                    cObj.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (draft.level === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') +
+                  '</select></div>' +
+                  '<div><label class="field-label">สังกัดโรงเรียน (ถ้ามี)</label><select class="select" id="mJdgSchool"><option value="">-- ไม่ระบุสังกัดโรงเรียน --</option>' +
+                    state.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + (draft.schoolId === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') +
+                  '</select></div>' +
+                '</div>' +
+                '<div class="card-compact row-between" style="background:#f8fafc;">' +
+                  '<div class="row-wrap">' +
+                    (safeImg(draft.photoUrl) ? '<img src="' + safeImg(draft.photoUrl) + '" style="width:44px;height:44px;border-radius:10px;object-fit:cover;border:1px solid #cbd5e1;" />' : '<span style="font-size:12px;color:#64748b;">ยังไม่มีรูปถ่ายกรรมการ</span>') +
+                    '<label class="btn btn-outline btn-xs" style="cursor:pointer;">📷 ' + (draft.photoUrl ? 'เปลี่ยนรูปถ่าย' : 'อัปโหลดรูปถ่าย') + '<input type="file" accept="image/*" class="hidden" id="mJdgPhotoFile" /></label>' +
+                    (draft.photoUrl ? '<button type="button" class="btn btn-rose btn-xs" id="btnClearMJdgPhoto">ลบรูป</button>' : '') +
+                  '</div>' +
+                '</div>' +
+                '<div class="row-between" style="justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                  '<button type="button" class="btn btn-outline btn-sm" id="btnCancelAdmJdgModal">ยกเลิก</button>' +
+                  '<button type="submit" class="btn btn-sky btn-sm">✓ บันทึกการแก้ไข</button>' +
+                '</div>' +
+              '</form>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      document.getElementById('admJdgModalBackdrop').onclick = function (e) { if (e.target.id === 'admJdgModalBackdrop') closeJdgModal(); };
+      document.getElementById('btnCloseAdmJdgModal').onclick = closeJdgModal;
+      document.getElementById('btnCancelAdmJdgModal').onclick = closeJdgModal;
+      document.getElementById('mJdgUser').oninput = function (e) { draft.username = e.target.value; };
+      document.getElementById('mJdgPass').oninput = function (e) { draft.password = e.target.value; };
+      document.getElementById('mJdgPin').oninput = function (e) { draft.pin = normalizePinInputDigits(e.target.value); e.target.value = draft.pin; };
+      document.getElementById('mJdgName').oninput = function (e) { draft.name = e.target.value; };
+      document.getElementById('mJdgPos').onchange = function (e) { draft.position = e.target.value; };
+      document.getElementById('mJdgComp').onchange = function (e) { draft.competitionId = e.target.value; renderJdgModal(); };
+      document.getElementById('mJdgLvl').onchange = function (e) { draft.level = e.target.value; };
+      document.getElementById('mJdgSchool').onchange = function (e) { draft.schoolId = e.target.value; };
+      document.getElementById('mJdgPhotoFile').onchange = async function (e) {
+        const f = e.target.files && e.target.files[0]; if (!f) return;
+        try {
+          const prevDraft = draft.photoUrl !== initialPhotoUrl ? draft.photoUrl : '';
+          draft.photoUrl = await uploadImageFile(f, 'judges', 600, 0.85, prevDraft);
+          showToast('อัปโหลดรูปถ่ายกรรมการแล้ว');
+          renderJdgModal();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+      if (document.getElementById('btnClearMJdgPhoto')) {
+        document.getElementById('btnClearMJdgPhoto').onclick = function () {
+          if (draft.photoUrl && draft.photoUrl !== initialPhotoUrl) cleanupDraftUploads([draft.photoUrl]);
+          draft.photoUrl = '';
+          renderJdgModal();
+        };
+      }
+      document.getElementById('admJdgModalForm').onsubmit = async function (e) {
+        e.preventDefault();
+        const cleanPin = normalizePinInputDigits(draft.pin);
+        if (cleanPin && !/^\d{4,6}$/.test(cleanPin)) {
+          showToast('รหัส PIN สำหรับสแกน QR ต้องเป็นตัวเลข 4–6 หลัก', 'error');
+          document.getElementById('mJdgPin').focus();
+          return;
+        }
+        try {
+          const res = await apiCall('save_admin_judge', {
+            id: draft.id,
+            username: draft.username,
+            password: draft.password,
+            pin: cleanPin || undefined,
+            name: draft.name,
+            position: draft.position,
+            competitionId: draft.competitionId,
+            level: draft.level,
+            schoolId: draft.schoolId || '',
+            photoUrl: draft.photoUrl || '',
+          });
+          mc.innerHTML = '';
+          showToast(res.message || 'แก้ไขข้อมูลกรรมการเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+    renderJdgModal();
+  }
+
+  function openAdminAccountEditModal(kind, acc) {
+    if (!acc) return;
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    const isManager = kind === 'manager';
+    const title = isManager ? 'แก้ไขบัญชีผู้จัดการแข่งขัน' : 'แก้ไขบัญชีเจ้าหน้าที่ลงทะเบียน';
+    const action = isManager ? 'save_admin_manager' : 'save_admin_registrar';
+    const hdrGrad = isManager ? 'linear-gradient(135deg,#7c3aed,#9333ea)' : 'linear-gradient(135deg,#4f46e5,#2563eb)';
+    mc.innerHTML =
+      '<div class="modal-backdrop" id="admAccModalBackdrop">' +
+        '<div class="modal-box" style="max-width:480px;">' +
+          '<div class="modal-header" style="background:' + hdrGrad + ';">' +
+            '<div style="font-weight:800;font-size:16px;">✏ ' + title + '</div>' +
+            '<button type="button" class="btn btn-rose btn-sm" id="btnCloseAdmAccModal">✕ ปิด</button>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            '<form id="admAccModalForm" class="stack">' +
+              '<div><label class="field-label">Username *</label><input type="text" class="input" id="mAccUser" value="' + esc(acc.username) + '" required /></div>' +
+              '<div><label class="field-label">รหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)</label><input type="password" class="input" id="mAccPass" placeholder="อย่างน้อย 4 ตัวอักษร" /></div>' +
+              '<div><label class="field-label">ชื่อ-นามสกุล *</label><input type="text" class="input" id="mAccName" value="' + esc(acc.name) + '" required /></div>' +
+              '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อ</label><input type="text" class="input" id="mAccPhone" value="' + esc(acc.phone || '') + '" /></div>' +
+              '<div class="row-between" style="justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                '<button type="button" class="btn btn-outline btn-sm" id="btnCancelAdmAccModal">ยกเลิก</button>' +
+                '<button type="submit" class="btn btn-primary btn-sm">✓ บันทึกการแก้ไข</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.getElementById('admAccModalBackdrop').onclick = function (e) { if (e.target.id === 'admAccModalBackdrop') mc.innerHTML = ''; };
+    document.getElementById('btnCloseAdmAccModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('btnCancelAdmAccModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('admAccModalForm').onsubmit = async function (e) {
+      e.preventDefault();
+      try {
+        const res = await apiCall(action, {
+          id: acc.id,
+          username: document.getElementById('mAccUser').value,
+          password: document.getElementById('mAccPass').value,
+          name: document.getElementById('mAccName').value,
+          phone: document.getElementById('mAccPhone').value,
+        });
+        mc.innerHTML = '';
+        showToast(res.message || 'บันทึกการแก้ไขเรียบร้อยแล้ว');
+        renderAll();
+      } catch (err) { showToast(err.message, 'error'); }
+    };
+  }
+
+  function openAdminAnnouncementEditModal(item) {
+    if (!item) return;
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    const initialMediaUrl = item.mediaUrl || '';
+    const draft = {
+      id: item.id,
+      title: item.title || '',
+      description: item.description || '',
+      mediaType: item.mediaType === 'video' ? 'video' : 'image',
+      mediaUrl: initialMediaUrl,
+      visible: item.visible !== false,
+      uploading: false,
+      saving: false,
+    };
+    function closeAnnModal() {
+      if (draft.mediaUrl && draft.mediaUrl !== initialMediaUrl) cleanupDraftUploads([draft.mediaUrl]);
+      mc.innerHTML = '';
+    }
+    function renderAnnModal() {
+      mc.innerHTML =
+        '<div class="modal-backdrop" id="admAnnModalBackdrop">' +
+          '<div class="modal-box" style="max-width:640px;">' +
+            '<div class="modal-header" style="background:linear-gradient(135deg,#d97706,#ea580c);">' +
+              '<div style="font-weight:800;font-size:16px;">✏ แก้ไขรายการประกาศ</div>' +
+              '<button type="button" class="btn btn-rose btn-sm" id="btnCloseAdmAnnModal">✕ ปิด</button>' +
+            '</div>' +
+            '<div class="modal-body">' +
+              '<form id="admAnnModalForm" class="stack">' +
+                '<div><label class="field-label">หัวข้อประกาศ *</label><input type="text" class="input" id="mAnnTitle" maxlength="180" required value="' + esc(draft.title) + '" /></div>' +
+                '<div><label class="field-label">รายละเอียดเพิ่มเติม (ไม่บังคับ)</label><textarea class="input" id="mAnnDesc" rows="3" maxlength="600">' + esc(draft.description) + '</textarea></div>' +
+                '<div class="row-between"><span class="field-label" style="margin:0;">ประเภทสื่อ *</span><div class="row-wrap">' +
+                  '<button type="button" class="btn btn-xs ' + (draft.mediaType === 'image' ? 'btn-amber' : 'btn-outline') + '" id="btnMAnnImg">🖼 รูปภาพ</button>' +
+                  '<button type="button" class="btn btn-xs ' + (draft.mediaType === 'video' ? 'btn-sky' : 'btn-outline') + '" id="btnMAnnVid">🎬 วีดีโอ</button>' +
+                '</div></div>' +
+                (draft.mediaType === 'image'
+                  ? '<label class="btn btn-outline" style="justify-content:center;cursor:pointer;border-style:dashed;border-color:#f59e0b;background:#fffbeb;color:#92400e;">' +
+                      (draft.uploading ? '⏳ กำลังอัปโหลดภาพ...' : '⬆ อัปโหลดไฟล์รูปภาพใหม่ (PNG / JPG / WebP)') +
+                      '<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden" id="mAnnImgUpload" />' +
+                    '</label>'
+                  : '<label class="btn btn-outline" style="justify-content:center;cursor:pointer;border-style:dashed;border-color:#0284c7;background:#f0f9ff;color:#0369a1;">' +
+                      (draft.uploading ? '⏳ กำลังอัปโหลดวีดีโอ...' : '⬆ อัปโหลดไฟล์วีดีโอใหม่ (MP4 / WebM / MOV ไม่เกิน 50 MB)') +
+                      '<input type="file" accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v" class="hidden" id="mAnnVidUpload" />' +
+                    '</label>') +
+                '<div><label class="field-label">ลิงก์ URL สื่อ *</label><input type="text" class="input" id="mAnnUrl" value="' + esc(draft.mediaUrl) + '" /></div>' +
+                '<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:700;cursor:pointer;">' +
+                  '<input type="checkbox" id="mAnnVisible" ' + (draft.visible ? 'checked' : '') + ' />' +
+                  '<span>แสดงประกาศนี้บนหน้าแรก</span>' +
+                '</label>' +
+                '<div class="row-between" style="justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                  '<button type="button" class="btn btn-outline btn-sm" id="btnCancelAdmAnnModal">ยกเลิก</button>' +
+                  '<button type="submit" class="btn btn-amber btn-sm"' + (draft.uploading || draft.saving ? ' disabled' : '') + '>✓ บันทึกการแก้ไข</button>' +
+                '</div>' +
+              '</form>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      document.getElementById('admAnnModalBackdrop').onclick = function (e) { if (e.target.id === 'admAnnModalBackdrop') closeAnnModal(); };
+      document.getElementById('btnCloseAdmAnnModal').onclick = closeAnnModal;
+      document.getElementById('btnCancelAdmAnnModal').onclick = closeAnnModal;
+      document.getElementById('mAnnTitle').oninput = function (e) { draft.title = e.target.value; };
+      document.getElementById('mAnnDesc').oninput = function (e) { draft.description = e.target.value; };
+      document.getElementById('mAnnUrl').oninput = function (e) { draft.mediaUrl = e.target.value; };
+      document.getElementById('mAnnVisible').onchange = function (e) { draft.visible = Boolean(e.target.checked); };
+      document.getElementById('btnMAnnImg').onclick = function () {
+        if (draft.mediaType !== 'image') { draft.mediaType = 'image'; draft.mediaUrl = ''; renderAnnModal(); }
+      };
+      document.getElementById('btnMAnnVid').onclick = function () {
+        if (draft.mediaType !== 'video') { draft.mediaType = 'video'; draft.mediaUrl = ''; renderAnnModal(); }
+      };
+      if (document.getElementById('mAnnImgUpload')) {
+        document.getElementById('mAnnImgUpload').onchange = async function (e) {
+          const f = e.target.files && e.target.files[0]; if (!f) return;
+          draft.uploading = true; renderAnnModal();
+          try {
+            const prevDraft = draft.mediaUrl !== initialMediaUrl ? draft.mediaUrl : '';
+            draft.mediaUrl = await uploadImageFile(f, 'announcements', 1400, 0.88, prevDraft);
+            showToast('อัปโหลดไฟล์รูปภาพประกาศแล้ว');
+          } catch (err) { showToast(err.message, 'error'); }
+          finally { draft.uploading = false; renderAnnModal(); }
+        };
+      }
+      if (document.getElementById('mAnnVidUpload')) {
+        document.getElementById('mAnnVidUpload').onchange = async function (e) {
+          const f = e.target.files && e.target.files[0]; if (!f) return;
+          draft.uploading = true; renderAnnModal();
+          try {
+            const prevDraft = draft.mediaUrl !== initialMediaUrl ? draft.mediaUrl : '';
+            draft.mediaUrl = await uploadAnnouncementVideoFile(f, prevDraft);
+            showToast('อัปโหลดไฟล์วีดีโอประกาศแล้ว');
+          } catch (err) { showToast(err.message, 'error'); }
+          finally { draft.uploading = false; renderAnnModal(); }
+        };
+      }
+      document.getElementById('admAnnModalForm').onsubmit = async function (e) {
+        e.preventDefault();
+        if (!String(draft.title || '').trim()) { showToast('กรุณากรอกหัวข้อประกาศ', 'error'); return; }
+        if (!String(draft.mediaUrl || '').trim()) { showToast('กรุณาอัปโหลดไฟล์สื่อหรือระบุลิงก์ URL', 'error'); return; }
+        draft.saving = true; renderAnnModal();
+        try {
+          const res = await apiCall('save_announcement', {
+            id: draft.id,
+            title: String(draft.title).trim(),
+            description: String(draft.description || '').trim(),
+            mediaType: draft.mediaType,
+            mediaUrl: String(draft.mediaUrl).trim(),
+            visible: Boolean(draft.visible),
+          });
+          mc.innerHTML = '';
+          showToast(res.message || 'แก้ไขประกาศเรียบร้อยแล้ว');
+          renderAll();
+        } catch (err) {
+          draft.saving = false; renderAnnModal();
+          showToast(err.message, 'error');
+        }
+      };
+    }
+    renderAnnModal();
+  }
+
+  function openCriterionEditModal(comp, critList, idx) {
+    const target = critList[idx];
+    if (!comp || !target) return;
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    mc.innerHTML =
+      '<div class="modal-backdrop" id="critEditModalBackdrop">' +
+        '<div class="modal-box" style="max-width:480px;">' +
+          '<div class="modal-header">' +
+            '<div><div style="font-weight:800;font-size:16px;">✏ แก้ไขเกณฑ์การตัดสิน (ข้อที่ ' + (idx + 1) + ')</div><div style="font-size:12px;color:#d1fae5;">' + esc(comp.name) + '</div></div>' +
+            '<button type="button" class="btn btn-rose btn-sm" id="btnCloseCritEditModal">✕ ปิด</button>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            '<form id="critEditModalForm" class="stack">' +
+              '<div><label class="field-label">หัวข้อเกณฑ์การตัดสิน *</label><input type="text" class="input" id="mCritLabel" value="' + esc(target.label) + '" required /></div>' +
+              '<div><label class="field-label">คะแนนเต็ม *</label><input type="number" class="input" id="mCritMax" value="' + esc(target.max) + '" min="1" max="100" required /></div>' +
+              '<div class="row-between" style="justify-content:flex-end;gap:10px;padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                '<button type="button" class="btn btn-outline btn-sm" id="btnCancelCritEditModal">ยกเลิก</button>' +
+                '<button type="submit" class="btn btn-primary btn-sm">✓ บันทึกการแก้ไข</button>' +
+              '</div>' +
+            '</form>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.getElementById('critEditModalBackdrop').onclick = function (e) { if (e.target.id === 'critEditModalBackdrop') mc.innerHTML = ''; };
+    document.getElementById('btnCloseCritEditModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('btnCancelCritEditModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('critEditModalForm').onsubmit = async function (e) {
+      e.preventDefault();
+      const label = document.getElementById('mCritLabel').value.trim();
+      const max = Number(document.getElementById('mCritMax').value);
+      if (!label || !max || max <= 0) return;
+      const next = critList.slice();
+      next[idx] = { key: target.key, label: label, max: max };
+      try {
+        const res = await apiCall('save_criteria', { competitionId: comp.id, criteria: next });
+        mc.innerHTML = '';
+        showToast(res.message || 'แก้ไขเกณฑ์การตัดสินเรียบร้อยแล้ว');
+        renderAll();
+      } catch (err) { showToast(err.message, 'error'); }
+    };
+  }
+
+  function openCertOverrideEditModal(entry) {
+    if (!entry || !entry.registryKey) return;
+    const mc = document.getElementById('modalContainer');
+    if (!mc) return;
+    const schoolOrRole = entry.certType === 'judge' ? entry.roleLabel : (entry.schoolName || '-');
+    const activityText = entry.activityName ? (entry.activityName + (entry.levelName ? (' (' + entry.levelName + ')') : '')) : (entry.line3Activity || '-');
+    mc.innerHTML =
+      '<div class="modal-backdrop" id="certOvModalBackdrop">' +
+        '<div class="modal-box" style="max-width:500px;">' +
+          '<div class="modal-header" style="background:linear-gradient(135deg,#d97706,#ea580c);">' +
+            '<div><div style="font-weight:800;font-size:16px;">🏅 แก้ไขเลขที่เกียรติบัตร</div><div style="font-size:12px;color:#fef3c7;">' + esc(entry.recipientTypeLabel || '') + ' • ' + esc(entry.recipientName) + '</div></div>' +
+            '<button type="button" class="btn btn-rose btn-sm" id="btnCloseCertOvModal">✕ ปิด</button>' +
+          '</div>' +
+          '<div class="modal-body">' +
+            '<form id="certOvModalForm" class="stack">' +
+              '<div class="card-compact stack-sm" style="background:#f8fafc;font-size:12.5px;">' +
+                '<div><strong>ผู้รับ:</strong> ' + esc(entry.recipientName) + '</div>' +
+                '<div><strong>สังกัด / ตำแหน่ง:</strong> ' + esc(schoolOrRole) + '</div>' +
+                '<div><strong>รายการ:</strong> ' + esc(activityText) + '</div>' +
+                '<div><strong>เลขที่อัตโนมัติ:</strong> <span style="font-weight:400;">' + esc(entry.autoCertNumber || entry.certNumber) + '</span></div>' +
+              '</div>' +
+              '<div>' +
+                '<div class="row-between" style="margin-bottom:4px;"><label class="field-label" style="margin:0;">เลขที่เกียรติบัตร</label><button type="button" id="btnFillAutoCertNum" style="background:none;border:none;color:#b45309;font-size:11.5px;font-weight:700;cursor:pointer;text-decoration:underline;">ใช้เลขที่อัตโนมัติ</button></div>' +
+                '<input type="text" class="input" id="mCertOvInput" style="font-weight:400;" value="' + esc(entry.certNumber) + '" placeholder="เว้นว่างเพื่อกลับไปใช้เลขที่อัตโนมัติ" />' +
+              '</div>' +
+              '<div class="row-between" style="padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                '<button type="button" class="btn btn-outline btn-sm" id="btnResetCertOvAuto">↺ คืนค่าอัตโนมัติ</button>' +
+                '<div class="row-wrap">' +
+                  '<button type="button" class="btn btn-outline btn-sm" id="btnCancelCertOvModal">ยกเลิก</button>' +
+                  '<button type="submit" class="btn btn-amber btn-sm">✓ บันทึกเลขที่</button>' +
+                '</div>' +
+              '</div>' +
+            '</form>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+    document.getElementById('certOvModalBackdrop').onclick = function (e) { if (e.target.id === 'certOvModalBackdrop') mc.innerHTML = ''; };
+    document.getElementById('btnCloseCertOvModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('btnCancelCertOvModal').onclick = function () { mc.innerHTML = ''; };
+    document.getElementById('btnFillAutoCertNum').onclick = function () {
+      document.getElementById('mCertOvInput').value = entry.autoCertNumber || entry.certNumber;
+    };
+    document.getElementById('btnResetCertOvAuto').onclick = async function () {
+      try {
+        const res = await apiCall('save_cert_override', { key: entry.registryKey, certNumber: '' });
+        mc.innerHTML = '';
+        showToast(res.message || 'คืนค่าเลขที่อัตโนมัติเรียบร้อยแล้ว');
+        renderAll();
+      } catch (err) { showToast(err.message, 'error'); }
+    };
+    document.getElementById('certOvModalForm').onsubmit = async function (e) {
+      e.preventDefault();
+      const val = document.getElementById('mCertOvInput').value.trim();
+      try {
+        const res = await apiCall('save_cert_override', { key: entry.registryKey, certNumber: val });
+        mc.innerHTML = '';
+        showToast(res.message || 'อัปเดตเลขที่เกียรติบัตรเรียบร้อยแล้ว');
+        renderAll();
+      } catch (err) { showToast(err.message, 'error'); }
+    };
   }
 
   function openQrCheckinScannerModal() {
@@ -6463,12 +7359,8 @@
     const compRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && (state.adminCompManageLevel === 'ทั้งหมด' || r.level === state.adminCompManageLevel);
     });
-    const editingCrit = (state.editingCriterionIdx !== null && crit[state.editingCriterionIdx]) ? crit[state.editingCriterionIdx] : null;
-    if (state.editingCriterionIdx !== null && !editingCrit) state.editingCriterionIdx = null;
-
     const critRows = crit.map(function (c, idx) {
-      const isEditingThis = state.editingCriterionIdx === idx;
-      return '<tr style="' + (isEditingThis ? 'background:#ecfdf5;' : '') + '">' +
+      return '<tr>' +
         '<td>' + esc(c.label) + '</td>' +
         '<td style="text-align:center;"><strong>' + esc(c.max) + '</strong></td>' +
         '<td style="white-space:nowrap;">' +
@@ -6918,7 +7810,7 @@
           return '<button type="button" class="kpi-card cert-cat-filter" data-cat="' + esc(st.key) + '" style="text-align:left;cursor:pointer;border-color:' + (isAct ? '#f59e0b' : st.border) + ';' + (isAct ? 'box-shadow:0 0 0 2px rgba(245,158,11,0.35);' : '') + '">' +
             '<div class="row-between"><span style="font-size:12px;font-weight:700;color:' + st.color + ';">' + esc(st.label) + '</span><span style="font-size:11px;font-weight:800;padding:1px 6px;border-radius:4px;background:' + st.bg + ';color:' + st.color + ';border:1px solid ' + st.border + ';">' + esc(cfg.codes[st.key]) + '</span></div>' +
             '<div class="kpi-val" style="color:' + st.color + ';">' + st.count + ' <span style="font-size:12px;color:#64748b;">ฉบับ</span></div>' +
-            '<div style="font-size:11px;color:#64748b;">' + (st.count > 0 ? ('เริ่ม ' + esc(cfg.codes[st.key]) + '_' + String(cfg.startSeq[st.key]).padStart(cfg.digits, '0') + ' · ถึง ' + String(endSeq).padStart(cfg.digits, '0')) : ('เริ่ม ' + esc(cfg.codes[st.key]) + '_' + String(cfg.startSeq[st.key]).padStart(cfg.digits, '0') + ' (ยังไม่มีรายการ)')) + '</div>' +
+            '<div style="font-size:11px;color:#64748b;">' + (st.count > 0 ? ('เริ่ม ' + esc(cfg.codes[st.key]) + '.' + String(cfg.startSeq[st.key]).padStart(cfg.digits, '0') + ' · ถึง ' + String(endSeq).padStart(cfg.digits, '0')) : ('เริ่ม ' + esc(cfg.codes[st.key]) + '.' + String(cfg.startSeq[st.key]).padStart(cfg.digits, '0') + ' (ยังไม่มีรายการ)')) + '</div>' +
           '</button>';
         }).join('') +
       '</div>';
@@ -6947,21 +7839,18 @@
         ? '<tr><td colspan="7" style="text-align:center;padding:28px;color:#94a3b8;">ไม่พบข้อมูลในทะเบียนเลขที่เกียรติบัตรตามเงื่อนไขที่เลือก</td></tr>'
         : filteredEntries.map(function (it, idx) {
             const cm = certCats.find(function (m) { return m.key === it.certType; }) || certCats[0];
-            const isEd = state.editingCertOverrideKey === it.registryKey;
             return '<tr>' +
               '<td style="text-align:center;color:#64748b;font-weight:600;">' + (idx + 1) + '</td>' +
               '<td style="white-space:nowrap;">' +
-                (isEd
-                  ? ('<div style="display:flex;align-items:center;gap:4px;"><input type="text" class="input" id="certOverrideInp" value="' + esc(it.certNumber) + '" style="width:210px;padding:4px 8px;font-size:12px;" /><button type="button" class="btn btn-primary btn-xs cert-ov-save" data-key="' + esc(it.registryKey) + '">✓</button><button type="button" class="btn btn-outline btn-xs cert-ov-cancel">✕</button></div>')
-                  : ('<span style="font-family:monospace;font-size:12px;font-weight:700;color:#0f172a;">' + esc(it.certNumber) + '</span>' + (it.isOverridden ? ' <span class="badge badge-amber">กำหนดเอง</span>' : ''))) +
+                '<span style="font-size:12px;font-weight:400;color:#0f172a;">' + esc(it.certNumber) + '</span>' + (it.isOverridden ? ' <span class="badge badge-amber">กำหนดเอง</span>' : '') +
               '</td>' +
               '<td style="white-space:nowrap;"><span style="display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:700;background:' + cm.bg + ';color:' + cm.color + ';border:1px solid ' + cm.border + ';">' + esc(it.recipientTypeLabel) + '</span></td>' +
               '<td><strong>' + esc(it.recipientName) + '</strong></td>' +
               '<td>' + esc(it.certType === 'judge' ? it.roleLabel : (it.schoolName || '-')) + '</td>' +
               '<td>' + esc(it.activityName ? (it.activityName + (it.levelName ? (' (' + it.levelName + ')') : '')) : it.line3Activity) + '</td>' +
               '<td style="text-align:right;white-space:nowrap;">' +
-                (!isEd ? '<button type="button" class="btn btn-sky btn-xs cert-ov-edit" data-key="' + esc(it.registryKey) + '">✏ แก้ไขเลข</button> ' : '') +
-                (it.isOverridden && !isEd ? '<button type="button" class="btn btn-outline btn-xs cert-ov-reset" data-key="' + esc(it.registryKey) + '">↺ อัตโนมัติ</button> ' : '') +
+                '<button type="button" class="btn btn-sky btn-xs cert-ov-edit" data-key="' + esc(it.registryKey) + '">✏ แก้ไขเลข</button> ' +
+                (it.isOverridden ? '<button type="button" class="btn btn-outline btn-xs cert-ov-reset" data-key="' + esc(it.registryKey) + '">↺ อัตโนมัติ</button> ' : '') +
                 '<button type="button" class="btn btn-amber btn-xs cert-reg-print-one" data-rkey="' + esc(it.registryKey) + '">🖨 พิมพ์ใบ</button>' +
               '</td>' +
             '</tr>';
@@ -7022,10 +7911,9 @@
             '<button type="button" class="btn btn-outline btn-sm" id="btnResetCrit">↺ คืนค่ามาตรฐาน</button>' +
           '</div>' +
           '<form id="addCritForm" class="row-wrap">' +
-            '<input type="text" class="input" style="flex:1;" id="newCritLabel" value="' + esc(editingCrit ? editingCrit.label : '') + '" placeholder="' + (editingCrit ? ('แก้ไขชื่อเกณฑ์ข้อที่ ' + (state.editingCriterionIdx + 1) + '...') : 'หัวข้อเกณฑ์การให้คะแนน...') + '" required />' +
-            '<input type="number" class="input" style="width:120px;" id="newCritMax" value="' + esc(editingCrit ? editingCrit.max : 10) + '" min="1" max="100" required />' +
-            '<button type="submit" class="btn btn-primary">' + (editingCrit ? '✓ บันทึกการแก้ไข' : '+ เพิ่มเกณฑ์') + '</button>' +
-            (editingCrit ? '<button type="button" class="btn btn-outline" id="btnCancelCritEdit">ยกเลิก</button>' : '') +
+            '<input type="text" class="input" style="flex:1;" id="newCritLabel" value="" placeholder="หัวข้อเกณฑ์การให้คะแนน..." required />' +
+            '<input type="number" class="input" style="width:120px;" id="newCritMax" value="10" min="1" max="100" required />' +
+            '<button type="submit" class="btn btn-primary">+ เพิ่มเกณฑ์</button>' +
           '</form>' +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>หัวข้อเกณฑ์</th><th style="text-align:center;">คะแนนเต็ม</th><th>จัดการ</th></tr></thead><tbody>' + (critRows || '<tr><td colspan="3" style="text-align:center;padding:18px;">ไม่มีเกณฑ์ย่อย</td></tr>') + '</tbody></table></div>' +
         '</div>';
@@ -7139,7 +8027,10 @@
         } catch (err) { showToast(err.message, 'error'); }
       };
       main.querySelectorAll('.crit-edit').forEach(function (btn) {
-        btn.onclick = function () { state.editingCriterionIdx = Number(btn.getAttribute('data-idx')); renderAll(); };
+        btn.onclick = function () {
+          const idx = Number(btn.getAttribute('data-idx'));
+          openCriterionEditModal(comp, crit, idx);
+        };
       });
       main.querySelectorAll('.crit-del').forEach(function (btn) {
         btn.onclick = function () {
@@ -7258,7 +8149,7 @@
         const rowsHtml = filteredEntries.map(function (it, idx) {
           return '<tr>' +
             '<td style="text-align:center;">' + (idx + 1) + '</td>' +
-            '<td style="white-space:nowrap;font-weight:700;">' + esc(it.certNumber) + (it.isOverridden ? ' <span style="font-size:9pt;color:#b45309;">(กำหนดเอง)</span>' : '') + '</td>' +
+            '<td style="white-space:nowrap;font-weight:400;">' + esc(it.certNumber) + (it.isOverridden ? ' <span style="font-size:9pt;color:#b45309;">(กำหนดเอง)</span>' : '') + '</td>' +
             '<td style="white-space:nowrap;">' + esc(it.recipientTypeLabel || '') + '</td>' +
             '<td style="font-weight:600;">' + esc(it.recipientName) + '</td>' +
             '<td>' + esc(it.certType === 'judge' ? it.roleLabel : (it.schoolName || '-')) + '</td>' +
@@ -7286,21 +8177,10 @@
         openPreview('ทะเบียนคุมเลขที่เกียรติบัตร (' + tLabel + ')', bodyHtml, 'A4 landscape', 'td{border:1px solid #cbd5e1;padding:5px 8px;vertical-align:top;}');
       };
       main.querySelectorAll('.cert-ov-edit').forEach(function (btn) {
-        btn.onclick = function () { state.editingCertOverrideKey = btn.getAttribute('data-key'); renderAll(); };
-      });
-      main.querySelectorAll('.cert-ov-cancel').forEach(function (btn) {
-        btn.onclick = function () { state.editingCertOverrideKey = null; renderAll(); };
-      });
-      main.querySelectorAll('.cert-ov-save').forEach(function (btn) {
-        btn.onclick = async function () {
+        btn.onclick = function () {
           const key = btn.getAttribute('data-key');
-          const inp = document.getElementById('certOverrideInp');
-          const val = inp ? inp.value.trim() : '';
-          try {
-            const res = await apiCall('save_cert_override', { key: key, certNumber: val });
-            state.editingCertOverrideKey = null;
-            showToast(res.message); renderAll();
-          } catch (err) { showToast(err.message, 'error'); }
+          const found = filteredEntries.find(function (x) { return x.registryKey === key; });
+          if (found) openCertOverrideEditModal(found);
         };
       });
       main.querySelectorAll('.cert-ov-reset').forEach(function (btn) {
@@ -7341,9 +8221,8 @@
     const assignedJudges = state.judges.filter(function (j) {
       return j.competitionId === comp.id && String(j.level || '').trim() === resolvedLevel.trim();
     });
-    const scoreEntryJudges = isDharmaQuiz
-      ? assignedJudges.filter(function (j) { return isChairmanJudgePosition(j.position); })
-      : assignedJudges;
+    const scoreEntryJudges = assignedJudges;
+    const dharmaCfg = isDharmaQuiz ? getResolvedDharmaConfig(resolvedLevel) : null;
     const levelRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && String(r.level || '').trim() === resolvedLevel.trim();
     });
@@ -7356,6 +8235,12 @@
     rankedList.forEach(function (e) { if (e.qualifyingRank !== null) qualRankMap[e.reg.id] = e.qualifyingRank; });
 
     function getStoredScore(regId, judgeId) {
+      if (isDharmaQuiz) {
+        const obj = state.scores[regId] || {};
+        const keys = Object.keys(obj);
+        if (keys.length === 0) return undefined;
+        return obj[keys[0]];
+      }
       if (isTwoRound) {
         const rs = state.roundScores[regId] || {};
         const hasRoundStore = Boolean(state.roundScores[regId]);
@@ -7373,29 +8258,32 @@
       return s !== undefined && s !== null ? String(s) : '';
     }
     function calcRowAvg(regId) {
+      if (isDharmaQuiz) {
+        const vStr = getCellVal(regId, '__direct__').trim();
+        if (vStr !== '' && Number.isFinite(Number(vStr))) return Number(vStr).toFixed(2);
+        return '-';
+      }
       const targetReg = activeRegs.find(function (x) { return x.id === regId; });
-      let sum = 0; let cnt = 0; let firstVal = null;
+      let sum = 0; let cnt = 0;
       scoreEntryJudges.forEach(function (j) {
         if ((state.recusedJudges[regId] && state.recusedJudges[regId][j.id]) || isJudgeOwnSchoolRestricted(j, targetReg)) return;
         const vStr = getCellVal(regId, j.id).trim();
         if (vStr !== '') {
           const n = Number(vStr);
           if (Number.isFinite(n)) {
-            if (firstVal === null) firstVal = n;
             sum += n;
             cnt += 1;
           }
         }
       });
-      if (isDharmaQuiz) {
-        return firstVal !== null ? firstVal.toFixed(2) : '-';
-      }
       return cnt > 0 ? (sum / cnt).toFixed(2) : '-';
     }
 
-    const judgeHeaders = scoreEntryJudges.map(function (j, jIdx) {
-      return '<th style="text-align:center;min-width:135px;">' + (isDharmaQuiz ? 'ประธานกรรมการตัดสิน' : ('กรรมการ ' + (jIdx + 1))) + '<div style="font-size:11px;font-weight:500;color:#64748b;">' + esc(j.name) + '</div></th>';
-    }).join('');
+    const judgeHeaders = isDharmaQuiz
+      ? '<th style="text-align:center;min-width:170px;">คะแนน (กรอกปกติ / ตรวจกระดาษ)<div style="font-size:11px;font-weight:500;color:#64748b;">คะแนนเต็ม 100 (ไม่ต้องเฉลี่ย)</div></th>'
+      : scoreEntryJudges.map(function (j, jIdx) {
+          return '<th style="text-align:center;min-width:135px;">กรรมการ ' + (jIdx + 1) + '<div style="font-size:11px;font-weight:500;color:#64748b;">' + esc(j.name) + '</div></th>';
+        }).join('');
 
     const rowsHtml = activeRegs.map(function (r, idx) {
       const sch = getSchool(r.schoolId);
@@ -7406,13 +8294,25 @@
       const draftTieNote = Object.prototype.hasOwnProperty.call(state.tieNoteDrafts, r.id)
         ? state.tieNoteDrafts[r.id]
         : savedTieNote;
-      const judgeInputs = scoreEntryJudges.map(function (j) {
-        const isRestrictedJudge = Boolean((state.recusedJudges[r.id] && state.recusedJudges[r.id][j.id]) || isJudgeOwnSchoolRestricted(j, r));
-        if (isRestrictedJudge) {
-          return '<td style="text-align:center;"><span class="badge badge-amber">จำกัดสิทธิ์ (โรงเรียนตน)</span></td>';
-        }
-        return '<td style="text-align:center;"><input type="number" min="0" max="100" step="0.01" class="input se-inp" style="width:96px;text-align:center;font-weight:700;" data-reg="' + esc(r.id) + '" data-jdg="' + esc(j.id) + '" value="' + esc(getCellVal(r.id, j.id)) + '" placeholder="0-100"' + (isApproved ? ' disabled' : '') + ' /></td>';
-      }).join('');
+      const savedSheet = isDharmaQuiz && state.dharmaQuizSheets ? state.dharmaQuizSheets[r.id] : null;
+      const dharmaScoreKeys = isDharmaQuiz ? Object.keys(state.scores[r.id] || {}) : [];
+      const dharmaFirstGraderId = dharmaScoreKeys[0] || '';
+      const dharmaFirstGraderObj = dharmaFirstGraderId ? state.judges.find(function (j) { return j.id === dharmaFirstGraderId; }) : null;
+      const dharmaGraderLabel = (savedSheet && savedSheet.gradedByName) || (dharmaFirstGraderObj && dharmaFirstGraderObj.name) || (dharmaFirstGraderId === '__direct__' ? 'ผู้ดูแลระบบ' : dharmaFirstGraderId);
+      const dharmaStatusBadge = isDharmaQuiz
+        ? (savedSheet
+            ? '<div style="margin-top:4px;"><span class="badge badge-sky" style="font-size:10.5px;">📝 ตรวจกระดาษ (ถูก ' + savedSheet.correctCount + '/' + savedSheet.totalQuestions + ' ข้อ)' + (dharmaGraderLabel ? ' • โดย ' + esc(dharmaGraderLabel) : '') + '</span></div>'
+            : (dharmaFirstGraderId ? '<div style="margin-top:4px;"><span class="badge badge-emerald" style="font-size:10.5px;">กรอกคะแนนปกติ' + (dharmaGraderLabel ? ' • โดย ' + esc(dharmaGraderLabel) : '') + '</span></div>' : ''))
+        : '';
+      const judgeInputs = isDharmaQuiz
+        ? '<td style="text-align:center;"><input type="number" min="0" max="100" step="0.01" class="input se-inp" style="width:104px;text-align:center;font-weight:700;" data-reg="' + esc(r.id) + '" data-jdg="__direct__" value="' + esc(getCellVal(r.id, '__direct__')) + '" placeholder="0-100"' + (isApproved ? ' disabled' : '') + ' />' + dharmaStatusBadge + '</td>'
+        : scoreEntryJudges.map(function (j) {
+            const isRestrictedJudge = Boolean((state.recusedJudges[r.id] && state.recusedJudges[r.id][j.id]) || isJudgeOwnSchoolRestricted(j, r));
+            if (isRestrictedJudge) {
+              return '<td style="text-align:center;"><span class="badge badge-amber">จำกัดสิทธิ์ (โรงเรียนตน)</span></td>';
+            }
+            return '<td style="text-align:center;"><input type="number" min="0" max="100" step="0.01" class="input se-inp" style="width:96px;text-align:center;font-weight:700;" data-reg="' + esc(r.id) + '" data-jdg="' + esc(j.id) + '" value="' + esc(getCellVal(r.id, j.id)) + '" placeholder="0-100"' + (isApproved ? ' disabled' : '') + ' /></td>';
+          }).join('');
       const tieNoteBlock = (rowTieGroup || savedTieNote !== '')
         ? '<div style="margin-top:8px;padding:8px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;">' +
             '<div style="font-size:11px;font-weight:700;color:#92400e;margin-bottom:4px;">หมายเหตุการตัดสิน (กรณีคะแนนเท่ากัน):</div>' +
@@ -7433,7 +8333,12 @@
         '</td>' +
         judgeInputs +
         '<td style="text-align:center;font-weight:800;color:#047857;" id="seAvg_' + esc(r.id) + '">' + calcRowAvg(r.id) + '</td>' +
-        '<td style="text-align:right;"><button type="button" class="btn btn-primary btn-xs se-save-one" data-reg="' + esc(r.id) + '"' + (isApproved ? ' disabled' : '') + '>💾 บันทึก</button></td>' +
+        '<td style="text-align:right;white-space:nowrap;">' +
+          (isDharmaQuiz
+            ? '<button type="button" class="btn btn-sky btn-xs se-dharma-grade" data-reg="' + esc(r.id) + '" style="margin-right:4px;">📝 ' + (savedSheet ? 'ดูกระดาษ' : 'ตรวจกระดาษ') + '</button>'
+            : '') +
+          '<button type="button" class="btn btn-primary btn-xs se-save-one" data-reg="' + esc(r.id) + '"' + (isApproved ? ' disabled' : '') + '>💾 บันทึก</button>' +
+        '</td>' +
       '</tr>';
     }).join('');
 
@@ -7450,13 +8355,15 @@
         '</div>'
       : '';
 
+    const canSaveAnyScore = !isApproved && activeRegs.length > 0 && (isDharmaQuiz || scoreEntryJudges.length > 0);
+
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card stack">' +
           '<div class="row-between">' +
             '<div><h2 style="margin:0;">📝 บันทึกผลคะแนนการแข่งขัน (รายทีม แยกตามกรรมการ)</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ผู้ดูแลระบบและผู้จัดการแข่งขันสามารถบันทึกหรือแก้ไขคะแนนรายทีมตามจำนวนกรรมการได้ จนกว่าจะอนุมัติผลการแข่งขัน</p></div>' +
             '<div class="row-wrap">' +
-              '<button type="button" class="btn btn-primary" id="btnSaveAllScoreEntry"' + ((isApproved || scoreEntryJudges.length === 0 || activeRegs.length === 0) ? ' disabled' : '') + '>✓ บันทึกผลคะแนนทั้งหมด</button>' +
+              '<button type="button" class="btn btn-primary" id="btnSaveAllScoreEntry"' + (canSaveAnyScore ? '' : ' disabled') + '>✓ บันทึกผลคะแนนทั้งหมด</button>' +
               (state.authSession.role === 'manager'
                 ? '<button type="button" class="btn ' + (currentMeta.judgeCompleted ? 'btn-amber' : 'btn-dark') + '" id="btnManagerReqApprove"' + (isApproved ? ' disabled' : '') + '>' +
                     (currentMeta.judgeCompleted ? '🔔 แจ้งขออนุมัติแล้ว (คลิกยกเลิก)' : '🔔 แจ้งอนุมัติประกาศผลคะแนน') +
@@ -7475,8 +8382,16 @@
                 '<button type="button" class="tab-btn ' + (activeRound === 'final' ? 'active' : '') + '" id="btnSeRoundFinal">รอบที่ 2: รอบตัดสิน (ลำดับ 1–10)</button>' +
               '</div>'
             : '') +
-          (isDharmaQuiz
-            ? '<div class="card-compact" style="background:#f0f9ff;border-color:#bae6fd;color:#0c4a6e;font-weight:600;">⚖️ กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ): กำหนดให้เฉพาะ <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ <strong>ไม่ต้องเฉลี่ยคะแนน</strong></div>'
+          (isDharmaQuiz && dharmaCfg
+            ? '<div class="card-compact row-between" style="background:#f0f9ff;border-color:#bae6fd;color:#0c4a6e;">' +
+                '<div style="font-size:12.5px;font-weight:600;">' +
+                  '📝 <strong>ตอบปัญหาธรรมะ (ตรวจกระดาษคำตอบออนไลน์ / กรอกคะแนนปกติ):</strong> ปัจจุบัน <strong>' + dharmaCfg.questionCount + ' ข้อ</strong> (ข้อละ ' + dharmaCfg.pointsPerQuestion + ' คะแนน) • เฉลยแล้ว <strong>' + dharmaCfg.answerKeyConfiguredCount + '/' + dharmaCfg.questionCount + '</strong> ข้อ • กรรมการทุกท่านในระดับสามารถช่วยกันตรวจได้' +
+                '</div>' +
+                '<div class="row-wrap">' +
+                  '<button type="button" class="btn btn-outline btn-xs" id="btnSeDharmaPrintBlank">🖨 พิมพ์กระดาษคำตอบ</button>' +
+                  (!isApproved ? '<button type="button" class="btn btn-sky btn-xs" id="btnSeDharmaConfig">⚙ ตั้งค่ากระดาษคำตอบและเฉลย</button>' : '') +
+                '</div>' +
+              '</div>'
             : '') +
           (isApproved ? '<div class="card-compact" style="background:#ecfdf5;border-color:#a7f3d0;color:#065f46;font-weight:700;">🔒 ผู้ดูแลระบบอนุมัติผลการแข่งขันรายการนี้แล้ว ระบบล็อกการบันทึกและแก้ไขคะแนน</div>' : '') +
           ((currentMeta.judgeCompleted && !isApproved) ? '<div class="card-compact" style="background:#f0fdfa;border-color:#99f6e4;color:#0f766e;font-weight:700;">✓ แจ้งผลการตัดสิน/บันทึกคะแนนเสร็จสมบูรณ์แล้ว' + (currentMeta.judgeCompletedBy ? ' (โดย ' + esc(currentMeta.judgeCompletedBy) + ')' : '') + ' — รอผู้ดูแลระบบอนุมัติประกาศผล</div>' : '') +
@@ -7485,13 +8400,13 @@
         '<div class="card stack">' +
           '<div class="row-between" style="font-size:13px;color:#475569;">' +
             '<div>ทีมที่เข้าร่วมบันทึกคะแนน: <strong>' + activeRegs.length + '</strong> ทีม' + (absentCount > 0 ? ' <span style="color:#be123c;font-weight:700;">(งดคิดคะแนน/ไม่เข้าร่วม ' + absentCount + ' ทีม)</span>' : '') + '</div>' +
-            '<div>' + (isDharmaQuiz ? 'ผู้มีสิทธิ์ลงคะแนน (ประธานกรรมการตัดสิน): <strong>' + scoreEntryJudges.length + '</strong> ท่าน' : 'กรรมการประจำกิจกรรม/ระดับนี้: <strong>' + assignedJudges.length + '</strong> ท่าน') + '</div>' +
+            '<div>กรรมการประจำกิจกรรม/ระดับนี้: <strong>' + assignedJudges.length + '</strong> ท่าน</div>' +
           '</div>' +
-          (scoreEntryJudges.length === 0
-            ? '<div class="card-compact" style="background:#fffbeb;border-color:#fde68a;color:#92400e;text-align:center;padding:20px;font-weight:700;">' + (isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสินในกิจกรรมตอบปัญหาธรรมะระดับชั้นนี้ กรุณาแต่งตั้งกรรมการตำแหน่ง &quot;ประธาน&quot; ที่เมนู &quot;จัดการระบบ (Admin)&quot; ก่อนบันทึกคะแนน' : 'ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู &quot;จัดการระบบ (Admin)&quot; ก่อนบันทึกคะแนน') + '</div>'
+          (!isDharmaQuiz && scoreEntryJudges.length === 0
+            ? '<div class="card-compact" style="background:#fffbeb;border-color:#fde68a;color:#92400e;text-align:center;padding:20px;font-weight:700;">ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู &quot;จัดการระบบ (Admin)&quot; ก่อนบันทึกคะแนน</div>'
             : activeRegs.length === 0
             ? '<div class="card-compact" style="background:#f8fafc;color:#64748b;text-align:center;padding:20px;">ยังไม่มีทีมผู้เข้าแข่งขัน (หรือถูกแจ้งไม่เข้าร่วมทั้งหมด) ในกิจกรรมและระดับชั้นนี้</div>'
-            : '<div class="table-wrap"><table class="data-table"><thead><tr><th style="text-align:center;">ที่</th><th>โรงเรียน / ผู้เข้าแข่งขัน</th>' + judgeHeaders + '<th style="text-align:center;">' + (isDharmaQuiz ? 'คะแนนรวม (ไม่ต้องเฉลี่ย)' : 'คะแนนเฉลี่ย') + '</th><th style="text-align:right;">บันทึก</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>') +
+            : '<div class="table-wrap"><table class="data-table"><thead><tr><th style="text-align:center;">ที่</th><th>โรงเรียน / ผู้เข้าแข่งขัน</th>' + judgeHeaders + '<th style="text-align:center;">' + (isDharmaQuiz ? 'คะแนนรวม (ไม่ต้องเฉลี่ย)' : 'คะแนนเฉลี่ย') + '</th><th style="text-align:right;">' + (isDharmaQuiz ? 'ตรวจกระดาษ / บันทึก' : 'บันทึก') + '</th></tr></thead><tbody>' + rowsHtml + '</tbody></table></div>') +
         '</div>' +
       '</div>';
 
@@ -7512,6 +8427,18 @@
       document.getElementById('btnSeRoundQual').onclick = function () { state.scoreEntryRound = 'qualifying'; state.scoreEntryDrafts = {}; renderAll(); };
       document.getElementById('btnSeRoundFinal').onclick = function () { state.scoreEntryRound = 'final'; state.scoreEntryDrafts = {}; renderAll(); };
     }
+    if (document.getElementById('btnSeDharmaPrintBlank')) {
+      document.getElementById('btnSeDharmaPrintBlank').onclick = function () { printBlankDharmaAnswerSheet(resolvedLevel); };
+    }
+    if (document.getElementById('btnSeDharmaConfig')) {
+      document.getElementById('btnSeDharmaConfig').onclick = function () { openDharmaConfigModal(resolvedLevel); };
+    }
+    main.querySelectorAll('.se-dharma-grade').forEach(function (btn) {
+      btn.onclick = function () {
+        const regId = btn.getAttribute('data-reg');
+        if (regId) openAdminDharmaGradeModal(regId);
+      };
+    });
     main.querySelectorAll('.se-inp').forEach(function (inp) {
       inp.oninput = function () {
         const regId = inp.getAttribute('data-reg');
@@ -7535,25 +8462,39 @@
     });
     async function saveScoreRows(targetRegs) {
       if (isApproved) { showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถบันทึกหรือแก้ไขคะแนนได้', 'error'); return; }
-      if (scoreEntryJudges.length === 0) {
-        showToast(isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสินในระดับชั้นนี้ กรุณาแต่งตั้งประธานกรรมการตัดสินก่อนบันทึกคะแนน' : 'ยังไม่มีรายชื่อกรรมการตัดสินในระดับชั้นนี้', 'error');
+      if (!isDharmaQuiz && scoreEntryJudges.length === 0) {
+        showToast('ยังไม่มีรายชื่อกรรมการตัดสินในระดับชั้นนี้', 'error');
         return;
       }
       const entries = targetRegs.map(function (reg) {
         const payloadScores = {};
-        scoreEntryJudges.forEach(function (j) {
-          if ((state.recusedJudges[reg.id] && state.recusedJudges[reg.id][j.id]) || isJudgeOwnSchoolRestricted(j, reg)) return;
-          const raw = getCellVal(reg.id, j.id).trim();
+        if (isDharmaQuiz) {
+          const raw = getCellVal(reg.id, '__direct__').trim();
+          const existingKey = Object.keys(state.scores[reg.id] || {})[0] || '__direct__';
           if (raw === '') {
-            payloadScores[j.id] = '';
+            payloadScores[existingKey] = '';
           } else {
             const num = Number(raw);
             if (!Number.isFinite(num) || num < 0 || num > 100) {
-              throw new Error('คะแนนต้องอยู่ระหว่าง 0 - 100 (' + j.name + ')');
+              throw new Error('คะแนนต้องอยู่ระหว่าง 0 - 100');
             }
-            payloadScores[j.id] = num;
+            payloadScores[existingKey] = num;
           }
-        });
+        } else {
+          scoreEntryJudges.forEach(function (j) {
+            if ((state.recusedJudges[reg.id] && state.recusedJudges[reg.id][j.id]) || isJudgeOwnSchoolRestricted(j, reg)) return;
+            const raw = getCellVal(reg.id, j.id).trim();
+            if (raw === '') {
+              payloadScores[j.id] = '';
+            } else {
+              const num = Number(raw);
+              if (!Number.isFinite(num) || num < 0 || num > 100) {
+                throw new Error('คะแนนต้องอยู่ระหว่าง 0 - 100 (' + j.name + ')');
+              }
+              payloadScores[j.id] = num;
+            }
+          });
+        }
         return { registrationId: reg.id, judgeScores: payloadScores };
       });
       const res = await apiCall('save_admin_scores', {
@@ -8106,16 +9047,7 @@
         const id = btn.getAttribute('data-id');
         const found = (state.announcementBoard.items || []).find(function (x) { return x.id === id; });
         if (!found) return;
-        state.announcementForm = {
-          id: found.id,
-          title: found.title,
-          description: found.description || '',
-          mediaType: found.mediaType === 'video' ? 'video' : 'image',
-          mediaUrl: found.mediaUrl,
-          visible: found.visible !== false,
-        };
-        renderAll();
-        scrollPageToTop();
+        openAdminAnnouncementEditModal(found);
       };
     });
     main.querySelectorAll('.ann-del-btn').forEach(function (btn) {
@@ -8244,7 +9176,12 @@
       };
     }
     if (document.getElementById('btnCancelSchEdit')) document.getElementById('btnCancelSchEdit').onclick = function () { state.editingSchoolId = null; renderAll(); };
-    main.querySelectorAll('.adm-sch-edit').forEach(function (b) { b.onclick = function () { state.editingSchoolId = b.getAttribute('data-id'); renderAll(); }; });
+    main.querySelectorAll('.adm-sch-edit').forEach(function (b) {
+      b.onclick = function () {
+        const sch = getSchool(b.getAttribute('data-id'));
+        if (sch) openAdminSchoolEditModal(sch);
+      };
+    });
     main.querySelectorAll('.adm-sch-del').forEach(function (b) {
       b.onclick = function () {
         const sId = b.getAttribute('data-id');
@@ -8347,10 +9284,7 @@
       b.onclick = function () {
         const jId = b.getAttribute('data-id');
         const target = getJudge(jId);
-        state.editingJudgeId = jId;
-        state.editingJudgePhotoDraft = target ? (target.photoUrl || '') : '';
-        state.editingJudgeSchoolId = target ? (target.schoolId || '') : '';
-        renderAll();
+        if (target) openAdminJudgeEditModal(target);
       };
     });
     main.querySelectorAll('.adm-jdg-del').forEach(function (b) {
@@ -8381,7 +9315,10 @@
     }
     if (document.getElementById('btnCancelMgrEdit')) document.getElementById('btnCancelMgrEdit').onclick = function () { state.editingManagerId = null; renderAll(); };
     main.querySelectorAll('.adm-mgr-edit').forEach(function (b) {
-      b.onclick = function () { state.editingManagerId = b.getAttribute('data-id'); renderAll(); };
+      b.onclick = function () {
+        const m = getManager(b.getAttribute('data-id'));
+        if (m) openAdminAccountEditModal('manager', m);
+      };
     });
     main.querySelectorAll('.adm-mgr-del').forEach(function (b) {
       b.onclick = function () {
@@ -8411,7 +9348,10 @@
     }
     if (document.getElementById('btnCancelRegUserEdit')) document.getElementById('btnCancelRegUserEdit').onclick = function () { state.editingRegistrarId = null; renderAll(); };
     main.querySelectorAll('.adm-regu-edit').forEach(function (b) {
-      b.onclick = function () { state.editingRegistrarId = b.getAttribute('data-id'); renderAll(); };
+      b.onclick = function () {
+        const ru = getRegistrar(b.getAttribute('data-id'));
+        if (ru) openAdminAccountEditModal('registrar', ru);
+      };
     });
     main.querySelectorAll('.adm-regu-del').forEach(function (b) {
       b.onclick = function () {
@@ -8509,7 +9449,9 @@
     const activeRound = state.judgeScoringRound || 'qualifying';
     const activeRoundLabel = activeRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก';
     const isChairman = isChairmanJudgePosition(jdg.position);
-    const isDharmaLockedNonChairman = isDharmaQuiz && !isChairman;
+    const isDharmaLockedNonChairman = false;
+    const dharmaLevelConfig = isDharmaQuiz ? getResolvedDharmaConfig(jdg.level) : null;
+    const dharmaLevelKeyCount = dharmaLevelConfig ? dharmaLevelConfig.answerKeyConfiguredCount : 0;
     const levelChairmanJudges = state.judges.filter(function (j) {
       return j.competitionId === jdg.competitionId && String(j.level || '').trim() === String(jdg.level || '').trim() && isChairmanJudgePosition(j.position);
     });
@@ -8562,12 +9504,15 @@
       const isAb = Boolean(state.absentRegs[r.id]);
       const isRec = Boolean((state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id]) || isJudgeOwnSchoolRestricted(jdg, r));
       const hasRoundStore = Boolean(state.roundScores[r.id] || state.roundScoreCriteriaDetails[r.id]);
+      const dharmaScoreKeys = isDharmaQuiz ? Object.keys(state.scores[r.id] || {}) : [];
       const savedScoreVal = isTwoRound
         ? ((state.roundScores[r.id] && state.roundScores[r.id][activeRound] ? state.roundScores[r.id][activeRound][jdg.id] : undefined)
           !== undefined
             ? state.roundScores[r.id][activeRound][jdg.id]
             : (activeRound === 'qualifying' && !hasRoundStore && state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined))
-        : (state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined);
+        : (isDharmaQuiz
+            ? (dharmaScoreKeys.length > 0 ? state.scores[r.id][dharmaScoreKeys[0]] : undefined)
+            : (state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined));
       if (isAb) st.absentCount += 1;
       else if (isRec) st.recusedCount += 1;
       else if (savedScoreVal !== undefined && savedScoreVal !== null) st.scoredCount += 1;
@@ -8593,35 +9538,110 @@
       const qRank = qualRankMap[reg.id] !== undefined ? qualRankMap[reg.id] : null;
       const isTop10Qual = qRank !== null && qRank <= 10;
       const hasRoundStore = Boolean(state.roundScores[reg.id] || state.roundScoreCriteriaDetails[reg.id]);
+      const regScoreObj = state.scores[reg.id] || {};
+      const dharmaScoreKeys = isDharmaQuiz ? Object.keys(regScoreObj) : [];
       const savedScore = isTwoRound
         ? ((state.roundScores[reg.id] && state.roundScores[reg.id][activeRound] ? state.roundScores[reg.id][activeRound][jdg.id] : undefined)
           !== undefined
             ? state.roundScores[reg.id][activeRound][jdg.id]
             : (activeRound === 'qualifying' && !hasRoundStore && state.scores[reg.id] ? state.scores[reg.id][jdg.id] : undefined))
-        : (state.scores[reg.id] ? state.scores[reg.id][jdg.id] : undefined);
+        : (isDharmaQuiz
+            ? (dharmaScoreKeys.length > 0 ? regScoreObj[dharmaScoreKeys[0]] : undefined)
+            : (state.scores[reg.id] ? state.scores[reg.id][jdg.id] : undefined));
       const isLocked = savedScore !== undefined && !state.unlockedScoreCards[reg.id];
       const isUncheckedLock = !isAbsent && !isRecused && !isCheckedIn && !isLocked && !isApproved;
       const draft = state.draftCriteriaScores[reg.id] || {};
       const uncheckedNoticeHtml = (!isAbsent && !isRecused && !isCheckedIn)
         ? '<div style="padding:10px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12.5px;font-weight:700;">⚠️ นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่ก่อนลงคะแนน</div>'
         : '';
-      const inputsHtml = isRecused
-        ? '<div style="padding:12px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:13px;font-weight:600;">🔒 จำกัดสิทธิ์การลงคะแนน: ท่านสังกัดโรงเรียนเดียวกับผู้เข้าแข่งขัน จึงไม่มีสิทธิ์ลงคะแนนตัดสินให้ทีมโรงเรียนของตนเองในกิจกรรมนี้ (ยกเว้นกิจกรรมตอบปัญหาธรรมะ) ระบบจะคำนวณผลจากคะแนนของกรรมการท่านอื่นแทน</div>'
-        : (uncheckedNoticeHtml + crit.map(function (c) {
-            const val = (!isUncheckedLock && draft[c.key] !== undefined) ? draft[c.key] : '';
-            const inputDisabledAttr = (isAbsent || isLocked || isApproved || isRecused) ? ' disabled' : '';
-            const inputReadonlyAttr = isUncheckedLock ? ' readonly data-unchecked="1" placeholder="รอลงทะเบียน"' : '';
-            const extraStyle = isUncheckedLock ? 'background:#fffbeb;border-color:#fde68a;color:#b45309;cursor:not-allowed;' : '';
-            return '<div class="row-between crit-row-wrap" data-reg="' + esc(reg.id) + '" data-unchecked="' + (isUncheckedLock ? '1' : '0') + '" style="gap:10px;padding:6px 0;border-bottom:1px solid #f1f5f9;">' +
-              '<span style="font-size:13px;">' + esc(c.label) + ' <strong style="color:#b45309;">(เต็ม ' + esc(c.max) + ')</strong></span>' +
-              '<input type="number" min="0" max="' + esc(c.max) + '" step="0.5" class="input crit-inp" style="width:110px;text-align:right;' + extraStyle + '" data-reg="' + esc(reg.id) + '" data-key="' + esc(c.key) + '" data-max="' + esc(c.max) + '" value="' + esc(val) + '"' + inputDisabledAttr + inputReadonlyAttr + ' />' +
-            '</div>';
-          }).join(''));
 
-      const sumVal = crit.reduce(function (acc, c) {
-        const v = Number(draft[c.key]);
-        return acc + (Number.isNaN(v) ? 0 : v);
-      }, 0);
+      const dharmaSavedSheet = (isDharmaQuiz && state.dharmaQuizSheets) ? (state.dharmaQuizSheets[reg.id] || null) : null;
+      const dharmaGraderId = (dharmaSavedSheet && dharmaSavedSheet.gradedByJudgeId) || (dharmaScoreKeys[0] || '');
+      const dharmaGraderObj = dharmaGraderId ? state.judges.find(function (j) { return j.id === dharmaGraderId; }) : null;
+      const dharmaGraderLabel = (dharmaSavedSheet && dharmaSavedSheet.gradedByName) || (dharmaGraderObj && dharmaGraderObj.name) || ((dharmaGraderId === '__direct__' || dharmaGraderId === 'admin') ? 'ผู้ดูแลระบบ' : dharmaGraderId);
+      const activeDharmaMode = isDharmaQuiz
+        ? (state.judgeDharmaModeByReg[reg.id] || ((savedScore !== undefined && !dharmaSavedSheet) ? 'direct' : 'sheet'))
+        : 'direct';
+      const currentDharmaAnswers = (isDharmaQuiz && dharmaLevelConfig)
+        ? (state.dharmaSheetDrafts[reg.id] || (dharmaSavedSheet && dharmaSavedSheet.answers) || [])
+        : [];
+      const dharmaBulkStr = (isDharmaQuiz && dharmaLevelConfig)
+        ? (state.dharmaBulkInputByReg[reg.id] !== undefined
+            ? state.dharmaBulkInputByReg[reg.id]
+            : answersToBulkString(currentDharmaAnswers, dharmaLevelConfig.choiceStyle, dharmaLevelConfig.questionCount))
+        : '';
+      const dharmaPreview = (isDharmaQuiz && dharmaLevelConfig)
+        ? gradeDharmaQuizPreview(dharmaLevelConfig, currentDharmaAnswers)
+        : { correctCount: 0, answeredCount: 0, score: 0 };
+      const dharmaLabels = (isDharmaQuiz && dharmaLevelConfig)
+        ? getDharmaChoiceLabels(dharmaLevelConfig.choiceStyle)
+        : { A: 'ก', B: 'ข', C: 'ค', D: 'ง' };
+
+      const dharmaModeTabsHtml = (isDharmaQuiz && !isAbsent && !isRecused)
+        ? '<div class="row-between" style="gap:8px;padding-bottom:6px;border-bottom:1px solid #f1f5f9;">' +
+            '<div class="tabs">' +
+              '<button type="button" class="tab-btn jdg-dharma-mode ' + (activeDharmaMode === 'sheet' ? 'active' : '') + '" data-reg="' + esc(reg.id) + '" data-mode="sheet">📝 คีย์คำตอบจากกระดาษคำตอบ (ตรวจอัตโนมัติ)</button>' +
+              '<button type="button" class="tab-btn jdg-dharma-mode ' + (activeDharmaMode === 'direct' ? 'active-amber' : '') + '" data-reg="' + esc(reg.id) + '" data-mode="direct">✏️ กรอกคะแนนจากการตรวจปกติ</button>' +
+            '</div>' +
+            '<div class="row-wrap" style="gap:6px;">' +
+              (dharmaSavedSheet
+                ? '<span class="badge badge-sky">ตรวจกระดาษแล้ว (' + dharmaSavedSheet.correctCount + '/' + dharmaSavedSheet.totalQuestions + ' ข้อ)</span>'
+                : (savedScore !== undefined ? '<span class="badge badge-emerald">กรอกคะแนนปกติแล้ว</span>' : '')) +
+              (dharmaGraderLabel ? '<span class="badge badge-slate">ผู้ตรวจ: ' + esc(dharmaGraderLabel) + '</span>' : '') +
+            '</div>' +
+          '</div>'
+        : '';
+
+      let inputsHtml = '';
+      if (isRecused) {
+        inputsHtml = '<div style="padding:12px 14px;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#92400e;font-size:13px;font-weight:600;">🔒 จำกัดสิทธิ์การลงคะแนน: ท่านสังกัดโรงเรียนเดียวกับผู้เข้าแข่งขัน จึงไม่มีสิทธิ์ลงคะแนนตัดสินให้ทีมโรงเรียนของตนเองในกิจกรรมนี้ (ยกเว้นกิจกรรมตอบปัญหาธรรมะ) ระบบจะคำนวณผลจากคะแนนของกรรมการท่านอื่นแทน</div>';
+      } else if (isDharmaQuiz && activeDharmaMode === 'sheet' && dharmaLevelConfig) {
+        const sheetDisabled = isAbsent || isLocked || isApproved || isRecused;
+        const bulkReadonlyAttr = isUncheckedLock ? ' readonly data-unchecked="1" placeholder="รอลงทะเบียน"' : '';
+        const bulkExtraStyle = isUncheckedLock ? 'background:#fffbeb;border-color:#fde68a;color:#b45309;cursor:not-allowed;' : '';
+        inputsHtml = uncheckedNoticeHtml + dharmaModeTabsHtml +
+          '<div class="stack-sm" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px;">' +
+            (dharmaLevelKeyCount === 0
+              ? '<div style="padding:8px 12px;border-radius:8px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:12px;font-weight:700;">⚠️ ยังไม่ได้ตั้งค่าเฉลยข้อสอบ (สามารถคีย์คำตอบของนักเรียนไว้ก่อนได้ ระบบจะคำนวณคะแนนให้ทันทีเมื่อประธานตั้งค่าเฉลย)</div>'
+              : '') +
+            '<div class="row-wrap" style="gap:8px;align-items:center;">' +
+              '<input type="text" class="input jdg-dharma-bulk" data-reg="' + esc(reg.id) + '" style="flex:1;min-width:220px;font-family:monospace;letter-spacing:1.2px;' + bulkExtraStyle + '" value="' + esc(isUncheckedLock ? '' : dharmaBulkStr) + '"' + (bulkReadonlyAttr ? bulkReadonlyAttr : ' placeholder="พิมพ์คำตอบรวดเดียว เช่น ' + esc(dharmaLabels.A + dharmaLabels.B + dharmaLabels.C + dharmaLabels.D) + '..."') + (sheetDisabled ? ' disabled' : '') + ' />' +
+              '<button type="button" class="btn btn-rose btn-xs jdg-dharma-clear" data-reg="' + esc(reg.id) + '"' + ((sheetDisabled || isUncheckedLock) ? ' disabled' : '') + '>ล้างคำตอบ</button>' +
+            '</div>' +
+            '<div id="dharmaGrid_' + esc(reg.id) + '">' +
+              renderDharmaBubbleGridHtml({
+                questionCount: dharmaLevelConfig.questionCount,
+                choiceStyle: dharmaLevelConfig.choiceStyle,
+                answers: currentDharmaAnswers,
+                answerKey: dharmaLevelConfig.answerKey,
+                disabled: sheetDisabled,
+                dataAttr: 'data-jdg-q="' + esc(reg.id) + '" data-qidx',
+              }) +
+            '</div>' +
+            '<div id="dharmaPreview_' + esc(reg.id) + '" class="row-between" style="font-size:12.5px;font-weight:700;padding:8px 10px;background:#fff;border:1px solid #cbd5e1;border-radius:8px;">' +
+              '<span>ตอบแล้ว ' + dharmaPreview.answeredCount + '/' + dharmaLevelConfig.questionCount + ' ข้อ • ถูก <span style="color:#047857;">' + dharmaPreview.correctCount + '</span> ข้อ (ข้อละ ' + dharmaLevelConfig.pointsPerQuestion + ')</span>' +
+              '<span style="font-size:14px;color:#047857;">คะแนนอัตโนมัติ: ' + dharmaPreview.score.toFixed(2) + ' คะแนน</span>' +
+            '</div>' +
+          '</div>';
+      } else {
+        inputsHtml = uncheckedNoticeHtml + dharmaModeTabsHtml + crit.map(function (c) {
+          const val = (!isUncheckedLock && draft[c.key] !== undefined) ? draft[c.key] : '';
+          const inputDisabledAttr = (isAbsent || isLocked || isApproved || isRecused) ? ' disabled' : '';
+          const inputReadonlyAttr = isUncheckedLock ? ' readonly data-unchecked="1" placeholder="รอลงทะเบียน"' : '';
+          const extraStyle = isUncheckedLock ? 'background:#fffbeb;border-color:#fde68a;color:#b45309;cursor:not-allowed;' : '';
+          return '<div class="row-between crit-row-wrap" data-reg="' + esc(reg.id) + '" data-unchecked="' + (isUncheckedLock ? '1' : '0') + '" style="gap:10px;padding:6px 0;border-bottom:1px solid #f1f5f9;">' +
+            '<span style="font-size:13px;">' + esc(c.label) + ' <strong style="color:#b45309;">(เต็ม ' + esc(c.max) + ')</strong></span>' +
+            '<input type="number" min="0" max="' + esc(c.max) + '" step="0.5" class="input crit-inp" style="width:110px;text-align:right;' + extraStyle + '" data-reg="' + esc(reg.id) + '" data-key="' + esc(c.key) + '" data-max="' + esc(c.max) + '" value="' + esc(val) + '"' + inputDisabledAttr + inputReadonlyAttr + ' />' +
+          '</div>';
+        }).join('');
+      }
+
+      const sumVal = (isDharmaQuiz && activeDharmaMode === 'sheet')
+        ? ((isLocked && savedScore !== undefined) ? Number(savedScore) : dharmaPreview.score)
+        : crit.reduce(function (acc, c) {
+            const v = Number(draft[c.key]);
+            return acc + (Number.isNaN(v) ? 0 : v);
+          }, 0);
 
       const songMetaHtml = isTwoRound
         ? '<div style="font-size:12px;color:#b45309;margin-top:4px;">🎵 ' +
@@ -8657,6 +9677,12 @@
           '</div>'
         : '';
 
+      const saveBtnHtml = (!isAbsent && !isRecused && !isLocked)
+        ? ((isDharmaQuiz && activeDharmaMode === 'sheet')
+            ? '<button type="button" class="btn btn-primary btn-xs jdg-dharma-save-sheet" data-reg="' + esc(reg.id) + '"' + (isApproved ? ' disabled' : '') + '>✓ ตรวจและบันทึกคะแนน (' + dharmaPreview.score.toFixed(2) + ')</button>'
+            : '<button type="button" class="btn btn-primary btn-xs jdg-save-one" data-reg="' + esc(reg.id) + '"' + (isApproved ? ' disabled' : '') + '>💾 บันทึกทีมนี้</button>')
+        : '';
+
       return '<div class="card stack-sm" style="' + cardBgStyle + '">' +
         '<div class="row-between">' +
           '<div><span class="badge badge-sky">ทีมที่ ' + (idx + 1) + '</span> ' +
@@ -8679,8 +9705,8 @@
               : (isRecused
                   ? '<span class="badge badge-amber" style="font-size:13px;">จำกัดสิทธิ์ (โรงเรียนตน)</span>'
                   : '<span class="badge badge-amber" style="font-size:14px;">รวม: <span id="sum_' + esc(reg.id) + '">' + sumVal.toFixed(2) + '</span> / 100</span>')) +
-            (!isAbsent && !isRecused && isLocked ? '<button type="button" class="btn btn-outline btn-xs jdg-unlock" data-reg="' + esc(reg.id) + '"' + (isApproved ? ' disabled' : '') + '>✏ แก้ไขคะแนน</button>' : '') +
-            (!isAbsent && !isRecused && !isLocked ? '<button type="button" class="btn btn-primary btn-xs jdg-save-one" data-reg="' + esc(reg.id) + '"' + (isApproved ? ' disabled' : '') + '>💾 บันทึกทีมนี้</button>' : '') +
+            (!isAbsent && !isRecused && isLocked ? '<button type="button" class="btn btn-outline btn-xs jdg-unlock" data-reg="' + esc(reg.id) + '"' + (isApproved ? ' disabled' : '') + '>' + (isDharmaQuiz ? '✏ แก้ไขคำตอบ / คะแนน' : '✏ แก้ไขคะแนน') + '</button>' : '') +
+            saveBtnHtml +
           '</div>' +
         '</div>' +
         inputsHtml +
@@ -8803,40 +9829,41 @@
         '</div>'
       : '';
 
-    const dharmaBlockedHtml =
-      '<div class="card stack-sm" style="background:#fffbeb;border-color:#fde68a;color:#78350f;">' +
-        '<h3 style="margin:0;color:#78350f;">🛡 สิทธิ์การลงคะแนนกิจกรรมตอบปัญหาธรรมะ (' + esc(jdg.level) + ')</h3>' +
-        '<p style="margin:0;font-size:13.5px;line-height:1.6;">กิจกรรมการแข่งขัน <strong>ตอบปัญหาธรรมะ (ทุกระดับ)</strong> กำหนดให้เฉพาะ <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ <strong>ไม่ต้องเฉลี่ยคะแนน</strong></p>' +
-        '<div style="font-size:12.5px;font-weight:700;background:#fff;border:1px solid #fde68a;border-radius:10px;padding:8px 12px;">' +
-          'ประธานกรรมการตัดสินประจำระดับนี้: ' +
-          (levelChairmanJudges.length > 0
-            ? esc(levelChairmanJudges.map(function (j) { return j.name + ' (' + (j.position || 'ประธาน') + ')'; }).join(', '))
-            : 'ยังไม่มีการแต่งตั้งประธานกรรมการตัดสินในระดับนี้') +
-        '</div>' +
-        '<div><button type="button" class="btn btn-amber btn-sm" id="btnDharmaGoAbsent">🚫 ไปที่เมนูแจ้งไม่เข้าร่วมแข่งขัน</button></div>' +
-      '</div>';
+    const dharmaInfoBarHtml = (isDharmaQuiz && dharmaLevelConfig)
+      ? '<div class="card row-between" style="border-color:#bae6fd;background:#f0f9ff;color:#0c4a6e;">' +
+          '<div style="font-size:12.5px;line-height:1.5;">' +
+            '<div>📝 <strong>ระบบช่วยตรวจกระดาษคำตอบตอบปัญหาธรรมะ (ร่วมตรวจได้ทุกกรรมการในระดับ)</strong></div>' +
+            '<div>กระดาษคำตอบ: <strong>' + dharmaLevelConfig.questionCount + ' ข้อ</strong> (ข้อละ ' + dharmaLevelConfig.pointsPerQuestion + ' คะแนน) • ตั้งค่าเฉลยแล้ว <strong>' + dharmaLevelKeyCount + '/' + dharmaLevelConfig.questionCount + '</strong> ข้อ • หรือสลับกรอกคะแนนจากการตรวจปกติได้ทุกทีม</div>' +
+          '</div>' +
+          '<div class="row-wrap">' +
+            '<button type="button" class="btn btn-outline btn-xs" id="btnJdgDharmaPrintBlank">🖨 พิมพ์กระดาษคำตอบเปล่า</button>' +
+            (isChairman && !isApproved ? '<button type="button" class="btn btn-sky btn-xs" id="btnJdgDharmaConfig">⚙ ตั้งค่ากระดาษคำตอบและเฉลย</button>' : '') +
+          '</div>' +
+        '</div>'
+      : '';
 
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
-          '<div><h2 style="margin:0;">⚖ ลงคะแนนตัดสิน: ' + esc(comp ? comp.name : '-') + '</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ระดับ: ' + esc(jdg.level) + ' • กรรมการ: ' + esc(jdg.name) + (jdg.position ? ' (' + esc(jdg.position) + ')' : '') + (ownSchool ? ' • สังกัด: ' + esc(ownSchool.name) : '') + (isDharmaQuiz ? ' • ' + (isChairman ? 'ผู้ลงคะแนนคนเดียว (ประธานกรรมการตัดสิน) • ไม่ต้องเฉลี่ยคะแนน' : 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่ลงคะแนนได้') : '') + (isTwoRound ? ' • ' + activeRoundLabel : '') + '</p></div>' +
+          '<div><h2 style="margin:0;">⚖ ลงคะแนนตัดสิน: ' + esc(comp ? comp.name : '-') + '</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">ระดับ: ' + esc(jdg.level) + ' • กรรมการ: ' + esc(jdg.name) + (jdg.position ? ' (' + esc(jdg.position) + ')' : '') + (ownSchool ? ' • สังกัด: ' + esc(ownSchool.name) : '') + (isDharmaQuiz ? ' • ตอบปัญหาธรรมะ (ตรวจกระดาษคำตอบอัตโนมัติร่วมกันทุกกรรมการ / กรอกคะแนนปกติ • ไม่ต้องเฉลี่ย)' : '') + (isTwoRound ? ' • ' + activeRoundLabel : '') + '</p></div>' +
           '<div class="row-wrap">' +
             chairmanBtnHtml +
-            (!isDharmaLockedNonChairman
-              ? '<button type="button" class="btn btn-primary" id="btnSaveAllScores"' + (isApproved ? ' disabled' : '') + '>' + (activeSchoolOpt ? '💾 บันทึกคะแนน (' + esc(activeSchoolOpt.schoolName) + ')' : '💾 บันทึกคะแนนทั้งหมด') + '</button>'
-              : '') +
+            '<button type="button" class="btn btn-primary" id="btnSaveAllScores"' + (isApproved ? ' disabled' : '') + '>' + (activeSchoolOpt ? '💾 บันทึกคะแนน (' + esc(activeSchoolOpt.schoolName) + ')' : (isDharmaQuiz ? '💾 บันทึกคะแนนที่กรอกปกติทั้งหมด' : '💾 บันทึกคะแนนทั้งหมด')) + '</button>' +
           '</div>' +
         '</div>' +
         statusBannersHtml +
-        (isDharmaLockedNonChairman
-          ? dharmaBlockedHtml
-          : (roundSwitcherHtml + schoolSelectorHtml + (cards || '<div class="card" style="text-align:center;color:#94a3b8;">ยังไม่มีทีมสมัครแข่งขันในระดับนี้</div>'))) +
+        dharmaInfoBarHtml +
+        roundSwitcherHtml +
+        schoolSelectorHtml +
+        (cards || '<div class="card" style="text-align:center;color:#94a3b8;">ยังไม่มีทีมสมัครแข่งขันในระดับนี้</div>') +
       '</div>';
 
-    if (document.getElementById('btnDharmaGoAbsent')) {
-      document.getElementById('btnDharmaGoAbsent').onclick = function () {
-        state.activeMenu = 'judge-absent';
-        renderAll();
+    if (document.getElementById('btnJdgDharmaPrintBlank')) {
+      document.getElementById('btnJdgDharmaPrintBlank').onclick = function () { printBlankDharmaAnswerSheet(jdg.level); };
+    }
+    if (document.getElementById('btnJdgDharmaConfig')) {
+      document.getElementById('btnJdgDharmaConfig').onclick = function () {
+        openDharmaConfigModal(jdg.level, function () { initJudgeDrafts(); });
       };
     }
 
@@ -8898,8 +9925,7 @@
         .filter(function (j) {
           return (
             j.competitionId === jdg.competitionId &&
-            String(j.level || '').trim() === String(jdg.level || '').trim() &&
-            (!isDharmaQuiz || isChairmanJudgePosition(j.position))
+            String(j.level || '').trim() === String(jdg.level || '').trim()
           );
         })
         .sort(function (a, b) {
@@ -9031,9 +10057,23 @@
           ? '<div style="margin-top:4px;display:inline-block;background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:6px;padding:2px 8px;font-size:11px;font-weight:600;">หมายเหตุการตัดสิน: ' + esc(tieNoteText) + '</div>'
           : '';
 
-        const judgeBreakdownHtml = entry.isAbsent
-          ? '<span style="color:#94a3b8;">-</span>'
-          : '<div class="row-wrap" style="gap:4px;">' +
+        let judgeBreakdownHtml = '<span style="color:#94a3b8;">-</span>';
+        if (!entry.isAbsent) {
+          if (isDharmaQuiz) {
+            const sheet = state.dharmaQuizSheets ? state.dharmaQuizSheets[entry.reg.id] : null;
+            const graderIds = Object.keys(entry.judgeScores || {});
+            const firstGraderId = graderIds[0] || '';
+            const graderObj = firstGraderId ? (levelReviewJudges.find(function (j) { return j.id === firstGraderId; }) || state.judges.find(function (j) { return j.id === firstGraderId; })) : null;
+            const graderLabel = (sheet && sheet.gradedByName) || (graderObj && graderObj.name) || (firstGraderId === '__direct__' ? 'ผู้ดูแลระบบ' : firstGraderId);
+            if (sheet) {
+              judgeBreakdownHtml = '<span class="badge badge-sky" style="font-size:11px;">ตรวจกระดาษ (ถูก ' + sheet.correctCount + '/' + sheet.totalQuestions + ' ข้อ)' + (graderLabel ? ' • โดย ' + esc(graderLabel) : '') + '</span>';
+            } else if (entry.hasScore) {
+              judgeBreakdownHtml = '<span class="badge badge-emerald" style="font-size:11px;">กรอกคะแนนปกติ' + (graderLabel ? ' • โดย ' + esc(graderLabel) : '') + '</span>';
+            } else {
+              judgeBreakdownHtml = '<span class="badge" style="font-size:11px;background:#f8fafc;color:#94a3b8;border-color:#e2e8f0;">รอตรวจ / รอคะแนน</span>';
+            }
+          } else {
+            judgeBreakdownHtml = '<div class="row-wrap" style="gap:4px;">' +
               levelReviewJudges.map(function (jdgItem) {
                 const restricted = Boolean((state.recusedJudges[entry.reg.id] && state.recusedJudges[entry.reg.id][jdgItem.id]) || isJudgeOwnSchoolRestricted(jdgItem, entry.reg));
                 if (restricted) {
@@ -9041,11 +10081,13 @@
                 }
                 const sc = entry.judgeScores[jdgItem.id];
                 if (typeof sc === 'number' && !Number.isNaN(sc)) {
-                  return '<span class="badge badge-slate" style="font-size:11px;">' + esc(jdgItem.name) + ': ' + sc.toFixed(isDharmaQuiz ? 0 : 2) + '</span>';
+                  return '<span class="badge badge-slate" style="font-size:11px;">' + esc(jdgItem.name) + ': ' + sc.toFixed(2) + '</span>';
                 }
                 return '<span class="badge" style="font-size:11px;background:#f8fafc;color:#94a3b8;border-color:#e2e8f0;">' + esc(jdgItem.name) + ': รอคะแนน</span>';
               }).join('') +
             '</div>';
+          }
+        }
 
         const totalCellHtml = entry.isAbsent
           ? '<span style="color:#94a3b8;">-</span>'
@@ -9087,7 +10129,7 @@
                 '<div style="font-size:11.5px;font-weight:700;opacity:0.9;">📋 ตรวจสอบผลคะแนนก่อนแจ้งอนุมัติผลไปยังผู้ดูแลระบบ</div>' +
                 '<strong style="font-size:16px;">' + esc(comp ? comp.name : '-') + ' (' + esc(jdg.level) + ')</strong>' +
                 '<div style="font-size:12px;opacity:0.92;margin-top:2px;">ประธานกรรมการตัดสิน: <strong>' + esc(jdg.name) + '</strong>' +
-                  (isDharmaQuiz ? ' • ตอบปัญหาธรรมะ (ประธานกรรมการเป็นผู้ลงคะแนนคนเดียว)' : (isTwoRound ? ' • ระบบ 2 รอบ (รอบตัดสิน 1–10 + รอบคัดเลือกต่อท้าย)' : ' • คะแนนเฉลี่ยจากคณะกรรมการตัดสิน (เต็ม 100)')) +
+                  (isDharmaQuiz ? ' • ตอบปัญหาธรรมะ (ตรวจกระดาษคำตอบ / กรอกคะแนนปกติ • เต็ม 100)' : (isTwoRound ? ' • ระบบ 2 รอบ (รอบตัดสิน 1–10 + รอบคัดเลือกต่อท้าย)' : ' • คะแนนเฉลี่ยจากคณะกรรมการตัดสิน (เต็ม 100)')) +
                 '</div>' +
               '</div>' +
               '<button type="button" class="btn btn-outline btn-xs" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);" id="btnCloseChairmanReviewX">✕</button>' +
@@ -9103,8 +10145,8 @@
               '<div class="table-wrap"><table class="data-table"><thead><tr>' +
                 '<th>ลำดับที่</th>' +
                 '<th>โรงเรียน / ผู้เข้าแข่งขัน</th>' +
-                '<th>' + (isDharmaQuiz ? 'คะแนนประธานกรรมการ' : 'คะแนนกรรมการแต่ละท่าน') + '</th>' +
-                '<th style="text-align:right;">' + (isDharmaQuiz ? 'คะแนน (ข้อที่ถูก)' : 'คะแนนรวม (เต็ม 100)') + '</th>' +
+                '<th>' + (isDharmaQuiz ? 'วิธีตรวจ / ผู้ตรวจ' : 'คะแนนกรรมการแต่ละท่าน') + '</th>' +
+                '<th style="text-align:right;">คะแนนรวม (เต็ม 100)</th>' +
                 '<th style="text-align:center;">ระดับรางวัล</th>' +
               '</tr></thead><tbody>' + tableRowsHtml + '</tbody></table></div>' +
             '</div>' +
@@ -9247,6 +10289,119 @@
       };
     });
 
+    if (isDharmaQuiz && dharmaLevelConfig) {
+      main.querySelectorAll('.jdg-dharma-mode').forEach(function (btn) {
+        btn.onclick = function () {
+          const rId = btn.getAttribute('data-reg');
+          const mode = btn.getAttribute('data-mode') === 'direct' ? 'direct' : 'sheet';
+          if (rId) {
+            state.judgeDharmaModeByReg[rId] = mode;
+            renderAll();
+          }
+        };
+      });
+      main.querySelectorAll('.jdg-dharma-bulk').forEach(function (inp) {
+        if (inp.getAttribute('data-unchecked') === '1') {
+          const trigger = function (e) {
+            if (e && e.stopPropagation) e.stopPropagation();
+            inp.blur();
+            openUncheckedModalForReg(inp.getAttribute('data-reg'));
+          };
+          inp.onfocus = trigger;
+          inp.onclick = trigger;
+        }
+        inp.oninput = function () {
+          const rId = inp.getAttribute('data-reg');
+          if (!rId || !isRegCheckedIn(rId)) {
+            inp.value = '';
+            openUncheckedModalForReg(rId);
+            return;
+          }
+          state.dharmaBulkInputByReg[rId] = inp.value;
+          const nextArr = parseDharmaAnswerString(inp.value, dharmaLevelConfig.questionCount);
+          state.dharmaSheetDrafts[rId] = nextArr;
+          const gridEl = document.getElementById('dharmaGrid_' + rId);
+          if (gridEl) {
+            gridEl.innerHTML = renderDharmaBubbleGridHtml({
+              questionCount: dharmaLevelConfig.questionCount,
+              choiceStyle: dharmaLevelConfig.choiceStyle,
+              answers: nextArr,
+              answerKey: dharmaLevelConfig.answerKey,
+              disabled: isApproved,
+              dataAttr: 'data-jdg-q="' + esc(rId) + '" data-qidx',
+            });
+            bindDharmaGridForReg(rId);
+          }
+          const prev = gradeDharmaQuizPreview(dharmaLevelConfig, nextArr);
+          const prevEl = document.getElementById('dharmaPreview_' + rId);
+          if (prevEl) {
+            prevEl.innerHTML = '<span>ตอบแล้ว ' + prev.answeredCount + '/' + dharmaLevelConfig.questionCount + ' ข้อ • ถูก <span style="color:#047857;">' + prev.correctCount + '</span> ข้อ (ข้อละ ' + dharmaLevelConfig.pointsPerQuestion + ')</span><span style="font-size:14px;color:#047857;">คะแนนอัตโนมัติ: ' + prev.score.toFixed(2) + ' คะแนน</span>';
+          }
+          const sumEl = document.getElementById('sum_' + rId);
+          if (sumEl) sumEl.textContent = prev.score.toFixed(2);
+          const saveSheetBtn = main.querySelector('.jdg-dharma-save-sheet[data-reg="' + rId + '"]');
+          if (saveSheetBtn) saveSheetBtn.textContent = '✓ ตรวจและบันทึกคะแนน (' + prev.score.toFixed(2) + ')';
+        };
+      });
+      main.querySelectorAll('.jdg-dharma-clear').forEach(function (btn) {
+        btn.onclick = function () {
+          const rId = btn.getAttribute('data-reg');
+          if (!rId) return;
+          state.dharmaSheetDrafts[rId] = [];
+          state.dharmaBulkInputByReg[rId] = '';
+          renderAll();
+        };
+      });
+      function bindDharmaGridForReg(targetRegId) {
+        const sel = targetRegId ? '.dharma-bubble-btn[data-jdg-q="' + targetRegId + '"]' : '.dharma-bubble-btn[data-jdg-q]';
+        main.querySelectorAll(sel).forEach(function (btn) {
+          btn.onclick = function () {
+            const rId = btn.getAttribute('data-jdg-q');
+            const qIdx = Number(btn.getAttribute('data-qidx'));
+            const choice = btn.getAttribute('data-choice') || '';
+            if (!rId || !isRegCheckedIn(rId)) {
+              openUncheckedModalForReg(rId);
+              return;
+            }
+            const cur = Array.isArray(state.dharmaSheetDrafts[rId]) ? state.dharmaSheetDrafts[rId].slice() : [];
+            while (cur.length < dharmaLevelConfig.questionCount) cur.push('');
+            cur[qIdx] = cur[qIdx] === choice ? '' : choice;
+            state.dharmaSheetDrafts[rId] = cur;
+            state.dharmaBulkInputByReg[rId] = answersToBulkString(cur, dharmaLevelConfig.choiceStyle, dharmaLevelConfig.questionCount);
+            renderAll();
+          };
+        });
+      }
+      bindDharmaGridForReg('');
+      main.querySelectorAll('.jdg-dharma-save-sheet').forEach(function (btn) {
+        btn.onclick = async function () {
+          const rId = btn.getAttribute('data-reg');
+          if (!rId) return;
+          if (!isRegCheckedIn(rId)) {
+            openUncheckedModalForReg(rId);
+            return;
+          }
+          const ans = Array.isArray(state.dharmaSheetDrafts[rId]) ? state.dharmaSheetDrafts[rId] : [];
+          btn.disabled = true;
+          try {
+            const res = await apiCall('grade_dharma_quiz_sheet', {
+              registrationId: rId,
+              answers: ans,
+            });
+            delete state.unlockedScoreCards[rId];
+            if (state.draftCriteriaScores[rId] && res.sheet) {
+              state.draftCriteriaScores[rId].correctAnswers = res.sheet.score;
+            }
+            showToast(res.message || 'ตรวจกระดาษคำตอบเรียบร้อยแล้ว');
+            renderAll();
+          } catch (err) {
+            btn.disabled = false;
+            showToast(err.message, 'error');
+          }
+        };
+      });
+    }
+
     main.querySelectorAll('.jdg-unlock').forEach(function (btn) {
       btn.onclick = function () { state.unlockedScoreCards[btn.getAttribute('data-reg')] = true; renderAll(); };
     });
@@ -9286,6 +10441,13 @@
           if ((state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id]) || isJudgeOwnSchoolRestricted(jdg, r)) {
             hasRestrictedActive = true;
             continue;
+          }
+          if (isDharmaQuiz) {
+            const regObj = state.scores[r.id] || {};
+            const hasSavedSheet = Boolean(state.dharmaQuizSheets && state.dharmaQuizSheets[r.id]);
+            const hasSavedAny = Object.keys(regObj).length > 0;
+            const rMode = state.judgeDharmaModeByReg[r.id] || ((hasSavedAny && !hasSavedSheet) ? 'direct' : 'sheet');
+            if (rMode !== 'direct') continue;
           }
           hasEligibleActive = true;
           const row = state.draftCriteriaScores[r.id] || {};

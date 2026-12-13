@@ -252,6 +252,30 @@ interface CertNumberConfig {
   overrides: Record<string, string>;
 }
 
+type DharmaChoiceCode = '' | 'A' | 'B' | 'C' | 'D';
+type DharmaChoiceStyle = 'thai' | 'num';
+
+interface DharmaQuizConfigItem {
+  questionCount: number;
+  pointsPerQuestion: number;
+  choiceStyle: DharmaChoiceStyle;
+  answerKey: DharmaChoiceCode[];
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+interface DharmaQuizSheetItem {
+  answers: DharmaChoiceCode[];
+  correctCount: number;
+  answeredCount: number;
+  totalQuestions: number;
+  pointsPerQuestion: number;
+  score: number;
+  gradedByJudgeId: string;
+  gradedByName: string;
+  gradedAt: string;
+}
+
 interface CertificateItem {
   registryKey?: string;
   certNumber: string;
@@ -1405,6 +1429,77 @@ interface RankedCompetitionEntry {
   roundInfo: ReturnType<typeof getRegRoundBreakdown>;
 }
 
+function normalizeDharmaChoice(raw: unknown): DharmaChoiceCode {
+  const s = String(raw || '').trim().toUpperCase();
+  if (s === 'A' || s === '1' || s === '๑' || s === 'ก') return 'A';
+  if (s === 'B' || s === '2' || s === '๒' || s === 'ข') return 'B';
+  if (s === 'C' || s === '3' || s === '๓' || s === 'ค') return 'C';
+  if (s === 'D' || s === '4' || s === '๔' || s === 'ง') return 'D';
+  return '';
+}
+
+function getDharmaChoiceLabels(style: DharmaChoiceStyle): Record<'A' | 'B' | 'C' | 'D', string> {
+  return style === 'num'
+    ? { A: '1', B: '2', C: '3', D: '4' }
+    : { A: 'ก', B: 'ข', C: 'ค', D: 'ง' };
+}
+
+function parseDharmaAnswerString(input: string, length: number): DharmaChoiceCode[] {
+  const tokens: DharmaChoiceCode[] = [];
+  for (const ch of String(input || '')) {
+    if (/\s|,|;|\||\/|\\/.test(ch)) continue;
+    const upper = ch.toUpperCase();
+    if (upper === '-' || upper === '0' || upper === '.' || upper === '_' || upper === 'X') {
+      tokens.push('');
+    } else {
+      const mapped = normalizeDharmaChoice(upper);
+      if (mapped) {
+        tokens.push(mapped);
+      }
+    }
+    if (tokens.length >= length) break;
+  }
+  return Array.from({ length }, (_, idx) => tokens[idx] || '');
+}
+
+function answersToBulkString(answers: DharmaChoiceCode[], style: DharmaChoiceStyle, length: number): string {
+  const labels = getDharmaChoiceLabels(style);
+  const parts: string[] = [];
+  for (let i = 0; i < length; i += 1) {
+    const code = answers[i] || '';
+    parts.push(code ? labels[code] : '-');
+  }
+  return parts.join('');
+}
+
+function gradeDharmaQuizPreview(
+  config: Pick<DharmaQuizConfigItem, 'questionCount' | 'pointsPerQuestion' | 'answerKey'>,
+  rawAnswers: DharmaChoiceCode[]
+) {
+  const count = Math.min(100, Math.max(1, Math.floor(Number(config.questionCount) || 50)));
+  const pts = Number(config.pointsPerQuestion) > 0 ? Number(config.pointsPerQuestion) : 100 / count;
+  const normalizedAnswers: DharmaChoiceCode[] = Array.from({ length: count }, (_, idx) =>
+    normalizeDharmaChoice(rawAnswers[idx])
+  );
+  let correctCount = 0;
+  let answeredCount = 0;
+  for (let i = 0; i < count; i += 1) {
+    const ans = normalizedAnswers[i];
+    const key = normalizeDharmaChoice(config.answerKey?.[i]);
+    if (ans) answeredCount += 1;
+    if (ans && key && ans === key) correctCount += 1;
+  }
+  const score = Number(Math.min(100, correctCount * pts).toFixed(2));
+  return {
+    answers: normalizedAnswers,
+    correctCount,
+    answeredCount,
+    totalQuestions: count,
+    pointsPerQuestion: pts,
+    score
+  };
+}
+
 function buildCompetitionRankedList(
   compId: string,
   level: string,
@@ -1423,20 +1518,6 @@ function buildCompetitionRankedList(
   const isDharmaQuiz = compId === 'comp-7';
 
   if (!isTwoRound) {
-    const dharmaChairmanIds =
-      isDharmaQuiz && judgesList
-        ? new Set(
-            judgesList
-              .filter(
-                (j) =>
-                  j.competitionId === compId &&
-                  String(j.level || '').trim() === normalizedLevel &&
-                  isChairmanJudgePosition(j.position)
-              )
-              .map((j) => j.id)
-          )
-        : null;
-
     const sorted = levelRegs
       .map((reg, idx) => {
         const isAbsent = Boolean(absentMap[reg.id]);
@@ -1444,8 +1525,8 @@ function buildCompetitionRankedList(
         const rawJudgeScores = isAbsent ? {} : scoresMap[reg.id] || {};
         const filteredJudgeScores: Record<string, number> = {};
         Object.entries(rawJudgeScores).forEach(([jid, val]) => {
-          if (excludedForReg?.[jid]) return;
-          if (dharmaChairmanIds && !dharmaChairmanIds.has(jid)) return;
+          if (!isDharmaQuiz && excludedForReg?.[jid]) return;
+          if (isDharmaQuiz && excludedForReg?.[jid]) return;
           filteredJudgeScores[jid] = val;
         });
 
@@ -1453,11 +1534,11 @@ function buildCompetitionRankedList(
         let hasScore = false;
         if (!isAbsent) {
           if (isDharmaQuiz) {
-            const chairmanVals = Object.values(filteredJudgeScores).filter(
+            const directVals = Object.values(filteredJudgeScores).filter(
               (v) => typeof v === 'number' && !Number.isNaN(v)
             );
-            if (chairmanVals.length > 0) {
-              entryScore = Number(chairmanVals[0].toFixed(2));
+            if (directVals.length > 0) {
+              entryScore = Number(directVals[0].toFixed(2));
               hasScore = true;
             }
           } else {
@@ -1845,32 +1926,32 @@ function getCardDetailsBoxMetrics(lines: string[], hasQrFooter = true) {
   const estimateLines = (charsPerLine: number) =>
     lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(getCardVisibleLength(line) / charsPerLine)), 0);
   const firstLineLen = getCardVisibleLength(lines[0] || '');
-  const schoolFontSizePx = firstLineLen <= 26 ? 15 : firstLineLen <= 36 ? 13.8 : 12.6;
+  const schoolFontSizePx = firstLineLen <= 26 ? 14.2 : firstLineLen <= 36 ? 13.0 : 12.0;
   const previewSchoolCls = firstLineLen <= 26 ? 'text-[13.5px]' : firstLineLen <= 36 ? 'text-[12.5px]' : 'text-[11.5px]';
 
   if (!hasQrFooter) {
     if (estimateLines(36) <= 6) {
-      return { fontSizePx: 14.5, lineHeight: 1.32, rowGapPx: 3, padding: '9px 14px', previewTextCls: 'text-[12.5px]', schoolFontSizePx, previewSchoolCls };
+      return { fontSizePx: 13.6, lineHeight: 1.28, rowGapPx: 2.5, padding: '8px 13px', previewTextCls: 'text-[12.5px]', schoolFontSizePx, previewSchoolCls };
     }
     if (estimateLines(40) <= 8) {
-      return { fontSizePx: 13.5, lineHeight: 1.28, rowGapPx: 2.5, padding: '8px 13px', previewTextCls: 'text-[12px]', schoolFontSizePx, previewSchoolCls };
+      return { fontSizePx: 12.6, lineHeight: 1.25, rowGapPx: 2, padding: '7px 12px', previewTextCls: 'text-[12px]', schoolFontSizePx, previewSchoolCls };
     }
     if (estimateLines(44) <= 10) {
-      return { fontSizePx: 12.4, lineHeight: 1.25, rowGapPx: 2, padding: '7px 12px', previewTextCls: 'text-[11px]', schoolFontSizePx, previewSchoolCls };
+      return { fontSizePx: 11.8, lineHeight: 1.22, rowGapPx: 2, padding: '6px 11px', previewTextCls: 'text-[11px]', schoolFontSizePx, previewSchoolCls };
     }
-    return { fontSizePx: 11.4, lineHeight: 1.22, rowGapPx: 2, padding: '6px 10px', previewTextCls: 'text-[10.5px]', schoolFontSizePx, previewSchoolCls };
+    return { fontSizePx: 10.8, lineHeight: 1.2, rowGapPx: 1.5, padding: '5px 10px', previewTextCls: 'text-[10.5px]', schoolFontSizePx, previewSchoolCls };
   }
 
   if (estimateLines(36) <= 6) {
-    return { fontSizePx: 12.8, lineHeight: 1.26, rowGapPx: 2, padding: '6px 12px', previewTextCls: 'text-[12px]', schoolFontSizePx, previewSchoolCls };
+    return { fontSizePx: 12.0, lineHeight: 1.24, rowGapPx: 1.5, padding: '5px 11px', previewTextCls: 'text-[12px]', schoolFontSizePx, previewSchoolCls };
   }
   if (estimateLines(40) <= 8) {
-    return { fontSizePx: 11.8, lineHeight: 1.23, rowGapPx: 2, padding: '5px 11px', previewTextCls: 'text-[11.5px]', schoolFontSizePx, previewSchoolCls };
+    return { fontSizePx: 11.2, lineHeight: 1.21, rowGapPx: 1.5, padding: '4.5px 10px', previewTextCls: 'text-[11.5px]', schoolFontSizePx, previewSchoolCls };
   }
   if (estimateLines(44) <= 10) {
-    return { fontSizePx: 10.8, lineHeight: 1.2, rowGapPx: 1.5, padding: '5px 10px', previewTextCls: 'text-[10.5px]', schoolFontSizePx, previewSchoolCls };
+    return { fontSizePx: 10.4, lineHeight: 1.18, rowGapPx: 1.5, padding: '4px 9px', previewTextCls: 'text-[10.5px]', schoolFontSizePx, previewSchoolCls };
   }
-  return { fontSizePx: 10.0, lineHeight: 1.18, rowGapPx: 1.5, padding: '4px 9px', previewTextCls: 'text-[10px]', schoolFontSizePx, previewSchoolCls };
+  return { fontSizePx: 9.8, lineHeight: 1.16, rowGapPx: 1.5, padding: '4px 8px', previewTextCls: 'text-[10px]', schoolFontSizePx, previewSchoolCls };
 }
 
 const DEFAULT_CERT_NUMBER_CONFIG: CertNumberConfig = {
@@ -1945,7 +2026,7 @@ function formatCertificateNumber(
   const year = (config?.year || DEFAULT_CERT_NUMBER_CONFIG.year).trim();
   const digits = config?.digits || DEFAULT_CERT_NUMBER_CONFIG.digits;
   const paddedSeq = String(sequenceNum).padStart(digits, '0');
-  return `เลขที่ ${prefix}_${roleCode}_${paddedSeq} /${year}`;
+  return `เลขที่ ${prefix}.${roleCode}.${paddedSeq} /${year}`;
 }
 
 /**
@@ -1982,7 +2063,7 @@ function buildCardSheetsHtml(cardsArray: string[], layoutMode = '4-up') {
 /**
  * สร้างเอกสาร HTML พร้อมพิมพ์/บันทึกเป็น PDF ด้วยขนาดกระดาษที่กำหนดอย่างแม่นยำ
  * รองรับ:
- * - บัตรผู้เข้าแข่งขัน / บัตรครูผู้ฝึกสอน / บัตรกรรมการ ขนาด 148.5mm x 105mm (14.85 x 10.5 ซม.) แนวตั้ง
+ * - บัตรผู้เข้าแข่งขัน / บัตรครูผู้ฝึกสอน / บัตรกรรมการ ขนาด 100mm x 140mm (10 x 14 ซม.) แนวตั้ง
  *   ทั้งแบบ 4 ต่อ 1 (ลงกระดาษ A4 แนวตั้ง แผ่นละ 4 ใบ) และแบบ 1 ต่อ 1
  * - เกียรติบัตร ขนาด A4 แนวนอน (297mm x 210mm)
  * - รายงานผลการแข่งขัน ขนาด A4 แนวตั้ง
@@ -2076,7 +2157,7 @@ function buildPrintableHtmlDoc(
           .a4-4up-sheet.portrait-4up {
             width: 210mm;
             height: 297mm;
-            padding: 6mm;
+            padding: 4mm 2.5mm;
             overflow: hidden;
           }
           .grid-4up {
@@ -2091,7 +2172,7 @@ function buildPrintableHtmlDoc(
           .grid-4up.portrait-grid-4up {
             grid-template-columns: repeat(2, minmax(0, 1fr));
             grid-template-rows: repeat(2, minmax(0, 1fr));
-            gap: 4mm;
+            gap: 3mm;
           }
           .card-slot-4up {
             width: 100%;
@@ -2109,7 +2190,7 @@ function buildPrintableHtmlDoc(
           }
           .grid-4up.portrait-grid-4up .card-item {
             flex-shrink: 0;
-            transform: scale(0.88);
+            transform: none;
             transform-origin: center center;
           }
           ${extraStyleCss}
@@ -2487,7 +2568,7 @@ export default function App() {
         #${rootId} .a4-4up-sheet.portrait-4up {
           width: 210mm;
           height: 297mm;
-          padding: 6mm;
+          padding: 4mm 2.5mm;
           overflow: hidden;
         }
         #${rootId} .grid-4up {
@@ -2502,7 +2583,7 @@ export default function App() {
         #${rootId} .grid-4up.portrait-grid-4up {
           grid-template-columns: repeat(2, minmax(0, 1fr));
           grid-template-rows: repeat(2, minmax(0, 1fr));
-          gap: 4mm;
+          gap: 3mm;
         }
         #${rootId} .card-slot-4up {
           width: 100%;
@@ -2520,7 +2601,7 @@ export default function App() {
         }
         #${rootId} .grid-4up.portrait-grid-4up .card-item {
           flex-shrink: 0;
-          transform: scale(0.88);
+          transform: none;
           transform-origin: center center;
         }
         ${doc.extraStyleCss || ''}
@@ -2591,10 +2672,10 @@ export default function App() {
     let host: HTMLDivElement | null = null;
     try {
       const isLandscape = doc.pageSizeCss.includes('landscape');
-      const isCard1Up = doc.pageSizeCss.includes('105mm');
+      const isCard1Up = doc.pageSizeCss.includes('100mm');
       const orientation: 'portrait' | 'landscape' = isLandscape ? 'landscape' : 'portrait';
-      const pageW = isLandscape ? 297 : isCard1Up ? 105 : 210;
-      const pageH = isLandscape ? 210 : isCard1Up ? 148.5 : 297;
+      const pageW = isLandscape ? 297 : isCard1Up ? 100 : 210;
+      const pageH = isLandscape ? 210 : isCard1Up ? 140 : 297;
 
       host = document.createElement('div');
       host.style.cssText =
@@ -2620,7 +2701,7 @@ export default function App() {
         .pdf-host-wrap .a4-4up-sheet.portrait-4up {
           width: 210mm;
           height: 297mm;
-          padding: 6mm;
+          padding: 4mm 2.5mm;
           overflow: hidden;
         }
         .pdf-host-wrap .grid-4up {
@@ -2635,7 +2716,7 @@ export default function App() {
         .pdf-host-wrap .grid-4up.portrait-grid-4up {
           grid-template-columns: repeat(2, minmax(0, 1fr));
           grid-template-rows: repeat(2, minmax(0, 1fr));
-          gap: 4mm;
+          gap: 3mm;
         }
         .pdf-host-wrap .card-slot-4up {
           width: 100%;
@@ -2653,7 +2734,7 @@ export default function App() {
         }
         .pdf-host-wrap .grid-4up.portrait-grid-4up .card-item {
           flex-shrink: 0;
-          transform: scale(0.88);
+          transform: none;
           transform-origin: center center;
         }
         ${doc.extraStyleCss || ''}
@@ -2960,8 +3041,15 @@ export default function App() {
   const [certRegistrySchoolFilter, setCertRegistrySchoolFilter] = useState<string>('all');
   const [certRegistryCompFilter, setCertRegistryCompFilter] = useState<string>('all');
   const [certRegistrySearch, setCertRegistrySearch] = useState<string>('');
-  const [editingCertOverrideKey, setEditingCertOverrideKey] = useState<string | null>(null);
-  const [editingCertOverrideValue, setEditingCertOverrideValue] = useState<string>('');
+  const [certOverrideEditModal, setCertOverrideEditModal] = useState<{
+    key: string;
+    recipientName: string;
+    recipientTypeLabel: string;
+    schoolOrRole: string;
+    activityText: string;
+    autoCertNumber: string;
+    value: string;
+  } | null>(null);
   const [isSavingCertConfig, setIsSavingCertConfig] = useState<boolean>(false);
 
   useEffect(() => {
@@ -3016,6 +3104,23 @@ export default function App() {
   const [tieBreakNotes, setTieBreakNotes] = useState<Record<string, string>>({});
   const [tieNoteDrafts, setTieNoteDrafts] = useState<Record<string, string>>({});
   const [savingTieNoteId, setSavingTieNoteId] = useState<string | null>(null);
+  const [dharmaQuizConfigs, setDharmaQuizConfigs] = useState<Record<string, DharmaQuizConfigItem>>({});
+  const [dharmaQuizSheets, setDharmaQuizSheets] = useState<Record<string, DharmaQuizSheetItem>>({});
+  const [dharmaConfigModalOpen, setDharmaConfigModalOpen] = useState<boolean>(false);
+  const [dharmaConfigTargetLevel, setDharmaConfigTargetLevel] = useState<string>('');
+  const [dharmaConfigDraft, setDharmaConfigDraft] = useState<DharmaQuizConfigItem>({
+    questionCount: 50,
+    pointsPerQuestion: 2,
+    choiceStyle: 'thai',
+    answerKey: Array.from({ length: 50 }, () => '')
+  });
+  const [dharmaKeyBulkInput, setDharmaKeyBulkInput] = useState<string>('');
+  const [isSavingDharmaConfig, setIsSavingDharmaConfig] = useState<boolean>(false);
+  const [dharmaSheetDrafts, setDharmaSheetDrafts] = useState<Record<string, DharmaChoiceCode[]>>({});
+  const [dharmaBulkInputByReg, setDharmaBulkInputByReg] = useState<Record<string, string>>({});
+  const [dharmaModeByReg, setDharmaModeByReg] = useState<Record<string, 'sheet' | 'manual'>>({});
+  const [dharmaAdminGradeRegId, setDharmaAdminGradeRegId] = useState<string | null>(null);
+  const [isSavingDharmaGradeId, setIsSavingDharmaGradeId] = useState<string | null>(null);
 
   // ---------------- UI Filters & Modals ----------------
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -3041,7 +3146,14 @@ export default function App() {
   });
   const [newCriterionLabel, setNewCriterionLabel] = useState<string>('');
   const [newCriterionMax, setNewCriterionMax] = useState<string>('10');
-  const [editingCriterionIdx, setEditingCriterionIdx] = useState<number | null>(null);
+  const [criterionEditModal, setCriterionEditModal] = useState<{
+    compId: string;
+    compName: string;
+    idx: number;
+    key: string;
+    label: string;
+    max: string;
+  } | null>(null);
   const [loginTab, setLoginTab] = useState<'admin' | 'manager' | 'registrar' | 'school' | 'judge'>('school');
   const [schoolAuthMode, setSchoolAuthMode] = useState<'login' | 'register'>('login');
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
@@ -3303,6 +3415,56 @@ export default function App() {
     phone: ''
   });
 
+  // Dedicated Admin Edit Modals (pop up on Edit button click)
+  const [adminSchoolEditModal, setAdminSchoolEditModal] = useState<{
+    id: string;
+    schoolCode: string;
+    password: string;
+    name: string;
+    director: string;
+    phone: string;
+    subdistrict: string;
+    district: string;
+    province: string;
+    postalCode: string;
+  } | null>(null);
+  const [adminJudgeEditModal, setAdminJudgeEditModal] = useState<{
+    id: string;
+    username: string;
+    password: string;
+    pin: string;
+    name: string;
+    position: string;
+    competitionId: string;
+    level: string;
+    schoolId: string;
+    photoUrl: string;
+    initialPhotoUrl: string;
+  } | null>(null);
+  const [adminManagerEditModal, setAdminManagerEditModal] = useState<{
+    id: string;
+    username: string;
+    password: string;
+    name: string;
+    phone: string;
+  } | null>(null);
+  const [adminRegistrarEditModal, setAdminRegistrarEditModal] = useState<{
+    id: string;
+    username: string;
+    password: string;
+    name: string;
+    phone: string;
+  } | null>(null);
+  const [adminAnnouncementEditModal, setAdminAnnouncementEditModal] = useState<{
+    id: string;
+    title: string;
+    description: string;
+    mediaType: AnnouncementMediaType;
+    mediaUrl: string;
+    visible: boolean;
+    initialMediaUrl: string;
+  } | null>(null);
+
   // Competition Management inline registration form (ลงทะเบียนเข้าร่วมแข่งขัน ในการจัดการแข่งขัน)
   const [compManageRegForm, setCompManageRegForm] = useState<{
     editingId: string | null;
@@ -3368,10 +3530,10 @@ export default function App() {
     rTotalsMap: RoundScoresMap
   ): Record<string, Record<string, number | ''>> => {
     const isTwoRound = isTwoRoundCompetition(judgeObj.competitionId);
-    const criteriaList =
-      judgeObj.competitionId === 'comp-7'
-        ? [{ key: 'correctAnswers', label: 'จำนวนข้อสอบที่ตอบถูกต้อง (ลงคะแนนตามข้อที่ตอบถูก)', max: 100, maxLabel: '100 ข้อ/คะแนน' }]
-        : getCompetitionCriteria(judgeObj.competitionId, criteriaMap);
+    const isDharmaQuiz = judgeObj.competitionId === 'comp-7';
+    const criteriaList = isDharmaQuiz
+      ? [{ key: 'correctAnswers', label: 'คะแนนรวม (กรอกคะแนนจากการตรวจปกติ 0 - 100 คะแนน)', max: 100, maxLabel: '100 คะแนน' }]
+      : getCompetitionCriteria(judgeObj.competitionId, criteriaMap);
     const initialDraft: Record<string, Record<string, number | ''>> = {};
     regsList
       .filter((r) => r.competitionId === judgeObj.competitionId && r.level === judgeObj.level)
@@ -3380,10 +3542,14 @@ export default function App() {
         const existingDetail = isTwoRound
           ? rDetailsMap[r.id]?.[round]?.[judgeObj.id] ??
             (round === 'qualifying' && !hasRoundStore ? detailsMap[r.id]?.[judgeObj.id] : undefined)
+          : isDharmaQuiz
+          ? detailsMap[r.id]?.[judgeObj.id] ?? Object.values(detailsMap[r.id] || {})[0]
           : detailsMap[r.id]?.[judgeObj.id];
         const existingTotal = isTwoRound
           ? rTotalsMap[r.id]?.[round]?.[judgeObj.id] ??
             (round === 'qualifying' && !hasRoundStore ? totalsMap[r.id]?.[judgeObj.id] : undefined)
+          : isDharmaQuiz
+          ? totalsMap[r.id]?.[judgeObj.id] ?? Object.values(totalsMap[r.id] || {})[0]
           : totalsMap[r.id]?.[judgeObj.id];
         const rowDraft: Record<string, number | ''> = {};
         criteriaList.forEach((crit, cIdx) => {
@@ -3537,6 +3703,12 @@ export default function App() {
     }
     if (srv.customCriteriaByComp && typeof srv.customCriteriaByComp === 'object') {
       setCustomCriteriaByComp(srv.customCriteriaByComp);
+    }
+    if (srv.dharmaQuizConfigs && typeof srv.dharmaQuizConfigs === 'object') {
+      setDharmaQuizConfigs(srv.dharmaQuizConfigs);
+    }
+    if (srv.dharmaQuizSheets && typeof srv.dharmaQuizSheets === 'object') {
+      setDharmaQuizSheets(srv.dharmaQuizSheets);
     }
     setStorageStats(srv.storageStats && typeof srv.storageStats === 'object' ? (srv.storageStats as StorageStats) : null);
   };
@@ -5214,7 +5386,7 @@ export default function App() {
     const safeBgUrl = safeImageUrl(studentCardBgUrl);
     const safeLogoUrl = safeImageUrl(cardLogoUrl);
     const logoImgHtml = safeLogoUrl
-      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 14mm; max-width: 34mm; width: auto; object-fit: contain; margin: 0 auto 2px;" />`
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11mm; max-width: 32mm; width: auto; object-fit: contain; margin: 0 auto 1px;" />`
       : '';
     filteredRegs.forEach((reg) => {
       const school = schools.find((s) => s.id === reg.schoolId);
@@ -5243,19 +5415,19 @@ export default function App() {
         );
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 5px; display: flex; flex-direction: column; gap: 2.5px; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 100mm; height: 140mm; ${bgFallback} border: none; border-radius: 12px; padding: 5px 10px 5px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding: 1px 2px; flex-shrink: 0;">
+            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2.5px; text-align: center; padding: 1px 2px; flex-shrink: 0;">
               ${logoImgHtml}
-              <div style="font-size: 16.5px; font-weight: 800; color: #78350f; line-height: 1.2; paint-order: stroke fill; -webkit-text-stroke: 3.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
-              <div style="font-size: 11.8px; font-weight: 800; color: #b45309; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 11.8px; font-weight: 800; color: #92400e; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 15.5px; font-weight: 800; color: #78350f; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
+              <div style="font-size: 11px; font-weight: 800; color: #b45309; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 11px; font-weight: 800; color: #92400e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
-            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
-              <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
+            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
+              <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; max-width: 100%;">
                 <div style="display: flex; justify-content: center; flex-shrink: 0;">
-                  <div style="width: 37mm; height: 46mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                  <div style="width: 33mm; height: 40mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                     ${
                       safePhoto
                         ? `<img src="${escapeHtml(safePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
@@ -5263,13 +5435,13 @@ export default function App() {
                     }
                   </div>
                 </div>
-                <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #d97706 0%, #b45309 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                <div style="align-self: center; font-size: 13px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #d97706 0%, #b45309 100%); border: none; border-radius: 8px; padding: 2px 12px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
                   ${escapeHtml(st.name)}
                 </div>
               </div>
 
               <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.88); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
-                <div style="text-align: center; font-size: ${boxMetrics.schoolFontSizePx}px; font-weight: 800; color: #78350f; line-height: 1.22;">${escapeHtml(school ? school.name : '-')}</div>
+                <div style="text-align: center; font-size: ${boxMetrics.schoolFontSizePx}px; font-weight: 800; color: #78350f; line-height: 1.2;">${escapeHtml(school ? school.name : '-')}</div>
                 <div><strong style="color: #78350f;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
                 <div><strong style="color: #78350f;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
                 <div><strong style="color: #78350f;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
@@ -5277,14 +5449,14 @@ export default function App() {
               </div>
             </div>
 
-            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
+            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px; text-align: center; padding: 1px 0; flex-shrink: 0;">
               ${
                 qrDataUrl
-                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 18mm; height: 18mm; margin: 0 auto;" />`
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 16mm; height: 16mm; margin: 0 auto;" />`
                   : ''
               }
-              <div style="font-size: 11px; font-weight: 800; color: #78350f; line-height: 1.25; margin-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 3px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
-              <div style="font-size: 10.5px; font-weight: 800; color: #92400e; line-height: 1.25; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
+              <div style="font-size: 10.8px; font-weight: 800; color: #78350f; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 10.2px; font-weight: 800; color: #92400e; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
             </div>
           </div>
         `);
@@ -5294,16 +5466,16 @@ export default function App() {
     const isFourUp = layoutMode === '4-up';
     const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
     const res = openPrintableDocument(
-      `บัตรประจำตัวผู้เข้าแข่งขัน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง' : '148.5 x 105 มม.'})`,
+      `บัตรประจำตัวผู้เข้าแข่งขัน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.'})`,
       sheetBody,
-      isFourUp ? 'A4 portrait' : '105mm 148.5mm portrait'
+      isFourUp ? 'A4 portrait' : '100mm 140mm portrait'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
 
   /**
-   * สร้างและพิมพ์/ดาวน์โหลด PDF บัตรประจำตัวครูผู้ฝึกสอน ขนาด 148.5 x 105 มม. (14.85 x 10.5 ซม.) แนวตั้ง
-   * รองรับโหมดพิมพ์ 4 ต่อ 1 บนกระดาษ A4 แนวนอน และโหมด 1 ต่อ 1
+   * สร้างและพิมพ์/ดาวน์โหลด PDF บัตรประจำตัวครูผู้ฝึกสอน ขนาด 10 x 14 ซม. (100 x 140 มม.) แนวตั้ง
+   * รองรับโหมดพิมพ์ 4 ต่อ 1 บนกระดาษ A4 แนวตั้ง และโหมด 1 ต่อ 1
    */
   const handleDownloadCoachCardsPdf = (
     targetSchoolId: string | null,
@@ -5325,7 +5497,7 @@ export default function App() {
     const safeBgUrl = safeImageUrl(coachCardBgUrl);
     const safeLogoUrl = safeImageUrl(cardLogoUrl);
     const logoImgHtml = safeLogoUrl
-      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 14mm; max-width: 34mm; width: auto; object-fit: contain; margin: 0 auto 2px;" />`
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11mm; max-width: 32mm; width: auto; object-fit: contain; margin: 0 auto 1px;" />`
       : '';
     filteredRegs.forEach((reg) => {
       const school = schools.find((s) => s.id === reg.schoolId);
@@ -5355,19 +5527,19 @@ export default function App() {
         );
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 5px; display: flex; flex-direction: column; gap: 2.5px; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 100mm; height: 140mm; ${bgFallback} border: none; border-radius: 12px; padding: 5px 10px 5px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
             ${bgImgHtml}
-            <div style="position: relative; z-index: 1; text-align: center; padding: 1px 2px; flex-shrink: 0;">
+            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2.5px; text-align: center; padding: 1px 2px; flex-shrink: 0;">
               ${logoImgHtml}
-              <div style="font-size: 16.5px; font-weight: 800; color: #064e3b; line-height: 1.2; paint-order: stroke fill; -webkit-text-stroke: 3.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>
-              <div style="font-size: 11.8px; font-weight: 800; color: #047857; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 11.8px; font-weight: 800; color: #059669; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 15.5px; font-weight: 800; color: #064e3b; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>
+              <div style="font-size: 11px; font-weight: 800; color: #047857; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 11px; font-weight: 800; color: #059669; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
-            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
-              <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
+            <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
+              <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; max-width: 100%;">
                 <div style="display: flex; justify-content: center; flex-shrink: 0;">
-                  <div style="width: 37mm; height: 46mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                  <div style="width: 33mm; height: 40mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                     ${
                       coachPhoto
                         ? `<img src="${escapeHtml(coachPhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
@@ -5375,16 +5547,16 @@ export default function App() {
                     }
                   </div>
                 </div>
-                <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                <div style="align-self: center; font-size: 13px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: none; border-radius: 8px; padding: 2px 12px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
                   ${escapeHtml(coachName)}
                 </div>
-                <div style="font-size: 11.8px; font-weight: 800; color: #064e3b; line-height: 1.2; text-align: center; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff; flex-shrink: 0;">
+                <div style="font-size: 11.2px; font-weight: 800; color: #064e3b; line-height: 1.3; text-align: center; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff; flex-shrink: 0;">
                   ครูผู้ฝึกสอน
                 </div>
               </div>
 
               <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.88); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
-                <div style="text-align: center; font-size: ${boxMetrics.schoolFontSizePx}px; font-weight: 800; color: #064e3b; line-height: 1.22;">${escapeHtml(school ? school.name : '-')}</div>
+                <div style="text-align: center; font-size: ${boxMetrics.schoolFontSizePx}px; font-weight: 800; color: #064e3b; line-height: 1.2;">${escapeHtml(school ? school.name : '-')}</div>
                 <div><strong style="color: #064e3b;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
                 <div><strong style="color: #064e3b;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
                 <div><strong style="color: #064e3b;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
@@ -5392,13 +5564,13 @@ export default function App() {
               </div>
             </div>
 
-            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
+            <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px; text-align: center; padding: 1px 0; flex-shrink: 0;">
               ${
                 qrDataUrl
-                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 18mm; height: 18mm; margin: 0 auto;" />`
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 16mm; height: 16mm; margin: 0 auto;" />`
                   : ''
               }
-              <div style="font-size: 11px; font-weight: 800; color: #064e3b; line-height: 1.25; margin-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 3px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 10.8px; font-weight: 800; color: #064e3b; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
             </div>
           </div>
         `);
@@ -5408,9 +5580,9 @@ export default function App() {
     const isFourUp = layoutMode === '4-up';
     const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
     const res = openPrintableDocument(
-      `บัตรประจำตัวครูผู้ฝึกสอน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง' : '148.5 x 105 มม.'})`,
+      `บัตรประจำตัวครูผู้ฝึกสอน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.'})`,
       sheetBody,
-      isFourUp ? 'A4 portrait' : '105mm 148.5mm portrait'
+      isFourUp ? 'A4 portrait' : '100mm 140mm portrait'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
@@ -5427,7 +5599,7 @@ export default function App() {
     const safeBgUrl = safeImageUrl(judgeCardBgUrl);
     const safeLogoUrl = safeImageUrl(cardLogoUrl);
     const logoImgHtml = safeLogoUrl
-      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 14mm; max-width: 34mm; width: auto; object-fit: contain; margin: 0 auto 2px;" />`
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11mm; max-width: 32mm; width: auto; object-fit: contain; margin: 0 auto 1px;" />`
       : '';
     const cardsHtml = targetJudges.map((jdg) => {
       const comp = COMPETITIONS.find((c) => c.id === jdg.competitionId);
@@ -5440,6 +5612,7 @@ export default function App() {
         ? `<img src="${escapeHtml(safeBgUrl)}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: 0; pointer-events: none;" />`
         : '';
       const safeJudgePhoto = safeImageUrl(jdg.photoUrl);
+      const qrDataUrl = jdg.qrToken ? getJudgeQrDataUrl(jdg.qrToken, 220) : '';
       const boxMetrics = getCardDetailsBoxMetrics(
         [
           `ตำแหน่ง: ${jdg.position}`,
@@ -5448,24 +5621,23 @@ export default function App() {
           `สถานที่: ${sched.venue}`,
           `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
         ],
-        false
+        Boolean(qrDataUrl)
       );
-      const qrDataUrl = jdg.qrToken ? getJudgeQrDataUrl(jdg.qrToken, 220) : '';
 
       return `
-        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 6px 11px 5px; display: flex; flex-direction: column; gap: 2.5px; position: relative; overflow: hidden;">
+        <div class="card-item" style="width: 100mm; height: 140mm; ${bgFallback} border: none; border-radius: 12px; padding: 5px 10px 5px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
           ${bgImgHtml}
-          <div style="position: relative; z-index: 1; text-align: center; padding: 1px 2px; flex-shrink: 0;">
+          <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2.5px; text-align: center; padding: 1px 2px; flex-shrink: 0;">
             ${logoImgHtml}
-            <div style="font-size: 16.5px; font-weight: 800; color: #0c4a6e; line-height: 1.2; paint-order: stroke fill; -webkit-text-stroke: 3.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>
-            <div style="font-size: 11.8px; font-weight: 800; color: #0369a1; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-            <div style="font-size: 11.8px; font-weight: 800; color: #0284c7; line-height: 1.22; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+            <div style="font-size: 15.5px; font-weight: 800; color: #0c4a6e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>
+            <div style="font-size: 11px; font-weight: 800; color: #0369a1; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+            <div style="font-size: 11px; font-weight: 800; color: #0284c7; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
           </div>
 
-          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
-            <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
+          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
+            <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; max-width: 100%;">
               <div style="display: flex; justify-content: center; flex-shrink: 0;">
-                <div style="width: 37mm; height: 46mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                <div style="width: 33mm; height: 40mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                   ${
                     safeJudgePhoto
                       ? `<img src="${escapeHtml(safeJudgePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
@@ -5473,7 +5645,7 @@ export default function App() {
                   }
                 </div>
               </div>
-              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+              <div style="align-self: center; font-size: 13px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%); border: none; border-radius: 8px; padding: 2px 12px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
                 ${escapeHtml(jdg.name)}
               </div>
             </div>
@@ -5489,13 +5661,13 @@ export default function App() {
 
           ${
             qrDataUrl
-              ? `<div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 0; flex-shrink: 0;">
+              ? `<div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px; text-align: center; padding: 1px 0; flex-shrink: 0;">
                   <div style="background: rgba(255,255,255,0.96); border-radius: 6px; padding: 2px; box-shadow: 0 1px 4px rgba(15,23,42,0.12);">
-                    <img src="${qrDataUrl}" alt="QR เข้าสู่ระบบกรรมการ" style="display: block; width: 16.5mm; height: 16.5mm; margin: 0 auto;" />
+                    <img src="${qrDataUrl}" alt="QR เข้าสู่ระบบกรรมการ" style="display: block; width: 15.5mm; height: 15.5mm; margin: 0 auto;" />
                   </div>
-                  <div style="font-size: 9.8px; font-weight: 800; color: #0c4a6e; line-height: 1.25; margin-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 2.5px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)</div>
+                  <div style="font-size: 9.6px; font-weight: 800; color: #0c4a6e; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)</div>
                 </div>`
-              : `<div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; line-height: 1.2; padding-top: 2px; text-shadow: 0 0 4px rgba(255,255,255,0.95); flex-shrink: 0;">คณะกรรมการตัดสินการแข่งขัน</div>`
+              : `<div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; line-height: 1.38; padding-top: 2px; text-shadow: 0 0 4px rgba(255,255,255,0.95); flex-shrink: 0;">คณะกรรมการตัดสินการแข่งขัน</div>`
           }
         </div>
       `;
@@ -5504,9 +5676,9 @@ export default function App() {
     const isFourUp = layoutMode === '4-up';
     const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
     const res = openPrintableDocument(
-      `บัตรประจำตัวกรรมการตัดสิน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง' : '148.5 x 105 มม.'})`,
+      `บัตรประจำตัวกรรมการตัดสิน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.'})`,
       sheetBody,
-      isFourUp ? 'A4 portrait' : '105mm 148.5mm portrait'
+      isFourUp ? 'A4 portrait' : '100mm 140mm portrait'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
@@ -5569,13 +5741,16 @@ export default function App() {
       const resolveCertTheme = (item: CertificateItem) => {
         const inferred =
           item.certType ||
-          (item.certNumber.includes('_ผข_') || item.certNumber.includes('_นร_')
+          (item.certNumber.includes('.ผข.') ||
+          item.certNumber.includes('.นร.') ||
+          item.certNumber.includes('_ผข_') ||
+          item.certNumber.includes('_นร_')
             ? 'student'
-            : item.certNumber.includes('_คฝ_')
+            : item.certNumber.includes('.คฝ.') || item.certNumber.includes('_คฝ_')
             ? 'coach'
-            : item.certNumber.includes('_ผอ_')
+            : item.certNumber.includes('.ผอ.') || item.certNumber.includes('_ผอ_')
             ? 'director'
-            : item.certNumber.includes('_รร_')
+            : item.certNumber.includes('.รร.') || item.certNumber.includes('_รร_')
             ? 'school'
             : 'judge');
         switch (inferred) {
@@ -5642,7 +5817,7 @@ export default function App() {
           ${certBgImgHtml}
           ${
             cert.certNumber
-              ? `<div style="position: absolute; top: 4cm; right: 1cm; z-index: 1; font-size: 10pt; font-weight: 600; color: ${certTheme.num}; text-align: right;">${escapeHtml(cert.certNumber)}</div>`
+              ? `<div style="position: absolute; top: 4cm; right: 1cm; z-index: 1; font-size: 10pt; font-weight: 400; color: ${certTheme.num}; text-align: right;">${escapeHtml(cert.certNumber)}</div>`
               : ''
           }
           <div style="position: absolute; top: ${typeof cert.centerTopCm === 'number' ? cert.centerTopCm : 7.3}cm; left: 0; right: 0; width: 100%; z-index: 1; background: transparent; padding: 0 36px; display: flex; flex-direction: column; justify-content: flex-start; align-items: center; text-align: center; gap: ${containerGapPx}px;">
@@ -7792,9 +7967,7 @@ export default function App() {
         (j) => j.competitionId === comp.id && String(j.level || '').trim() === lvl.trim()
       );
       const isDharmaQuiz = comp.id === 'comp-7';
-      const scoreJudges = isDharmaQuiz
-        ? levelJudges.filter((j) => isChairmanJudgePosition(j.position))
-        : levelJudges;
+      const scoreJudges = levelJudges;
       const levelRegs = registrations.filter(
         (r) => r.competitionId === comp.id && String(r.level || '').trim() === lvl.trim()
       );
@@ -7823,13 +7996,11 @@ export default function App() {
               .map(
                 (j, idx) =>
                   `<th style="padding: 6px 4px; border: 1px solid #94a3b8; min-width: 24mm; text-align: center; font-size: 10.5px;">${
-                    isDharmaQuiz ? 'ประธานกรรมการตัดสิน' : `กรรมการ ${idx + 1}`
+                    isChairmanJudgePosition(j.position) ? 'ประธานกรรมการ' : `กรรมการ ${idx + 1}`
                   }<br/><span style="font-weight: 500; font-size: 9.5px;">${escapeHtml(j.name)}</span></th>`
               )
               .join('')
-          : `<th style="padding: 6px 4px; border: 1px solid #94a3b8; min-width: 28mm; text-align: center;">${
-              isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสิน' : 'ยังไม่มีรายชื่อกรรมการ'
-            }</th>`;
+          : `<th style="padding: 6px 4px; border: 1px solid #94a3b8; min-width: 28mm; text-align: center;">ยังไม่มีรายชื่อกรรมการ</th>`;
 
       const rowsHtml = levelRegs
         .map((reg, idx) => {
@@ -7956,6 +8127,231 @@ export default function App() {
       'A4 landscape'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  // ---------------- Dhamma Quiz Answer Sheet Helpers ----------------
+  const getResolvedDharmaConfig = (lvl: string): DharmaQuizConfigItem => {
+    const key = `comp-7__${String(lvl || '').trim()}`;
+    const saved = dharmaQuizConfigs[key];
+    const qCount = saved?.questionCount && saved.questionCount >= 1 && saved.questionCount <= 100 ? saved.questionCount : 50;
+    const pts = saved?.pointsPerQuestion && saved.pointsPerQuestion > 0 ? saved.pointsPerQuestion : Number((100 / qCount).toFixed(2));
+    const style: DharmaChoiceStyle = saved?.choiceStyle === 'num' ? 'num' : 'thai';
+    const rawKey = Array.isArray(saved?.answerKey) ? saved.answerKey : [];
+    const answerKey: DharmaChoiceCode[] = Array.from({ length: qCount }, (_, i) => normalizeDharmaChoice(rawKey[i]));
+    return {
+      questionCount: qCount,
+      pointsPerQuestion: pts,
+      choiceStyle: style,
+      answerKey,
+      updatedAt: saved?.updatedAt,
+      updatedBy: saved?.updatedBy
+    };
+  };
+
+  const openDharmaConfigModal = (lvl: string) => {
+    const resolved = getResolvedDharmaConfig(lvl);
+    setDharmaConfigTargetLevel(lvl);
+    setDharmaConfigDraft(resolved);
+    setDharmaKeyBulkInput(answersToBulkString(resolved.answerKey, resolved.choiceStyle, resolved.questionCount));
+    setDharmaConfigModalOpen(true);
+  };
+
+  const handleSaveDharmaConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dharmaConfigTargetLevel || isSavingDharmaConfig) return;
+    const qCount = Math.min(100, Math.max(1, Math.floor(Number(dharmaConfigDraft.questionCount) || 50)));
+    const pts = Number(dharmaConfigDraft.pointsPerQuestion);
+    if (!Number.isFinite(pts) || pts <= 0 || Number((qCount * pts).toFixed(2)) > 100) {
+      showToast(`คะแนนเต็มรวม (${qCount} × ${pts || 0}) ต้องมากกว่า 0 และไม่เกิน 100 คะแนน`, 'error');
+      return;
+    }
+    setIsSavingDharmaConfig(true);
+    try {
+      const res = await appApiCall('/dharma-quiz/config', {
+        level: dharmaConfigTargetLevel,
+        questionCount: qCount,
+        pointsPerQuestion: Number(pts.toFixed(2)),
+        choiceStyle: dharmaConfigDraft.choiceStyle,
+        answerKey: dharmaConfigDraft.answerKey.slice(0, qCount)
+      });
+      setDharmaConfigModalOpen(false);
+      showToast(res.message || 'บันทึกกระดาษคำตอบและเฉลยเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกกระดาษคำตอบและเฉลยได้', 'error');
+    } finally {
+      setIsSavingDharmaConfig(false);
+    }
+  };
+
+  const handlePrintBlankDharmaAnswerSheet = (lvl: string, regItem?: RegistrationItem) => {
+    const cfg = getResolvedDharmaConfig(lvl);
+    const labels = getDharmaChoiceLabels(cfg.choiceStyle);
+    const cols = cfg.questionCount <= 50 ? 2 : 4;
+    const rowsPerCol = Math.ceil(cfg.questionCount / cols);
+    const sch = regItem ? schools.find((s) => s.id === regItem.schoolId) : null;
+    const studentsLine = regItem ? regItem.students.map((s) => escapeHtml(s.name)).join(', ') : '';
+
+    const colTables = Array.from({ length: cols }, (_, cIdx) => {
+      const startQ = cIdx * rowsPerCol;
+      const endQ = Math.min(cfg.questionCount, startQ + rowsPerCol);
+      const trs: string[] = [];
+      for (let q = startQ; q < endQ; q += 1) {
+        const bubbleHtml = (['A', 'B', 'C', 'D'] as const)
+          .map(
+            (code) =>
+              `<span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:9999px;border:1.2px solid #334155;font-size:10.5px;font-weight:700;margin:0 2px;">${escapeHtml(labels[code])}</span>`
+          )
+          .join('');
+        trs.push(
+          `<tr><td style="padding:3px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:700;width:28px;font-size:11px;background:#f8fafc;">${q + 1}</td><td style="padding:3px 4px;border:1px solid #cbd5e1;text-align:center;white-space:nowrap;">${bubbleHtml}</td></tr>`
+        );
+      }
+      return `<table style="border-collapse:collapse;width:100%;"><thead><tr style="background:#e2e8f0;"><th style="padding:4px;border:1px solid #94a3b8;font-size:10.5px;">ข้อ</th><th style="padding:4px;border:1px solid #94a3b8;font-size:10.5px;">ตัวเลือก (${escapeHtml(labels.A)}-${escapeHtml(labels.D)})</th></tr></thead><tbody>${trs.join('')}</tbody></table>`;
+    });
+
+    const html = `
+      <div style="width:210mm;min-height:297mm;padding:12mm 14mm;background:#fff;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;">
+        <div>
+          <div style="text-align:center;border-bottom:2px solid #0284c7;padding-bottom:8px;margin-bottom:10px;">
+            <div style="font-size:16px;font-weight:800;color:#0f172a;">กระดาษคำตอบ กิจกรรมตอบปัญหาธรรมะ (${cfg.questionCount} ข้อ)</div>
+            <div style="font-size:12.5px;font-weight:700;color:#334155;margin-top:2px;">${escapeHtml(EVENT_TITLE_TH)}</div>
+            <div style="font-size:11.5px;color:#475569;margin-top:2px;">ระดับชั้น: <strong>${escapeHtml(lvl)}</strong> • ข้อละ <strong>${cfg.pointsPerQuestion}</strong> คะแนน (เต็ม ${(cfg.questionCount * cfg.pointsPerQuestion).toFixed(2)} คะแนน)</div>
+          </div>
+          <div style="border:1px solid #94a3b8;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:11.5px;line-height:1.7;">
+            <div><strong>โรงเรียน:</strong> ${sch ? escapeHtml(sch.name) : '........................................................................................................................'}</div>
+            <div><strong>ผู้เข้าแข่งขัน:</strong> ${studentsLine || '......................................................................................................................'}</div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:8px;align-items:start;">
+            ${colTables.join('')}
+          </div>
+        </div>
+        <div style="margin-top:14px;border-top:1px dashed #cbd5e1;padding-top:10px;display:flex;justify-content:space-between;font-size:11.5px;">
+          <div>คะแนนที่ได้: .................... / ${(cfg.questionCount * cfg.pointsPerQuestion).toFixed(2)} คะแนน</div>
+          <div>ลงชื่อผู้ตรวจ: ....................................................</div>
+        </div>
+      </div>
+    `;
+    const res = openPrintableDocument(`กระดาษคำตอบ ${cfg.questionCount} ข้อ - ${lvl}`, html, 'A4 portrait');
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  const handleSubmitDharmaSheetGrade = async (regItem: RegistrationItem, answersOverride?: DharmaChoiceCode[]) => {
+    const cfg = getResolvedDharmaConfig(regItem.level);
+    const answers = (answersOverride || dharmaSheetDrafts[regItem.id] || dharmaQuizSheets[regItem.id]?.answers || []).slice(0, cfg.questionCount);
+    const padded = Array.from({ length: cfg.questionCount }, (_, i) => normalizeDharmaChoice(answers[i]));
+    setIsSavingDharmaGradeId(regItem.id);
+    try {
+      const res = await appApiCall('/dharma-quiz/grade', {
+        registrationId: regItem.id,
+        answers: padded
+      });
+      setUnlockedScoreCards((prev) => {
+        const next = { ...prev };
+        delete next[regItem.id];
+        return next;
+      });
+      setDharmaSheetDrafts((prev) => {
+        const next = { ...prev };
+        delete next[regItem.id];
+        return next;
+      });
+      setDharmaBulkInputByReg((prev) => {
+        const next = { ...prev };
+        delete next[regItem.id];
+        return next;
+      });
+      if (dharmaAdminGradeRegId === regItem.id) {
+        setDharmaAdminGradeRegId(null);
+      }
+      showToast(res.message || 'ตรวจกระดาษคำตอบและบันทึกคะแนนเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกผลตรวจกระดาษคำตอบได้', 'error');
+    } finally {
+      setIsSavingDharmaGradeId(null);
+    }
+  };
+
+  const renderDharmaBubbleGrid = (opts: {
+    questionCount: number;
+    choiceStyle: DharmaChoiceStyle;
+    answers: DharmaChoiceCode[];
+    answerKey?: DharmaChoiceCode[];
+    disabled?: boolean;
+    onSelect: (index: number, nextChoice: DharmaChoiceCode) => void;
+  }) => {
+    const labels = getDharmaChoiceLabels(opts.choiceStyle);
+    const codes: Array<'A' | 'B' | 'C' | 'D'> = ['A', 'B', 'C', 'D'];
+    const cols = opts.questionCount <= 25 ? 1 : opts.questionCount <= 50 ? 2 : 4;
+    const perCol = Math.ceil(opts.questionCount / cols);
+    return (
+      <div className={`grid gap-2.5 ${cols === 1 ? 'grid-cols-1' : cols === 2 ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-4'}`}>
+        {Array.from({ length: cols }, (_, cIdx) => {
+          const start = cIdx * perCol;
+          const end = Math.min(opts.questionCount, start + perCol);
+          if (start >= opts.questionCount) return null;
+          return (
+            <div key={cIdx} className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-700 flex justify-between border-b border-slate-200">
+                <span>ข้อ {start + 1} – {end}</span>
+                <span>{labels.A} {labels.B} {labels.C} {labels.D}</span>
+              </div>
+              <div className="divide-y divide-slate-100">
+                {Array.from({ length: end - start }, (_, rIdx) => {
+                  const qIdx = start + rIdx;
+                  const val = opts.answers[qIdx] || '';
+                  const key = opts.answerKey ? opts.answerKey[qIdx] || '' : '';
+                  const isCorrect = Boolean(opts.answerKey && key && val && val === key);
+                  const isWrong = Boolean(opts.answerKey && key && val && val !== key);
+                  return (
+                    <div key={qIdx} className={`px-2.5 py-1.5 flex items-center justify-between gap-2 ${isCorrect ? 'bg-emerald-50/50' : isWrong ? 'bg-rose-50/50' : ''}`}>
+                      <span className="text-xs font-bold text-slate-700 w-7 tabular-nums">{qIdx + 1}.</span>
+                      <div className="flex items-center gap-1.5">
+                        {codes.map((code) => {
+                          const active = val === code;
+                          const isKeyChoice = Boolean(opts.answerKey && key === code);
+                          let cls = 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100';
+                          if (active) {
+                            if (opts.answerKey && key) {
+                              cls = code === key ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-rose-600 text-white border-rose-600';
+                            } else {
+                              cls = 'bg-sky-600 text-white border-sky-600';
+                            }
+                          } else if (isKeyChoice && isWrong) {
+                            cls = 'bg-emerald-50 text-emerald-700 border-emerald-400 ring-1 ring-emerald-300';
+                          }
+                          return (
+                            <button
+                              key={code}
+                              type="button"
+                              disabled={opts.disabled}
+                              onClick={() => opts.onSelect(qIdx, active ? '' : code)}
+                              className={`w-7 h-7 rounded-full border text-xs font-extrabold transition ${cls} ${opts.disabled ? 'opacity-65 cursor-not-allowed' : 'cursor-pointer'}`}
+                            >
+                              {labels[code]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <span className="w-8 text-right text-[10px] font-bold">
+                        {opts.answerKey && key ? (
+                          isCorrect ? (
+                            <span className="text-emerald-700">✓</span>
+                          ) : isWrong ? (
+                            <span className="text-rose-700">({labels[key]})</span>
+                          ) : (
+                            <span className="text-slate-300">-</span>
+                          )
+                        ) : null}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   // ---------------- Countdown Timer (วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570 / 2027) ----------------
@@ -8979,8 +9375,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          prepareRegistrationForm(reg.competitionId, reg.level, reg);
-                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                          openBySchoolEditModal(reg);
                         }}
                         className="inline-flex items-center gap-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
                       >
@@ -10295,7 +10690,7 @@ export default function App() {
             <div>
               <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
                 <IdCard className="w-6 h-6 text-orange-500" />
-                <span>พิมพ์บัตรผู้เข้าแข่งขัน (ขนาด 14.85 x 10.5 ซม. / 148.5 x 105 มม. แนวตั้ง)</span>
+                <span>พิมพ์บัตรผู้เข้าแข่งขัน (ขนาด 10 x 14 ซม. แนวตั้ง)</span>
               </h2>
               <p className="text-sm text-slate-500 mt-1">
                 แสดงข้อมูลรายละเอียดผู้แข่งขัน กิจกรรม ระดับชั้น สถานที่ และเวลา {isSchool ? '(เฉพาะโรงเรียนตนเอง)' : ''}
@@ -10346,12 +10741,12 @@ export default function App() {
               className="rounded-xl border border-amber-300 px-3.5 py-2 text-sm bg-amber-50/70 font-semibold text-amber-900 outline-none"
             >
               <option value="4-up">รูปแบบพิมพ์: 4 ต่อ 1 แนวตั้ง (A4 แนวตั้ง แผ่นละ 4 ใบ)</option>
-              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (ขนาด 14.85×10.5 ซม.)</option>
+              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (ขนาด 10×14 ซม.)</option>
             </select>
           </div>
         </div>
 
-        {/* Preview of Portrait Coach Cards (148.5mm x 105mm) */}
+        {/* Preview of Portrait Student Cards (100mm x 140mm) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 justify-items-center">
           {filteredRegs.flatMap((reg) => {
             const sch = schools.find((s) => s.id === reg.schoolId);
@@ -10368,7 +10763,7 @@ export default function App() {
               return (
               <div
                 key={`${reg.id}-${sIdx}`}
-                className="relative overflow-hidden w-[274px] min-h-[390px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-2.5 flex flex-col gap-1.5 shadow-md"
+                className="relative overflow-hidden w-[280px] min-h-[392px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-2.5 flex flex-col gap-1.5 shadow-md"
               >
                 {safeStuBg && (
                   <img
@@ -10377,39 +10772,39 @@ export default function App() {
                     className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                   />
                 )}
-                <div className="relative z-10 text-center py-0.5 px-0.5 shrink-0">
+                <div className="relative z-10 flex flex-col items-center gap-[3px] text-center py-1 px-0.5 shrink-0">
                   {safeCardLogo && (
                     <img
                       src={safeCardLogo}
                       alt="ตราสัญลักษณ์"
-                      className="h-11 max-w-[96px] w-auto object-contain mx-auto mb-1"
+                      className="h-10 max-w-[96px] w-auto object-contain mx-auto mb-0.5"
                     />
                   )}
                   <div
-                    className="text-[15px] font-extrabold text-amber-950 leading-tight"
+                    className="text-[15px] font-extrabold text-amber-950 leading-[1.4]"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '3px #ffffff',
+                      WebkitTextStroke: '2.6px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
                     บัตรประจำตัวผู้เข้าแข่งขัน
                   </div>
                   <div
-                    className="text-[10.8px] font-extrabold text-amber-700 leading-tight"
+                    className="text-[10.6px] font-extrabold text-amber-700 leading-[1.4]"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '2.4px #ffffff',
+                      WebkitTextStroke: '2px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
                     งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา
                   </div>
                   <div
-                    className="text-[10.8px] font-extrabold text-amber-800 leading-tight"
+                    className="text-[10.6px] font-extrabold text-amber-800 leading-[1.4]"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '2.4px #ffffff',
+                      WebkitTextStroke: '2px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
@@ -10456,7 +10851,7 @@ export default function App() {
                   })()}
                 </div>
 
-                <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
+                <div className="relative z-10 flex flex-col items-center justify-center gap-[3px] text-center pt-0.5 shrink-0">
                   {(() => {
                     const qrUrl = getTeamQrDataUrl(reg.id, 200);
                     return qrUrl ? (
@@ -10464,20 +10859,20 @@ export default function App() {
                     ) : null;
                   })()}
                   <div
-                    className="text-[11px] font-extrabold text-amber-950 leading-tight mt-0.5 whitespace-nowrap"
+                    className="text-[11px] font-extrabold text-amber-950 leading-[1.4] mt-0.5 whitespace-nowrap"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '2.5px #ffffff',
+                      WebkitTextStroke: '2.2px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
                     รหัสทีม: {reg.id}
                   </div>
                   <div
-                    className="text-[10px] font-extrabold text-amber-900 leading-tight mt-[1px]"
+                    className="text-[10px] font-extrabold text-amber-900 leading-[1.4]"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '2.5px #ffffff',
+                      WebkitTextStroke: '2px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
@@ -10494,7 +10889,7 @@ export default function App() {
   };
 
   /**
-   * หน้าพิมพ์บัตรครูผู้ฝึกสอน ขนาด 14.85 x 10.5 ซม. (148.5 x 105 มม.) แนวตั้ง
+   * หน้าพิมพ์บัตรครูผู้ฝึกสอน ขนาด 10 x 14 ซม. (100 x 140 มม.) แนวตั้ง
    * รองรับการกรองตามกิจกรรมและโรงเรียน การอัปโหลดรูปภาพนักเรียน การพิมพ์ 4 ต่อ 1 และดาวน์โหลด PDF
    */
   const renderCoachCardPage = () => {
@@ -10531,7 +10926,7 @@ export default function App() {
             <div>
               <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
                 <IdCard className="w-6 h-6 text-emerald-600" />
-                <span>พิมพ์บัตรครูผู้ฝึกสอน (ขนาด 14.85 x 10.5 ซม. / 148.5 x 105 มม. แนวตั้ง)</span>
+                <span>พิมพ์บัตรครูผู้ฝึกสอน (ขนาด 10 x 14 ซม. แนวตั้ง)</span>
               </h2>
               <p className="text-sm text-slate-500 mt-1">
                 แสดงข้อมูลผู้แข่งขัน กิจกรรม ระดับชั้น สถานที่ และเวลา {isSchool ? '(เห็นข้อมูลเฉพาะโรงเรียนตนเองเท่านั้น)' : ''}
@@ -10588,12 +10983,12 @@ export default function App() {
               className="rounded-xl border border-emerald-300 px-3.5 py-2 text-sm bg-emerald-50/70 font-semibold text-emerald-900 outline-none"
             >
               <option value="4-up">รูปแบบพิมพ์: 4 ต่อ 1 แนวตั้ง (A4 แนวตั้ง แผ่นละ 4 ใบ)</option>
-              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (ขนาด 14.85×10.5 ซม.)</option>
+              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (ขนาด 10×14 ซม.)</option>
             </select>
           </div>
         </div>
 
-        {/* Preview of Portrait Coach Cards (148.5mm x 105mm) */}
+        {/* Preview of Portrait Coach Cards (100mm x 140mm) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 justify-items-center">
           {filteredRegs.flatMap((reg) => {
             const sch = schools.find((s) => s.id === reg.schoolId);
@@ -10612,7 +11007,7 @@ export default function App() {
               return (
                 <div
                   key={`${reg.id}-coach-${cIdx}`}
-                  className="relative overflow-hidden w-[274px] min-h-[390px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-2.5 flex flex-col gap-1.5 shadow-md"
+                  className="relative overflow-hidden w-[280px] min-h-[392px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-2.5 flex flex-col gap-1.5 shadow-md"
                 >
                   {safeCoachBg && (
                     <img
@@ -10621,39 +11016,39 @@ export default function App() {
                       className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                     />
                   )}
-                  <div className="relative z-10 text-center py-0.5 px-0.5 shrink-0">
+                  <div className="relative z-10 flex flex-col items-center gap-[3px] text-center py-1 px-0.5 shrink-0">
                     {safeCardLogo && (
                       <img
                         src={safeCardLogo}
                         alt="ตราสัญลักษณ์"
-                        className="h-11 max-w-[96px] w-auto object-contain mx-auto mb-1"
+                        className="h-10 max-w-[96px] w-auto object-contain mx-auto mb-0.5"
                       />
                     )}
                     <div
-                      className="text-[15px] font-extrabold text-emerald-950 leading-tight"
+                      className="text-[15px] font-extrabold text-emerald-950 leading-[1.4]"
                       style={{
                         paintOrder: 'stroke fill',
-                        WebkitTextStroke: '3px #ffffff',
+                        WebkitTextStroke: '2.6px #ffffff',
                         textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                       }}
                     >
                       บัตรประจำตัวครูผู้ฝึกสอน
                     </div>
                     <div
-                      className="text-[10.8px] font-extrabold text-emerald-700 leading-tight"
+                      className="text-[10.6px] font-extrabold text-emerald-700 leading-[1.4]"
                       style={{
                         paintOrder: 'stroke fill',
-                        WebkitTextStroke: '2.4px #ffffff',
+                        WebkitTextStroke: '2px #ffffff',
                         textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                       }}
                     >
                       งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา
                     </div>
                     <div
-                      className="text-[10.8px] font-extrabold text-emerald-800 leading-tight"
+                      className="text-[10.6px] font-extrabold text-emerald-800 leading-[1.4]"
                       style={{
                         paintOrder: 'stroke fill',
-                        WebkitTextStroke: '2.4px #ffffff',
+                        WebkitTextStroke: '2px #ffffff',
                         textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                       }}
                     >
@@ -10710,7 +11105,7 @@ export default function App() {
                     })()}
                   </div>
 
-                  <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
+                  <div className="relative z-10 flex flex-col items-center justify-center gap-[3px] text-center pt-0.5 shrink-0">
                     {(() => {
                       const qrUrl = getTeamQrDataUrl(reg.id, 200);
                       return qrUrl ? (
@@ -10718,10 +11113,10 @@ export default function App() {
                       ) : null;
                     })()}
                     <div
-                      className="text-[11px] font-extrabold text-emerald-950 leading-tight mt-0.5 whitespace-nowrap"
+                      className="text-[11px] font-extrabold text-emerald-950 leading-[1.4] mt-0.5 whitespace-nowrap"
                       style={{
                         paintOrder: 'stroke fill',
-                        WebkitTextStroke: '2.5px #ffffff',
+                        WebkitTextStroke: '2.2px #ffffff',
                         textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                       }}
                     >
@@ -10770,7 +11165,7 @@ export default function App() {
           <div>
             <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
               <IdCard className="w-6 h-6 text-sky-600" />
-              <span>พิมพ์บัตรกรรมการตัดสิน (14.85 x 10.5 ซม. แนวตั้ง)</span>
+              <span>พิมพ์บัตรกรรมการตัดสิน (10 x 14 ซม. แนวตั้ง)</span>
             </h2>
             <p className="text-sm text-slate-500 mt-1">
               แยกเป็นกิจกรรม และสามารถดาวน์โหลดเป็นไฟล์ PDF ได้ทันที
@@ -10796,8 +11191,8 @@ export default function App() {
               onChange={(e) => setCardPrintLayout(e.target.value as '4-up' | '1-up')}
               className="rounded-xl border border-sky-300 px-3 py-2 text-sm bg-sky-50/70 font-semibold text-sky-900 outline-none"
             >
-              <option value="4-up">รูปแบบพิมพ์: 4 ต่อ 1 แนวตั้ง</option>
-              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (14.85×10.5 ซม.)</option>
+              <option value="4-up">รูปแบบพิมพ์: 4 ต่อ 1 แนวตั้ง (A4 แนวตั้ง แผ่นละ 4 ใบ)</option>
+              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (10×14 ซม.)</option>
             </select>
             <button
               onClick={() => handleDownloadJudgeCardsPdf(visibleJudges, cardPrintLayout)}
@@ -10824,7 +11219,7 @@ export default function App() {
             return (
               <div
                 key={jdg.id}
-                className="relative overflow-hidden w-[274px] min-h-[405px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-2.5 flex flex-col gap-1.5 shadow-md"
+                className="relative overflow-hidden w-[280px] min-h-[392px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-2.5 flex flex-col gap-1.5 shadow-md"
               >
                 {safeJudgeBg && (
                   <img
@@ -10833,39 +11228,39 @@ export default function App() {
                     className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none"
                   />
                 )}
-                <div className="relative z-10 text-center py-0.5 px-0.5 shrink-0">
+                <div className="relative z-10 flex flex-col items-center gap-[3px] text-center py-1 px-0.5 shrink-0">
                   {safeCardLogo && (
                     <img
                       src={safeCardLogo}
                       alt="ตราสัญลักษณ์"
-                      className="h-11 max-w-[96px] w-auto object-contain mx-auto mb-1"
+                      className="h-10 max-w-[96px] w-auto object-contain mx-auto mb-0.5"
                     />
                   )}
                   <div
-                    className="text-[15px] font-extrabold text-sky-950 leading-tight"
+                    className="text-[15px] font-extrabold text-sky-950 leading-[1.4]"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '3px #ffffff',
+                      WebkitTextStroke: '2.6px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
                     บัตรประจำตัวกรรมการตัดสิน
                   </div>
                   <div
-                    className="text-[10.8px] font-extrabold text-sky-700 leading-tight"
+                    className="text-[10.6px] font-extrabold text-sky-700 leading-[1.4]"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '2.4px #ffffff',
+                      WebkitTextStroke: '2px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
                     งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา
                   </div>
                   <div
-                    className="text-[10.8px] font-extrabold text-sky-800 leading-tight"
+                    className="text-[10.6px] font-extrabold text-sky-800 leading-[1.4]"
                     style={{
                       paintOrder: 'stroke fill',
-                      WebkitTextStroke: '2.4px #ffffff',
+                      WebkitTextStroke: '2px #ffffff',
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
@@ -10898,7 +11293,7 @@ export default function App() {
                         `สถานที่: ${sched.venue}`,
                         `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
                       ],
-                      false
+                      Boolean(judgeQrUrl)
                     );
                     return (
                       <div className={`w-fit min-w-[88%] max-w-full flex flex-col gap-[2px] bg-white/88 rounded-xl px-2.5 py-2 ${previewMetrics.previewTextCls} text-slate-900 font-medium leading-[1.28] break-words`}>
@@ -10913,15 +11308,15 @@ export default function App() {
                 </div>
 
                 {judgeQrUrl ? (
-                  <div className="relative z-10 flex flex-col items-center justify-center text-center shrink-0">
+                  <div className="relative z-10 flex flex-col items-center justify-center gap-[3px] text-center pt-0.5 shrink-0">
                     <div className="rounded-lg bg-white/95 p-1 shadow-xs">
                       <img src={judgeQrUrl} alt="QR เข้าสู่ระบบกรรมการ" className="w-[50px] h-[50px] block mx-auto" />
                     </div>
                     <div
-                      className="text-[10px] font-extrabold text-sky-950 leading-tight mt-1"
+                      className="text-[10px] font-extrabold text-sky-950 leading-[1.4] mt-0.5"
                       style={{
                         paintOrder: 'stroke fill',
-                        WebkitTextStroke: '2.4px #ffffff',
+                        WebkitTextStroke: '2px #ffffff',
                         textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                       }}
                     >
@@ -11056,7 +11451,7 @@ export default function App() {
                   {certData.map((c, idx) => (
                     <tr key={idx} className="hover:bg-amber-50/30 transition-colors">
                       <td className="py-3 px-4 text-center font-semibold text-slate-500">{idx + 1}</td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">{c.certNumber}</td>
+                      <td className="py-3 px-4 text-xs font-normal text-slate-700 whitespace-nowrap">{c.certNumber}</td>
                       <td className="py-3 px-4 font-bold text-slate-800">{c.line1Name}</td>
                       <td className="py-3 px-4 text-slate-700">{c.roleLabel}</td>
                       <td className="py-3 px-4 text-slate-600">
@@ -11427,7 +11822,7 @@ export default function App() {
                   {certs.map((c, idx) => (
                     <tr key={idx} className="hover:bg-amber-50/30 transition-colors">
                       <td className="py-3 px-4 text-center font-semibold text-slate-500">{idx + 1}</td>
-                      <td className="py-3 px-4 font-mono text-xs text-slate-700 whitespace-nowrap">{c.certNumber}</td>
+                      <td className="py-3 px-4 text-xs font-normal text-slate-700 whitespace-nowrap">{c.certNumber}</td>
                       <td className="py-3 px-4 font-bold text-slate-800">{c.line1Name}</td>
                       <td className="py-3 px-4 text-slate-700">{c.schoolName || '-'}</td>
                       <td className="py-3 px-4 text-slate-600">{c.line3Activity}</td>
@@ -14787,34 +15182,19 @@ export default function App() {
             maxLabel: `${c.max} คะแนน`
           }));
 
-      let nextList: CriterionItem[];
-      let successMsg: string;
-      if (editingCriterionIdx !== null && baseList[editingCriterionIdx]) {
-        const existingKey = baseList[editingCriterionIdx].key;
-        baseList[editingCriterionIdx] = {
-          key: existingKey,
+      const nextList: CriterionItem[] = [
+        ...baseList,
+        {
+          key: `crit_${selectedComp.id}_${Date.now()}_${baseList.length + 1}`,
           label: trimmedLabel,
           max: numericMax,
           maxLabel: `${numericMax} คะแนน`
-        };
-        nextList = baseList;
-        successMsg = `แก้ไขเกณฑ์การตัดสินของ "${selectedComp.name}" เรียบร้อยแล้ว`;
-      } else {
-        nextList = [
-          ...baseList,
-          {
-            key: `crit_${selectedComp.id}_${Date.now()}_${baseList.length + 1}`,
-            label: trimmedLabel,
-            max: numericMax,
-            maxLabel: `${numericMax} คะแนน`
-          }
-        ];
-        successMsg = `เพิ่มเกณฑ์การตัดสินใน "${selectedComp.name}" เรียบร้อยแล้ว`;
-      }
+        }
+      ];
+      const successMsg = `เพิ่มเกณฑ์การตัดสินใน "${selectedComp.name}" เรียบร้อยแล้ว`;
 
       try {
         await appApiCall('/criteria/save', { competitionId: selectedComp.id, criteria: nextList });
-        setEditingCriterionIdx(null);
         setNewCriterionLabel('');
         setNewCriterionMax('10');
         showToast(successMsg);
@@ -14826,9 +15206,14 @@ export default function App() {
     const handleStartEditCriterion = (idx: number) => {
       const target = activeCriteriaList[idx];
       if (!target) return;
-      setEditingCriterionIdx(idx);
-      setNewCriterionLabel(target.label);
-      setNewCriterionMax(String(target.max));
+      setCriterionEditModal({
+        compId: selectedComp.id,
+        compName: selectedComp.name,
+        idx,
+        key: target.key,
+        label: target.label,
+        max: String(target.max)
+      });
     };
 
     const handleDeleteCriterion = (idx: number) => {
@@ -14854,10 +15239,8 @@ export default function App() {
           const filtered = baseList.filter((_, i) => i !== idx);
           try {
             await appApiCall('/criteria/save', { competitionId: selectedComp.id, criteria: filtered });
-            if (editingCriterionIdx === idx) {
-              setEditingCriterionIdx(null);
-              setNewCriterionLabel('');
-              setNewCriterionMax('10');
+            if (criterionEditModal?.compId === selectedComp.id && criterionEditModal.idx === idx) {
+              setCriterionEditModal(null);
             }
             showToast('ลบเกณฑ์การตัดสินเรียบร้อยแล้ว');
           } catch (err) {
@@ -14874,7 +15257,9 @@ export default function App() {
         async () => {
           try {
             await appApiCall('/criteria/reset', { competitionId: selectedComp.id });
-            setEditingCriterionIdx(null);
+            if (criterionEditModal?.compId === selectedComp.id) {
+              setCriterionEditModal(null);
+            }
             setNewCriterionLabel('');
             setNewCriterionMax('10');
             showToast(`คืนค่าเกณฑ์เริ่มต้นของ "${selectedComp.name}" เรียบร้อยแล้ว`);
@@ -14955,7 +15340,7 @@ export default function App() {
                     const nextCompId = e.target.value;
                     setAdminCompManageId(nextCompId);
                     setAdminCompManageLevel('ทั้งหมด');
-                    setEditingCriterionIdx(null);
+                    setCriterionEditModal(null);
                     setNewCriterionLabel('');
                     setNewCriterionMax('10');
                   }}
@@ -15713,7 +16098,7 @@ export default function App() {
               <form onSubmit={handleAddOrUpdateCriterion} className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end bg-slate-50/70 border border-slate-200/80 rounded-2xl p-4">
                 <div className="md:col-span-6">
                   <label className="block text-xs font-bold text-slate-600 mb-1">
-                    {editingCriterionIdx !== null ? `แก้ไขชื่อเกณฑ์ (ข้อที่ ${editingCriterionIdx + 1}) *` : 'ชื่อหัวข้อเกณฑ์การตัดสินใหม่ *'}
+                    ชื่อหัวข้อเกณฑ์การตัดสินใหม่ *
                   </label>
                   <input
                     type="text"
@@ -15740,22 +16125,9 @@ export default function App() {
                     type="submit"
                     className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-2.5 text-sm shadow-sm cursor-pointer"
                   >
-                    {editingCriterionIdx !== null ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                    <span>{editingCriterionIdx !== null ? 'บันทึกการแก้ไข' : 'เพิ่มเกณฑ์'}</span>
+                    <Plus className="w-4 h-4" />
+                    <span>เพิ่มเกณฑ์</span>
                   </button>
-                  {editingCriterionIdx !== null && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingCriterionIdx(null);
-                        setNewCriterionLabel('');
-                        setNewCriterionMax('10');
-                      }}
-                      className="rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 px-3 py-2.5 text-xs font-bold cursor-pointer"
-                    >
-                      ยกเลิก
-                    </button>
-                  )}
                 </div>
               </form>
 
@@ -15780,7 +16152,7 @@ export default function App() {
                       activeCriteriaList.map((crit, idx) => (
                         <tr
                           key={crit.key}
-                          className={editingCriterionIdx === idx ? 'bg-emerald-50/70' : 'hover:bg-slate-50/60'}
+                          className="hover:bg-slate-50/60"
                         >
                           <td className="py-3 px-3 text-center font-bold text-slate-700">{idx + 1}</td>
                           <td className="py-3 px-3 font-semibold text-slate-800">{crit.label}</td>
@@ -16123,8 +16495,7 @@ export default function App() {
           const handleSaveCertOverride = async (key: string, nextVal: string) => {
             try {
               const res = await appApiCall('/cert-config/override', { key, certNumber: nextVal });
-              setEditingCertOverrideKey(null);
-              setEditingCertOverrideValue('');
+              setCertOverrideEditModal(null);
               showToast(res.message || 'อัปเดตเลขที่เกียรติบัตรเรียบร้อยแล้ว');
             } catch (err) {
               showToast(err instanceof Error ? err.message : 'ไม่สามารถอัปเดตเลขที่เกียรติบัตรได้', 'error');
@@ -16194,7 +16565,7 @@ export default function App() {
                 (it, idx) => `
                   <tr>
                     <td style="text-align:center;">${idx + 1}</td>
-                    <td style="white-space:nowrap;font-weight:700;">${escapeHtml(it.certNumber)}${
+                    <td style="white-space:nowrap;font-weight:400;">${escapeHtml(it.certNumber)}${
                   it.isOverridden ? ' <span style="font-size:9pt;color:#b45309;">(กำหนดเอง)</span>' : ''
                 }</td>
                     <td style="white-space:nowrap;">${escapeHtml(it.recipientTypeLabel || '')}</td>
@@ -16276,10 +16647,10 @@ export default function App() {
                     </div>
                     <div className="text-[11px] text-slate-500 mt-1 truncate" title={st.firstNum || ''}>
                       {st.count > 0
-                        ? `เริ่ม ${cfg.codes[st.key]}_${String(cfg.startSeq[st.key]).padStart(cfg.digits, '0')} • ถึง ${String(
+                        ? `เริ่ม ${cfg.codes[st.key]}.${String(cfg.startSeq[st.key]).padStart(cfg.digits, '0')} • ถึง ${String(
                             cfg.startSeq[st.key] + st.count - 1
                           ).padStart(cfg.digits, '0')}`
-                        : `เริ่ม ${cfg.codes[st.key]}_${String(cfg.startSeq[st.key]).padStart(cfg.digits, '0')} (ยังไม่มีรายการ)`}
+                        : `เริ่ม ${cfg.codes[st.key]}.${String(cfg.startSeq[st.key]).padStart(cfg.digits, '0')} (ยังไม่มีรายการ)`}
                     </div>
                   </button>
                 ))}
@@ -16426,7 +16797,7 @@ export default function App() {
                             />
                           </div>
                         </div>
-                        <div className="text-[10.5px] font-mono text-slate-600 truncate" title={previewNum}>
+                        <div className="text-[10.5px] font-normal text-slate-600 truncate" title={previewNum}>
                           ตัวอย่าง: {previewNum}
                         </div>
                       </div>
@@ -16557,56 +16928,26 @@ export default function App() {
                       ) : (
                         filteredEntries.map((item, idx) => {
                           const cm = categoryMeta.find((m) => m.key === item.certType) || categoryMeta[0];
-                          const isEditingThis =
-                            Boolean(item.registryKey) && editingCertOverrideKey === item.registryKey;
+                          const schoolOrRoleText = item.certType === 'judge' ? item.roleLabel : item.schoolName || '-';
+                          const activityDetailText = item.activityName
+                            ? `${item.activityName}${item.levelName ? ` (${item.levelName})` : ''}`
+                            : item.line3Activity;
                           return (
                             <tr key={item.registryKey || idx} className="hover:bg-amber-50/25 transition-colors">
                               <td className="py-2.5 px-3 text-center font-semibold text-slate-500">
                                 {idx + 1}
                               </td>
                               <td className="py-2.5 px-3 whitespace-nowrap">
-                                {isEditingThis && item.registryKey ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <input
-                                      type="text"
-                                      value={editingCertOverrideValue}
-                                      onChange={(e) => setEditingCertOverrideValue(e.target.value)}
-                                      className="rounded-lg border border-amber-400 px-2 py-1 text-xs font-mono text-slate-900 bg-white w-56 outline-none"
-                                    />
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        void handleSaveCertOverride(item.registryKey!, editingCertOverrideValue)
-                                      }
-                                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-emerald-600 text-white cursor-pointer"
-                                      title="บันทึก"
-                                    >
-                                      <Check className="w-3.5 h-3.5" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setEditingCertOverrideKey(null);
-                                        setEditingCertOverrideValue('');
-                                      }}
-                                      className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-200 text-slate-700 cursor-pointer"
-                                      title="ยกเลิก"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  </div>
-                                ) : (
-                                  <div className="flex items-center gap-1.5">
-                                    <span className="font-mono text-xs font-bold text-slate-900">
-                                      {item.certNumber}
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-xs font-normal text-slate-900">
+                                    {item.certNumber}
+                                  </span>
+                                  {item.isOverridden && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                                      กำหนดเอง
                                     </span>
-                                    {item.isOverridden && (
-                                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
-                                        กำหนดเอง
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
+                                  )}
+                                </div>
                               </td>
                               <td className="py-2.5 px-3 whitespace-nowrap">
                                 <span className={`inline-block text-[11px] font-bold px-2 py-0.5 rounded border ${cm.badgeCls}`}>
@@ -16617,29 +16958,34 @@ export default function App() {
                                 {item.recipientName}
                               </td>
                               <td className="py-2.5 px-3 text-slate-700">
-                                {item.certType === 'judge' ? item.roleLabel : item.schoolName || '-'}
+                                {schoolOrRoleText}
                               </td>
                               <td className="py-2.5 px-3 text-slate-600">
-                                {item.activityName
-                                  ? `${item.activityName}${item.levelName ? ` (${item.levelName})` : ''}`
-                                  : item.line3Activity}
+                                {activityDetailText}
                               </td>
                               <td className="py-2.5 px-3 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1.5">
-                                  {item.registryKey && !isEditingThis && (
+                                  {item.registryKey && (
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setEditingCertOverrideKey(item.registryKey!);
-                                        setEditingCertOverrideValue(item.certNumber);
-                                      }}
+                                      onClick={() =>
+                                        setCertOverrideEditModal({
+                                          key: item.registryKey!,
+                                          recipientName: item.recipientName,
+                                          recipientTypeLabel: item.recipientTypeLabel || '',
+                                          schoolOrRole: schoolOrRoleText,
+                                          activityText: activityDetailText,
+                                          autoCertNumber: item.autoCertNumber || item.certNumber,
+                                          value: item.certNumber
+                                        })
+                                      }
                                       className="inline-flex items-center gap-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 px-2.5 py-1 text-xs font-bold cursor-pointer"
                                     >
                                       <Edit3 className="w-3 h-3" />
                                       <span>แก้ไขเลข</span>
                                     </button>
                                   )}
-                                  {item.registryKey && item.isOverridden && !isEditingThis && (
+                                  {item.registryKey && item.isOverridden && (
                                     <button
                                       type="button"
                                       onClick={() => void handleSaveCertOverride(item.registryKey!, '')}
@@ -16707,9 +17053,9 @@ export default function App() {
         j.competitionId === selectedComp.id &&
         String(j.level || '').trim() === resolvedLevel.trim()
     );
-    const scoreEntryJudges = isDharmaQuiz
-      ? assignedJudges.filter((j) => isChairmanJudgePosition(j.position))
-      : assignedJudges;
+    const scoreEntryJudges = assignedJudges;
+    const dharmaConfig = isDharmaQuiz ? getResolvedDharmaConfig(resolvedLevel) : null;
+    const dharmaKeyCount = dharmaConfig ? dharmaConfig.answerKey.filter(Boolean).length : 0;
     const levelRegs = registrations.filter(
       (r) =>
         r.competitionId === selectedComp.id &&
@@ -16735,6 +17081,10 @@ export default function App() {
     });
 
     const getStoredJudgeScore = (regId: string, judgeId: string): number | undefined => {
+      if (isDharmaQuiz && judgeId === '__direct__') {
+        const vals = Object.values(scores[regId] || {}).filter((v) => typeof v === 'number' && !Number.isNaN(v));
+        return vals.length > 0 ? vals[0] : undefined;
+      }
       if (isTwoRound) {
         const rs = roundScores[regId] || {};
         const hasRoundStore = Boolean(roundScores[regId]);
@@ -16771,30 +17121,38 @@ export default function App() {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถบันทึกหรือแก้ไขคะแนนได้', 'error');
         return;
       }
-      if (scoreEntryJudges.length === 0) {
-        showToast(
-          isDharmaQuiz
-            ? 'ยังไม่มีประธานกรรมการตัดสินในระดับชั้นนี้ กรุณาแต่งตั้งประธานกรรมการตัดสินก่อนบันทึกคะแนน'
-            : 'ยังไม่มีรายชื่อกรรมการตัดสินในระดับชั้นนี้',
-          'error'
-        );
+      if (!isDharmaQuiz && scoreEntryJudges.length === 0) {
+        showToast('ยังไม่มีรายชื่อกรรมการตัดสินในระดับชั้นนี้', 'error');
         return;
       }
       const entries = targetRegs.map((reg) => {
         const judgeScoresPayload: Record<string, string | number> = {};
-        scoreEntryJudges.forEach((j) => {
-          if (recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)) return;
-          const raw = getDraftValue(reg.id, j.id).trim();
+        if (isDharmaQuiz) {
+          const raw = getDraftValue(reg.id, '__direct__').trim();
           if (raw === '') {
-            judgeScoresPayload[j.id] = '';
+            judgeScoresPayload.__direct__ = '';
           } else {
             const num = Number(raw);
             if (!Number.isFinite(num) || num < 0 || num > 100) {
-              throw new Error(`คะแนนต้องอยู่ระหว่าง 0 - 100 (${j.name})`);
+              throw new Error('คะแนนตอบปัญหาธรรมะต้องอยู่ระหว่าง 0 - 100');
             }
-            judgeScoresPayload[j.id] = num;
+            judgeScoresPayload.__direct__ = num;
           }
-        });
+        } else {
+          scoreEntryJudges.forEach((j) => {
+            if (recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)) return;
+            const raw = getDraftValue(reg.id, j.id).trim();
+            if (raw === '') {
+              judgeScoresPayload[j.id] = '';
+            } else {
+              const num = Number(raw);
+              if (!Number.isFinite(num) || num < 0 || num > 100) {
+                throw new Error(`คะแนนต้องอยู่ระหว่าง 0 - 100 (${j.name})`);
+              }
+              judgeScoresPayload[j.id] = num;
+            }
+          });
+        }
         return { registrationId: reg.id, judgeScores: judgeScoresPayload };
       });
 
@@ -16876,10 +17234,10 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
-                disabled={isApproved || scoreEntryJudges.length === 0 || activeRegs.length === 0}
+                disabled={isApproved || (!isDharmaQuiz && scoreEntryJudges.length === 0) || activeRegs.length === 0}
                 onClick={handleSaveAllRows}
                 className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold shadow-sm transition ${
-                  isApproved || scoreEntryJudges.length === 0 || activeRegs.length === 0
+                  isApproved || (!isDharmaQuiz && scoreEntryJudges.length === 0) || activeRegs.length === 0
                     ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                     : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 text-white cursor-pointer'
                 }`}
@@ -17003,12 +17361,42 @@ export default function App() {
               </span>
             </div>
           )}
-          {isDharmaQuiz && (
-            <div className="rounded-xl bg-sky-50 border border-sky-200 px-4 py-3 text-xs sm:text-sm font-semibold text-sky-900 flex items-center gap-2">
-              <Gavel className="w-4 h-4 text-sky-700 shrink-0" />
-              <span>
-                กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ): กำหนดให้เฉพาะ <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ <strong>ไม่ต้องเฉลี่ยคะแนน</strong>
-              </span>
+          {isDharmaQuiz && dharmaConfig && (
+            <div className="rounded-xl bg-sky-50 border border-sky-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1 text-xs sm:text-sm text-sky-950">
+                <div className="font-bold flex items-center gap-2">
+                  <ClipboardCheck className="w-4 h-4 text-sky-700 shrink-0" />
+                  <span>กระดาษคำตอบและระบบตรวจข้อสอบออนไลน์ (ตอบปัญหาธรรมะ)</span>
+                </div>
+                <p className="text-xs text-sky-800">
+                  ตั้งค่าปัจจุบัน: <strong>{dharmaConfig.questionCount} ข้อ</strong> • ข้อละ{' '}
+                  <strong>{dharmaConfig.pointsPerQuestion}</strong> คะแนน • เฉลยแล้ว{' '}
+                  <strong>{dharmaKeyCount}/{dharmaConfig.questionCount}</strong> ข้อ — กรรมการทุกคนในระดับชั้นนี้ช่วยกันตรวจได้ และยังกรอกคะแนนปกติได้เช่นกัน
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isApproved}
+                  onClick={() => openDharmaConfigModal(resolvedLevel)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold shadow-xs ${
+                    isApproved
+                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>ตั้งค่ากระดาษคำตอบ &amp; เฉลย ({dharmaConfig.questionCount} ข้อ)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintBlankDharmaAnswerSheet(resolvedLevel)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white hover:bg-sky-100 text-sky-800 px-3.5 py-2 text-xs font-bold cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>พิมพ์กระดาษคำตอบเปล่า</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -17053,7 +17441,7 @@ export default function App() {
             <div>
               {isDharmaQuiz ? (
                 <>
-                  ผู้มีสิทธิ์ลงคะแนน (ประธานกรรมการตัดสิน): <strong>{scoreEntryJudges.length}</strong> ท่าน
+                  กรรมการประจำกิจกรรม/ระดับนี้ (ช่วยกันตรวจได้ทุกท่าน): <strong>{assignedJudges.length}</strong> ท่าน
                 </>
               ) : (
                 <>
@@ -17063,11 +17451,9 @@ export default function App() {
             </div>
           </div>
 
-          {scoreEntryJudges.length === 0 ? (
+          {!isDharmaQuiz && scoreEntryJudges.length === 0 ? (
             <div className="rounded-xl bg-amber-50 border border-amber-200 p-6 text-center text-sm text-amber-800 font-semibold">
-              {isDharmaQuiz
-                ? 'ยังไม่มีประธานกรรมการตัดสินในกิจกรรมตอบปัญหาธรรมะระดับชั้นนี้ กรุณาแต่งตั้งกรรมการตำแหน่ง "ประธาน" ที่เมนู "จัดการระบบ (Admin)" ก่อนบันทึกคะแนน'
-                : 'ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู "จัดการระบบ (Admin)" ก่อนบันทึกคะแนน'}
+              ยังไม่มีรายชื่อกรรมการตัดสินในกิจกรรมและระดับชั้นนี้ กรุณาเพิ่มกรรมการที่เมนู &quot;จัดการระบบ (Admin)&quot; ก่อนบันทึกคะแนน
             </div>
           ) : activeRegs.length === 0 ? (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-6 text-center text-sm text-slate-500">
@@ -17080,20 +17466,25 @@ export default function App() {
                   <tr className="bg-slate-50 text-slate-700 border-b border-slate-200">
                     <th className="py-3 px-3 w-12 text-center">ที่</th>
                     <th className="py-3 px-3 min-w-[180px]">โรงเรียน / ผู้เข้าแข่งขัน</th>
-                    {scoreEntryJudges.map((j, jIdx) => (
-                      <th key={j.id} className="py-3 px-2.5 min-w-[140px] text-center">
-                        <div className="font-bold text-slate-800">
-                          {isDharmaQuiz ? 'ประธานกรรมการตัดสิน' : `กรรมการ ${jIdx + 1}`}
-                        </div>
-                        <div className="text-[11px] font-medium text-slate-500 truncate max-w-[145px] mx-auto" title={j.name}>
-                          {j.name}
-                        </div>
-                      </th>
-                    ))}
+                    {isDharmaQuiz ? (
+                      <>
+                        <th className="py-3 px-3 min-w-[175px]">สถานะ / ผู้ตรวจข้อสอบ</th>
+                        <th className="py-3 px-2.5 min-w-[140px] text-center">กรอกคะแนนปกติ (0–100)</th>
+                      </>
+                    ) : (
+                      scoreEntryJudges.map((j, jIdx) => (
+                        <th key={j.id} className="py-3 px-2.5 min-w-[140px] text-center">
+                          <div className="font-bold text-slate-800">กรรมการ {jIdx + 1}</div>
+                          <div className="text-[11px] font-medium text-slate-500 truncate max-w-[145px] mx-auto" title={j.name}>
+                            {j.name}
+                          </div>
+                        </th>
+                      ))
+                    )}
                     <th className="py-3 px-3 w-32 text-center">
                       {isDharmaQuiz ? 'คะแนนรวม (ไม่ต้องเฉลี่ย)' : 'คะแนนเฉลี่ย'}
                     </th>
-                    <th className="py-3 px-3 w-28 text-right">บันทึก</th>
+                    <th className="py-3 px-3 w-36 text-right">จัดการ / บันทึก</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -17109,18 +17500,26 @@ export default function App() {
                     let validSum = 0;
                     let validCount = 0;
                     const validScores: number[] = [];
-                    scoreEntryJudges.forEach((j) => {
-                      if (recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)) return;
-                      const vStr = getDraftValue(reg.id, j.id).trim();
+                    if (isDharmaQuiz) {
+                      const vStr = getDraftValue(reg.id, '__direct__').trim();
                       if (vStr !== '') {
                         const n = Number(vStr);
-                        if (Number.isFinite(n)) {
-                          validScores.push(n);
-                          validSum += n;
-                          validCount += 1;
-                        }
+                        if (Number.isFinite(n)) validScores.push(n);
                       }
-                    });
+                    } else {
+                      scoreEntryJudges.forEach((j) => {
+                        if (recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)) return;
+                        const vStr = getDraftValue(reg.id, j.id).trim();
+                        if (vStr !== '') {
+                          const n = Number(vStr);
+                          if (Number.isFinite(n)) {
+                            validScores.push(n);
+                            validSum += n;
+                            validCount += 1;
+                          }
+                        }
+                      });
+                    }
                     const avgDisplay = isDharmaQuiz
                       ? validScores.length > 0
                         ? validScores[0].toFixed(2)
@@ -17128,6 +17527,13 @@ export default function App() {
                       : validCount > 0
                       ? (validSum / validCount).toFixed(2)
                       : '-';
+                    const dharmaSheet = isDharmaQuiz ? dharmaQuizSheets[reg.id] : undefined;
+                    const dharmaDirectEntry = isDharmaQuiz ? Object.entries(scores[reg.id] || {})[0] : undefined;
+                    const dharmaDirectJudgeName =
+                      dharmaDirectEntry && dharmaDirectEntry[0]
+                        ? judges.find((j) => j.id === dharmaDirectEntry[0])?.name ||
+                          (dharmaDirectEntry[0] === 'admin' ? 'ผู้ดูแลระบบ' : dharmaDirectEntry[0])
+                        : '';
 
                     return (
                       <tr key={reg.id} className={rowTieGroup ? 'bg-rose-50/40 hover:bg-rose-50/70' : 'hover:bg-slate-50/70'}>
@@ -17184,53 +17590,106 @@ export default function App() {
                             </div>
                           )}
                         </td>
-                        {scoreEntryJudges.map((j) => {
-                          const isRestrictedJudge = Boolean(
-                            recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)
-                          );
-                          return (
-                            <td key={j.id} className="py-3 px-2.5 text-center">
-                              {isRestrictedJudge ? (
-                                <span className="inline-block rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-2 py-1 text-[11px] font-bold">
-                                  จำกัดสิทธิ์ (โรงเรียนตน)
-                                </span>
+                        {isDharmaQuiz ? (
+                          <>
+                            <td className="py-3 px-3 text-xs">
+                              {dharmaSheet ? (
+                                <div className="space-y-0.5">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[11px] font-bold">
+                                    ตรวจกระดาษคำตอบ ({dharmaSheet.correctCount}/{dharmaSheet.totalQuestions} ข้อ)
+                                  </span>
+                                  <div className="text-[11px] text-slate-600">โดย: {dharmaSheet.gradedByName}</div>
+                                </div>
+                              ) : dharmaDirectEntry ? (
+                                <div className="space-y-0.5">
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[11px] font-bold">
+                                    กรอกคะแนนปกติ
+                                  </span>
+                                  <div className="text-[11px] text-slate-600">โดย: {dharmaDirectJudgeName}</div>
+                                </div>
                               ) : (
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={100}
-                                  step="0.01"
-                                  disabled={isApproved}
-                                  value={getDraftValue(reg.id, j.id)}
-                                  onChange={(e) => setDraftCell(reg.id, j.id, e.target.value)}
-                                  placeholder="0-100"
-                                  className={`w-24 rounded-xl border px-2.5 py-1.5 text-center text-sm font-bold outline-none ${
-                                    isApproved
-                                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                                      : 'bg-white border-slate-200 focus:border-emerald-500'
-                                  }`}
-                                />
+                                <span className="text-[11px] text-slate-400">รอตรวจ / กรอกคะแนน</span>
                               )}
                             </td>
-                          );
-                        })}
+                            <td className="py-3 px-2.5 text-center">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step="0.01"
+                                disabled={isApproved}
+                                value={getDraftValue(reg.id, '__direct__')}
+                                onChange={(e) => setDraftCell(reg.id, '__direct__', e.target.value)}
+                                placeholder="0-100"
+                                className={`w-24 rounded-xl border px-2.5 py-1.5 text-center text-sm font-bold outline-none ${
+                                  isApproved
+                                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                    : 'bg-white border-slate-200 focus:border-emerald-500'
+                                }`}
+                              />
+                            </td>
+                          </>
+                        ) : (
+                          scoreEntryJudges.map((j) => {
+                            const isRestrictedJudge = Boolean(
+                              recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)
+                            );
+                            return (
+                              <td key={j.id} className="py-3 px-2.5 text-center">
+                                {isRestrictedJudge ? (
+                                  <span className="inline-block rounded-lg bg-amber-50 border border-amber-200 text-amber-800 px-2 py-1 text-[11px] font-bold">
+                                    จำกัดสิทธิ์ (โรงเรียนตน)
+                                  </span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100}
+                                    step="0.01"
+                                    disabled={isApproved}
+                                    value={getDraftValue(reg.id, j.id)}
+                                    onChange={(e) => setDraftCell(reg.id, j.id, e.target.value)}
+                                    placeholder="0-100"
+                                    className={`w-24 rounded-xl border px-2.5 py-1.5 text-center text-sm font-bold outline-none ${
+                                      isApproved
+                                        ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                        : 'bg-white border-slate-200 focus:border-emerald-500'
+                                    }`}
+                                  />
+                                )}
+                              </td>
+                            );
+                          })
+                        )}
                         <td className="py-3 px-3 text-center font-extrabold text-emerald-700 tabular-nums">
                           {avgDisplay}
                         </td>
                         <td className="py-3 px-3 text-right">
-                          <button
-                            type="button"
-                            disabled={isApproved}
-                            onClick={() => handleSaveSingleRow(reg)}
-                            className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold ${
-                              isApproved
-                                ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
-                                : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
-                            }`}
-                          >
-                            <Check className="w-3.5 h-3.5" />
-                            <span>บันทึก</span>
-                          </button>
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            {isDharmaQuiz && (
+                              <button
+                                type="button"
+                                onClick={() => setDharmaAdminGradeRegId(reg.id)}
+                                className="inline-flex items-center gap-1 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                              >
+                                <ClipboardCheck className="w-3.5 h-3.5" />
+                                <span>{dharmaSheet ? 'ดูกระดาษ' : 'ตรวจกระดาษ'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isApproved}
+                              onClick={() => handleSaveSingleRow(reg)}
+                              className={`inline-flex items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-bold ${
+                                isApproved
+                                  ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                              }`}
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>บันทึก</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -18211,17 +18670,17 @@ export default function App() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setAnnouncementForm({
+                            onClick={() =>
+                              setAdminAnnouncementEditModal({
                                 id: item.id,
                                 title: item.title,
-                                description: item.description,
+                                description: item.description || '',
                                 mediaType: item.mediaType,
                                 mediaUrl: item.mediaUrl,
-                                visible: item.visible
-                              });
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }}
+                                visible: item.visible,
+                                initialMediaUrl: item.mediaUrl
+                              })
+                            }
                             className="inline-flex items-center gap-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2.5 py-1.5 text-xs font-bold text-amber-800 cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" />
@@ -18735,7 +19194,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() =>
-                            setAdminSchoolForm({
+                            setAdminSchoolEditModal({
                               id: s.id,
                               schoolCode: s.schoolCode,
                               name: s.name,
@@ -18748,6 +19207,7 @@ export default function App() {
                               password: ''
                             })
                           }
+                          title="แก้ไขข้อมูลโรงเรียน"
                           className="p-1.5 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 cursor-pointer"
                         >
                           <Edit3 className="w-4 h-4" />
@@ -19005,7 +19465,15 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => setAdminJudgeForm({ ...j, schoolId: j.schoolId || '', password: '', pin: '' })}
+                          onClick={() =>
+                            setAdminJudgeEditModal({
+                              ...j,
+                              schoolId: j.schoolId || '',
+                              password: '',
+                              pin: '',
+                              initialPhotoUrl: j.photoUrl || ''
+                            })
+                          }
                           title="แก้ไขข้อมูลและตั้ง PIN ใหม่"
                           className="p-1.5 rounded-lg bg-sky-50 text-sky-600 hover:bg-sky-100 cursor-pointer"
                         >
@@ -19126,7 +19594,8 @@ export default function App() {
                       <td className="py-2.5 px-3 text-right space-x-1">
                         <button
                           type="button"
-                          onClick={() => setAdminManagerForm({ ...m, password: '' })}
+                          onClick={() => setAdminManagerEditModal({ ...m, password: '' })}
+                          title="แก้ไขข้อมูลผู้จัดการแข่งขัน"
                           className="p-1.5 rounded-lg bg-violet-50 text-violet-600 hover:bg-violet-100 cursor-pointer"
                         >
                           <Edit3 className="w-4 h-4" />
@@ -19245,7 +19714,8 @@ export default function App() {
                       <td className="py-2.5 px-3 text-right space-x-1">
                         <button
                           type="button"
-                          onClick={() => setAdminRegistrarForm({ ...regAcc, password: '' })}
+                          onClick={() => setAdminRegistrarEditModal({ ...regAcc, password: '' })}
+                          title="แก้ไขข้อมูลเจ้าหน้าที่ลงทะเบียน"
                           className="p-1.5 rounded-lg bg-indigo-50 text-indigo-600 hover:bg-indigo-100 cursor-pointer"
                         >
                           <Edit3 className="w-4 h-4" />
@@ -19512,15 +19982,11 @@ export default function App() {
     const isApprovedByAdmin = Boolean(evalMeta[metaKey]?.approved);
     const isJudgeCompleted = Boolean(evalMeta[metaKey]?.judgeCompleted);
     const isChairman = isChairmanJudgePosition(currentJudge.position);
-    const isDharmaLockedNonChairman = isDharmaQuiz && !isChairman;
-    const levelChairmanJudges = judges.filter(
-      (j) =>
-        j.competitionId === currentJudge.competitionId &&
-        String(j.level || '').trim() === String(currentJudge.level || '').trim() &&
-        isChairmanJudgePosition(j.position)
-    );
+    const isDharmaLockedNonChairman = false;
+    const dharmaLevelConfig = isDharmaQuiz ? getResolvedDharmaConfig(currentJudge.level) : null;
+    const dharmaLevelKeyCount = dharmaLevelConfig ? dharmaLevelConfig.answerKey.filter(Boolean).length : 0;
     const criteriaList = isDharmaQuiz
-      ? [{ key: 'correctAnswers', label: 'จำนวนข้อสอบที่ตอบถูกต้อง (ลงคะแนนตามข้อที่ตอบถูก)', max: 100, maxLabel: '100 ข้อ/คะแนน' }]
+      ? [{ key: 'correctAnswers', label: 'คะแนนรวม (กรอกคะแนนจากการตรวจปกติ 0 - 100 คะแนน)', max: 100, maxLabel: '100 คะแนน' }]
       : getCompetitionCriteria(currentJudge.competitionId, customCriteriaByComp);
     const assignedRegs = registrations.filter(
       (r) => r.competitionId === currentJudge.competitionId && r.level === currentJudge.level
@@ -19912,8 +20378,7 @@ export default function App() {
       .filter(
         (j) =>
           j.competitionId === currentJudge.competitionId &&
-          String(j.level || '').trim() === String(currentJudge.level || '').trim() &&
-          (!isDharmaQuiz || isChairmanJudgePosition(j.position))
+          String(j.level || '').trim() === String(currentJudge.level || '').trim()
       )
       .sort((a, b) => {
         const ac = isChairmanJudgePosition(a.position) ? 0 : 1;
@@ -20017,6 +20482,8 @@ export default function App() {
       const savedScoreVal = isTwoRound
         ? roundScores[r.id]?.[judgeScoringRound]?.[currentJudge.id] ??
           (judgeScoringRound === 'qualifying' && !hasRoundStore ? scores[r.id]?.[currentJudge.id] : undefined)
+        : isDharmaQuiz
+        ? Object.values(scores[r.id] || {}).find((v) => typeof v === 'number' && !Number.isNaN(v))
         : scores[r.id]?.[currentJudge.id];
       if (isAb) item.absentCount += 1;
       else if (isRec) item.recusedCount += 1;
@@ -20042,9 +20509,7 @@ export default function App() {
           <div>
             <div className="text-xs font-bold uppercase tracking-wider text-sky-100">
               {isDharmaQuiz
-                ? isChairman
-                  ? 'ระบบลงคะแนนสำหรับประธานกรรมการตัดสินคนเดียว (ไม่ต้องเฉลี่ยคะแนน)'
-                  : 'กิจกรรมการตอบปัญหาธรรมะ • ประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น'
+                ? 'ระบบตรวจกระดาษคำตอบอัตโนมัติ & ลงคะแนนแบบช่วยกันตรวจทั้งคณะกรรมการ (ไม่ต้องเฉลี่ยคะแนน)'
                 : isTwoRound
                 ? 'ระบบลงคะแนน 2 รอบ (รอบคัดเลือก & รอบตัดสิน)'
                 : 'ระบบลงคะแนนสำหรับกรรมการตัดสิน (ตามเกณฑ์ใบลงคะแนน 100 คะแนน)'}
@@ -20066,16 +20531,29 @@ export default function App() {
             <p className="text-xs text-sky-200 mt-2">
               {isApprovedByAdmin
                 ? 'ผลการแข่งขันนี้ได้รับการอนุมัติจากผู้ดูแลระบบแล้ว ระบบล็อกการกรอกและแก้ไขคะแนน'
-                : isDharmaLockedNonChairman
-                ? 'ในกิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น และไม่ต้องเฉลี่ยคะแนน'
                 : isDharmaQuiz
-                ? 'ประธานกรรมการตัดสินกรอกจำนวนข้อสอบที่ตอบถูกต้องคนเดียวเท่านั้น (ไม่ต้องเฉลี่ยคะแนน) หรือแจ้งไม่เข้าร่วมแข่งขันหากไม่ปรากฏผู้เข้าแข่งขัน'
+                ? 'กรรมการทุกคนในระดับชั้นนี้ช่วยกันคีย์คำตอบจากกระดาษคำตอบเพื่อเทียบเฉลยอัตโนมัติ หรือกรอกคะแนนจากการตรวจปกติได้ (ประธานกรรมการตรวจสอบรวมและแจ้งเสร็จสมบูรณ์)'
                 : isTwoRound
                 ? 'รอบตัดสินคัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก และประกาศผลรวมโดยนำรอบตัดสิน 1–10 ต่อท้ายด้วยรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1–10'
                 : 'กรอกคะแนนแยกตามเกณฑ์ในใบลงคะแนน (หากเป็นทีมโรงเรียนเดียวกับกรรมการ ระบบจะจำกัดสิทธิ์ไม่ให้ลงคะแนนให้โรงเรียนของตนเองโดยอัตโนมัติ ยกเว้นกิจกรรมตอบปัญหาธรรมะ)'}
             </p>
           </div>
           <div className="flex flex-col sm:items-end gap-2 shrink-0">
+            {isDharmaQuiz && isChairman && (
+              <button
+                type="button"
+                disabled={isApprovedByAdmin}
+                onClick={() => openDharmaConfigModal(currentJudge.level)}
+                className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold shadow-sm transition ${
+                  isApprovedByAdmin
+                    ? 'bg-white/10 text-white/60 border border-white/20 cursor-not-allowed'
+                    : 'bg-white text-sky-800 hover:bg-sky-50 cursor-pointer'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+                <span>ตั้งค่ากระดาษคำตอบ &amp; เฉลย ({dharmaLevelConfig?.questionCount || 50} ข้อ)</span>
+              </button>
+            )}
             {isChairman && (
               <button
                 type="button"
@@ -20107,6 +20585,53 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        {isDharmaQuiz && dharmaLevelConfig && (
+          <div className="rounded-2xl bg-sky-50 border border-sky-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-xs sm:text-sm font-extrabold text-sky-950 flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-sky-700 shrink-0" />
+                <span>
+                  กระดาษคำตอบระดับ {currentJudge.level}: {dharmaLevelConfig.questionCount} ข้อ • ข้อละ{' '}
+                  {dharmaLevelConfig.pointsPerQuestion} คะแนน • เฉลยแล้ว {dharmaLevelKeyCount}/
+                  {dharmaLevelConfig.questionCount} ข้อ
+                </span>
+              </div>
+              <p className="text-xs text-sky-800">
+                {dharmaLevelKeyCount > 0
+                  ? `ตรวจแล้วทั้งหมด ${scoredReviewTeams.length}/${Math.max(0, allRankedForLevel.length - absentReviewTeams.length)} ทีม (กรรมการทุกท่านช่วยกันแบ่งตรวจได้ และยังเลือกสลับไปกรอกคะแนนปกติได้ในแต่ละทีม)`
+                  : isChairman
+                  ? 'กรุณากดปุ่ม "ตั้งค่ากระดาษคำตอบ & เฉลย" เพื่อกำหนด 50/100 ข้อและเฉลย หรือสามารถกรอกคะแนนจากการตรวจปกติได้ทันที'
+                  : 'รอประธานกรรมการหรือผู้ดูแลระบบตั้งค่าเฉลยคำตอบ (ขณะนี้สามารถเลือกกรอกคะแนนจากการตรวจปกติได้ทันที)'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {isChairman && (
+                <button
+                  type="button"
+                  disabled={isApprovedByAdmin}
+                  onClick={() => openDharmaConfigModal(currentJudge.level)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
+                    isApprovedByAdmin
+                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                      : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>ตั้งค่า &amp; เฉลย</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handlePrintBlankDharmaAnswerSheet(currentJudge.level)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white hover:bg-sky-100 text-sky-800 px-3.5 py-2 text-xs font-bold cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>พิมพ์กระดาษคำตอบเปล่า</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         {isJudgeCompleted && !isApprovedByAdmin && (
           <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex items-center gap-3 text-emerald-800 text-xs sm:text-sm font-bold">
@@ -20287,39 +20812,7 @@ export default function App() {
           </div>
         )}
 
-        {isDharmaLockedNonChairman ? (
-          <div className="rounded-2xl bg-amber-50 border border-amber-200 p-6 space-y-3 text-amber-900">
-            <div className="flex items-start gap-3">
-              <ShieldCheck className="w-6 h-6 text-amber-600 shrink-0 mt-0.5" />
-              <div className="space-y-1.5">
-                <h3 className="text-base font-bold text-amber-950">
-                  สิทธิ์การลงคะแนนกิจกรรมตอบปัญหาธรรมะ ({currentJudge.level})
-                </h3>
-                <p className="text-sm leading-relaxed">
-                  กิจกรรมการแข่งขัน <strong>ตอบปัญหาธรรมะ (ทุกระดับ)</strong> กำหนดให้เฉพาะ{' '}
-                  <strong>ประธานกรรมการตัดสิน</strong> เป็นผู้ลงคะแนนคนเดียวเท่านั้น และ{' '}
-                  <strong>ไม่ต้องเฉลี่ยคะแนน</strong>
-                </p>
-                <div className="text-xs font-semibold text-amber-800 bg-white/80 border border-amber-200/80 rounded-xl px-3.5 py-2 inline-block">
-                  ประธานกรรมการตัดสินประจำระดับนี้:{' '}
-                  {levelChairmanJudges.length > 0
-                    ? levelChairmanJudges.map((j) => `${j.name} (${j.position})`).join(', ')
-                    : 'ยังไม่มีการแต่งตั้งประธานกรรมการตัดสินในระดับนี้'}
-                </div>
-              </div>
-            </div>
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => handleSelectMenu('judge-absent')}
-                className="inline-flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-xs font-bold shadow-xs transition cursor-pointer"
-              >
-                <UserX className="w-4 h-4" />
-                <span>ไปที่เมนูแจ้งไม่เข้าร่วมแข่งขัน</span>
-              </button>
-            </div>
-          </div>
-        ) : (
+        {false ? null : (
           <>
         {orderedAssignedRegs.length > 0 && (
           <div className="rounded-2xl bg-white p-4 sm:p-5 border border-sky-200/80 shadow-sm space-y-3">
@@ -20496,9 +20989,19 @@ export default function App() {
                 const isTop10Qual = qRank !== null && qRank <= 10;
                 const { total, hasAny } = computeRowTotal(r.id);
                 const hasRoundStore = Boolean(roundScores[r.id] || roundScoreCriteriaDetails[r.id]);
+                const dharmaSavedSheet = isDharmaQuiz ? dharmaQuizSheets[r.id] : undefined;
+                const dharmaSavedScoreEntry = isDharmaQuiz ? Object.entries(scores[r.id] || {})[0] : undefined;
+                const dharmaGraderDisplay = dharmaSavedSheet?.gradedByName
+                  ? dharmaSavedSheet.gradedByName
+                  : dharmaSavedScoreEntry
+                  ? judges.find((j) => j.id === dharmaSavedScoreEntry[0])?.name ||
+                    (dharmaSavedScoreEntry[0] === 'admin' ? 'ผู้ดูแลระบบ' : dharmaSavedScoreEntry[0])
+                  : '';
                 const savedRoundScore = isTwoRound
                   ? roundScores[r.id]?.[judgeScoringRound]?.[currentJudge.id] ??
                     (judgeScoringRound === 'qualifying' && !hasRoundStore ? scores[r.id]?.[currentJudge.id] : undefined)
+                  : isDharmaQuiz
+                  ? dharmaSavedScoreEntry?.[1]
                   : scores[r.id]?.[currentJudge.id];
                 const hasSavedScore =
                   !isAbsent &&
@@ -20515,6 +21018,19 @@ export default function App() {
                 const isEditingRow = Boolean(unlockedScoreCards[r.id]) && !isApprovedByAdmin;
                 const isInputDisabled =
                   isApprovedByAdmin || isAbsent || isRecused || (hasSavedScore && !isEditingRow);
+                const activeDharmaMode: 'sheet' | 'manual' = isDharmaQuiz
+                  ? dharmaModeByReg[r.id] ||
+                    (dharmaSavedSheet ? 'sheet' : hasSavedScore ? 'manual' : dharmaLevelKeyCount > 0 ? 'sheet' : 'manual')
+                  : 'manual';
+                const currentDharmaAnswers = isDharmaQuiz && dharmaLevelConfig
+                  ? dharmaSheetDrafts[r.id] ||
+                    Array.from({ length: dharmaLevelConfig.questionCount }, (_, i) =>
+                      normalizeDharmaChoice(dharmaSavedSheet?.answers?.[i])
+                    )
+                  : [];
+                const dharmaPreview = isDharmaQuiz && dharmaLevelConfig
+                  ? gradeDharmaQuizPreview(dharmaLevelConfig, currentDharmaAnswers)
+                  : null;
                 const tiedGroup = top5Ties.tiedByRegId[r.id];
                 const savedTieNote = tieBreakNotes[r.id] || '';
                 const draftTieNote = Object.prototype.hasOwnProperty.call(tieNoteDrafts, r.id)
@@ -20551,6 +21067,17 @@ export default function App() {
                               }`}
                             >
                               {isCheckedIn ? 'ลงทะเบียนรายงานตัวแล้ว' : 'ยังไม่รายงานตัว'}
+                            </span>
+                          )}
+                          {isDharmaQuiz && hasSavedScore && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>
+                                {dharmaSavedSheet
+                                  ? `ตรวจกระดาษแล้ว (ถูก ${dharmaSavedSheet.correctCount}/${dharmaSavedSheet.totalQuestions} ข้อ)`
+                                  : 'บันทึกคะแนนปกติแล้ว'}
+                                {dharmaGraderDisplay ? ` • โดย ${dharmaGraderDisplay}` : ''}
+                              </span>
                             </span>
                           )}
                           {tiedGroup && (
@@ -20641,7 +21168,9 @@ export default function App() {
                             : isRecused
                             ? 'สถานะการตัดสินของท่าน'
                             : isDharmaQuiz
-                            ? 'คะแนนตามข้อที่ตอบถูก'
+                            ? activeDharmaMode === 'sheet' && dharmaPreview
+                              ? `ผลเทียบเฉลย (${dharmaPreview.correctCount}/${dharmaPreview.totalQuestions} ข้อ)`
+                              : 'คะแนนรวม (เต็ม 100)'
                             : isTwoRound
                             ? `คะแนน${activeRoundLabel} (เต็ม 100)`
                             : 'คะแนนรวมตามเกณฑ์ (เต็ม 100)'}
@@ -20655,8 +21184,16 @@ export default function App() {
                             ? 'ไม่เข้าร่วมแข่งขัน'
                             : isRecused
                             ? 'จำกัดสิทธิ์ (โรงเรียนตน)'
+                            : isDharmaQuiz
+                            ? activeDharmaMode === 'sheet' && dharmaPreview
+                              ? `${dharmaPreview.score.toFixed(2)} คะแนน`
+                              : hasAny
+                              ? `${total} คะแนน`
+                              : hasSavedScore
+                              ? `${Number(savedRoundScore).toFixed(2)} คะแนน`
+                              : '-'
                             : hasAny
-                            ? `${total} ${isDharmaQuiz ? 'ข้อ/คะแนน' : 'คะแนน'}`
+                            ? `${total} คะแนน`
                             : '-'}
                         </div>
                       </div>
@@ -20678,8 +21215,200 @@ export default function App() {
                       </div>
                     )}
 
-                    {!isAbsent && !isRecused && (
-                      <div className={isDharmaQuiz ? 'grid grid-cols-1 gap-3' : 'grid grid-cols-1 md:grid-cols-2 gap-3'}>
+                    {!isAbsent && !isRecused && isDharmaQuiz && dharmaLevelConfig && (
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setDharmaModeByReg((p) => ({ ...p, [r.id]: 'sheet' }))}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                activeDharmaMode === 'sheet'
+                                  ? 'bg-sky-600 text-white shadow-xs'
+                                  : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              คีย์คำตอบจากกระดาษคำตอบ (ตรวจอัตโนมัติ)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDharmaModeByReg((p) => ({ ...p, [r.id]: 'manual' }))}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                                activeDharmaMode === 'manual'
+                                  ? 'bg-emerald-600 text-white shadow-xs'
+                                  : 'text-slate-600 hover:bg-slate-100'
+                              }`}
+                            >
+                              กรอกคะแนนจากการตรวจปกติ
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handlePrintBlankDharmaAnswerSheet(currentJudge.level, r)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                            <span>พิมพ์กระดาษคำตอบทีมนี้</span>
+                          </button>
+                        </div>
+
+                        {activeDharmaMode === 'sheet' ? (
+                          <div className="rounded-xl bg-white border border-sky-200 p-3.5 space-y-3">
+                            {dharmaLevelKeyCount === 0 && (
+                              <div className="rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs font-semibold text-amber-900">
+                                ยังไม่ได้ตั้งค่าเฉลยคำตอบในระดับชั้นนี้ — กรุณากรอกเฉลยก่อน หรือสลับไปแท็บ &quot;กรอกคะแนนจากการตรวจปกติ&quot;
+                              </div>
+                            )}
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                              <input
+                                type="text"
+                                disabled={isInputDisabled || !isCheckedIn}
+                                value={
+                                  Object.prototype.hasOwnProperty.call(dharmaBulkInputByReg, r.id)
+                                    ? dharmaBulkInputByReg[r.id]
+                                    : answersToBulkString(
+                                        currentDharmaAnswers,
+                                        dharmaLevelConfig.choiceStyle,
+                                        dharmaLevelConfig.questionCount
+                                      )
+                                }
+                                onClick={() => {
+                                  if (!isCheckedIn && !isInputDisabled) openUncheckedCheckinModal(r);
+                                }}
+                                onChange={(e) => {
+                                  if (!isCheckedIn) {
+                                    openUncheckedCheckinModal(r);
+                                    return;
+                                  }
+                                  const txt = e.target.value;
+                                  setDharmaBulkInputByReg((p) => ({ ...p, [r.id]: txt }));
+                                  const parsed = parseDharmaAnswerString(txt, dharmaLevelConfig.questionCount);
+                                  setDharmaSheetDrafts((p) => ({ ...p, [r.id]: parsed }));
+                                }}
+                                placeholder={
+                                  !isCheckedIn
+                                    ? 'รอลงทะเบียนก่อนคีย์คำตอบ'
+                                    : `พิมพ์รวดเดียว ${dharmaLevelConfig.questionCount} ข้อ (${
+                                        dharmaLevelConfig.choiceStyle === 'num' ? '1234' : 'กขคง'
+                                      }, ข้อว่างใช้ -)`
+                                }
+                                className="flex-1 rounded-xl border border-slate-300 bg-slate-50 focus:bg-white focus:border-sky-500 px-3 py-2 text-xs sm:text-sm font-mono tracking-wider outline-none disabled:bg-slate-100"
+                              />
+                              {!isInputDisabled && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDharmaSheetDrafts((p) => ({
+                                      ...p,
+                                      [r.id]: Array.from({ length: dharmaLevelConfig.questionCount }, () => '')
+                                    }));
+                                    setDharmaBulkInputByReg((p) => ({ ...p, [r.id]: '' }));
+                                  }}
+                                  className="rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-2 text-xs font-bold cursor-pointer shrink-0"
+                                >
+                                  ล้างคำตอบ
+                                </button>
+                              )}
+                            </div>
+
+                            {renderDharmaBubbleGrid({
+                              questionCount: dharmaLevelConfig.questionCount,
+                              choiceStyle: dharmaLevelConfig.choiceStyle,
+                              answers: currentDharmaAnswers,
+                              answerKey: dharmaLevelConfig.answerKey,
+                              disabled: isInputDisabled || !isCheckedIn,
+                              onSelect: (qIdx, nextChoice) => {
+                                if (!isCheckedIn) {
+                                  openUncheckedCheckinModal(r);
+                                  return;
+                                }
+                                const nextArr = [...currentDharmaAnswers];
+                                nextArr[qIdx] = nextChoice;
+                                setDharmaSheetDrafts((p) => ({ ...p, [r.id]: nextArr }));
+                                setDharmaBulkInputByReg((p) => ({
+                                  ...p,
+                                  [r.id]: answersToBulkString(
+                                    nextArr,
+                                    dharmaLevelConfig.choiceStyle,
+                                    dharmaLevelConfig.questionCount
+                                  )
+                                }));
+                              }
+                            })}
+
+                            {dharmaPreview && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-50 border border-sky-200 px-3.5 py-2 text-xs font-bold text-sky-900">
+                                <span>
+                                  ตอบแล้ว {dharmaPreview.answeredCount}/{dharmaPreview.totalQuestions} ข้อ • ถูก{' '}
+                                  <span className="text-emerald-700">{dharmaPreview.correctCount}</span> ข้อ (ข้อละ{' '}
+                                  {dharmaPreview.pointsPerQuestion})
+                                </span>
+                                <span className="text-sm font-extrabold text-emerald-700">
+                                  คะแนนคำนวณอัตโนมัติ: {dharmaPreview.score.toFixed(2)} คะแนน
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 gap-3">
+                            {criteriaList.map((crit) => {
+                              const currentVal = draftCriteriaScores[r.id]?.[crit.key] ?? '';
+                              const isUncheckedLock = !isCheckedIn && !isInputDisabled;
+                              return (
+                                <div
+                                  key={crit.key}
+                                  onClick={() => {
+                                    if (isUncheckedLock) openUncheckedCheckinModal(r);
+                                  }}
+                                  className="rounded-xl bg-white border border-slate-200/90 p-3 flex items-center justify-between gap-3"
+                                >
+                                  <div className="text-xs text-slate-700 leading-snug">
+                                    <div className="font-semibold text-slate-800">{crit.label}</div>
+                                    <div className="text-[11px] text-slate-500 mt-0.5">เต็ม 100 คะแนน</div>
+                                  </div>
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max={crit.max}
+                                    step="0.01"
+                                    disabled={isInputDisabled}
+                                    readOnly={isUncheckedLock}
+                                    value={isUncheckedLock ? '' : currentVal}
+                                    onFocus={(e) => {
+                                      if (isUncheckedLock) {
+                                        e.currentTarget.blur();
+                                        openUncheckedCheckinModal(r);
+                                      }
+                                    }}
+                                    onClick={(e) => {
+                                      if (isUncheckedLock) {
+                                        e.stopPropagation();
+                                        e.currentTarget.blur();
+                                        openUncheckedCheckinModal(r);
+                                      }
+                                    }}
+                                    onChange={(e) =>
+                                      handleCriterionInputChange(r.id, crit.key, crit.max, e.target.value)
+                                    }
+                                    placeholder={isUncheckedLock ? 'รอลงทะเบียน' : '0-100'}
+                                    className={`w-28 shrink-0 rounded-lg border px-2.5 py-1.5 text-sm font-bold text-right outline-none ${
+                                      isInputDisabled
+                                        ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
+                                        : isUncheckedLock
+                                        ? 'border-amber-200 bg-amber-50/50 text-amber-700 placeholder:text-[11px] placeholder:text-amber-600/80 cursor-not-allowed'
+                                        : 'border-slate-300 bg-slate-50 focus:border-sky-500 focus:bg-white'
+                                    }`}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!isAbsent && !isRecused && !isDharmaQuiz && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         {criteriaList.map((crit) => {
                           const currentVal = draftCriteriaScores[r.id]?.[crit.key] ?? '';
                           const isUncheckedLock = !isCheckedIn && !isInputDisabled;
@@ -20693,15 +21422,13 @@ export default function App() {
                             >
                               <div className="text-xs text-slate-700 leading-snug">
                                 <div className="font-semibold text-slate-800">{crit.label}</div>
-                                {!isDharmaQuiz && (
-                                  <div className="text-[11px] text-slate-500 mt-0.5">เต็ม {crit.maxLabel}</div>
-                                )}
+                                <div className="text-[11px] text-slate-500 mt-0.5">เต็ม {crit.maxLabel}</div>
                               </div>
                               <input
                                 type="number"
                                 min="0"
                                 max={crit.max}
-                                step={isDharmaQuiz ? '1' : '0.5'}
+                                step="0.5"
                                 disabled={isInputDisabled}
                                 readOnly={isUncheckedLock}
                                 value={isUncheckedLock ? '' : currentVal}
@@ -20721,7 +21448,7 @@ export default function App() {
                                 onChange={(e) =>
                                   handleCriterionInputChange(r.id, crit.key, crit.max, e.target.value)
                                 }
-                                placeholder={isUncheckedLock ? 'รอลงทะเบียน' : isDharmaQuiz ? 'จำนวนข้อที่ถูก' : `0-${crit.max}`}
+                                placeholder={isUncheckedLock ? 'รอลงทะเบียน' : `0-${crit.max}`}
                                 className={`w-24 shrink-0 rounded-lg border px-2.5 py-1.5 text-sm font-bold text-right outline-none ${
                                   isInputDisabled
                                     ? 'border-slate-200 bg-slate-100 text-slate-500 cursor-not-allowed'
@@ -20773,7 +21500,27 @@ export default function App() {
                               className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 text-white font-bold px-4 py-2 text-xs sm:text-sm shadow-sm cursor-default"
                             >
                               <CheckCircle2 className="w-4 h-4" />
-                              <span>บันทึกคะแนนแล้ว</span>
+                              <span>{isDharmaQuiz && dharmaSavedSheet ? 'ตรวจกระดาษแล้ว' : 'บันทึกคะแนนแล้ว'}</span>
+                            </button>
+                          ) : isDharmaQuiz && activeDharmaMode === 'sheet' ? (
+                            <button
+                              type="button"
+                              disabled={isApprovedByAdmin || dharmaLevelKeyCount === 0 || isSavingDharmaGradeId === r.id}
+                              onClick={() => void handleSubmitDharmaSheetGrade(r, currentDharmaAnswers)}
+                              className={`inline-flex items-center gap-1.5 rounded-xl font-bold px-4 py-2 text-xs sm:text-sm shadow-sm ${
+                                isApprovedByAdmin || dharmaLevelKeyCount === 0 || isSavingDharmaGradeId === r.id
+                                  ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                                  : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                              }`}
+                            >
+                              {isSavingDharmaGradeId === r.id ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <ClipboardCheck className="w-4 h-4" />
+                              )}
+                              <span>
+                                ตรวจและบันทึกคะแนน ({dharmaPreview ? dharmaPreview.score.toFixed(2) : '0.00'} คะแนน)
+                              </span>
                             </button>
                           ) : (
                             <button
@@ -20861,6 +21608,8 @@ export default function App() {
                   ? 'อนุมัติผลแล้ว (ไม่สามารถแก้ไขคะแนนได้)'
                   : activeJudgeSchoolFilter !== 'all'
                   ? `บันทึกคะแนน (${activeSchoolOption?.schoolName || 'โรงเรียนที่เลือก'})`
+                  : isDharmaQuiz
+                  ? 'บันทึกคะแนนที่กรอกปกติทั้งหมด'
                   : 'บันทึกคะแนนทั้งหมด'}
               </button>
             </div>
@@ -20893,7 +21642,7 @@ export default function App() {
                   <div className="text-xs text-sky-100">
                     ประธานกรรมการตัดสิน: <strong>{currentJudge.name}</strong>
                     {isDharmaQuiz
-                      ? ' • ตอบปัญหาธรรมะ (ประธานกรรมการเป็นผู้ลงคะแนนคนเดียว)'
+                      ? ' • ตอบปัญหาธรรมะ (ตรวจกระดาษคำตอบ / กรอกคะแนนปกติ • คะแนนเต็ม 100)'
                       : isTwoRound
                       ? ' • ระบบการแข่งขัน 2 รอบ (รอบตัดสิน 1–10 + รอบคัดเลือกต่อท้าย)'
                       : ' • คะแนนเฉลี่ยจากคณะกรรมการตัดสิน (เต็ม 100)'}
@@ -21047,10 +21796,10 @@ export default function App() {
                         <th className="py-2.5 px-3 font-bold whitespace-nowrap">ลำดับที่</th>
                         <th className="py-2.5 px-3 font-bold">โรงเรียน / ผู้เข้าแข่งขัน</th>
                         <th className="py-2.5 px-3 font-bold">
-                          {isDharmaQuiz ? 'คะแนนประธานกรรมการ' : 'คะแนนกรรมการแต่ละท่าน'}
+                          {isDharmaQuiz ? 'วิธีตรวจ / ผู้ตรวจ' : 'คะแนนกรรมการแต่ละท่าน'}
                         </th>
                         <th className="py-2.5 px-3 font-bold text-right whitespace-nowrap">
-                          {isDharmaQuiz ? 'คะแนน (ข้อที่ถูก)' : 'คะแนนรวม (เต็ม 100)'}
+                          คะแนนรวม (เต็ม 100)
                         </th>
                         <th className="py-2.5 px-3 font-bold text-center whitespace-nowrap">ระดับรางวัล</th>
                       </tr>
@@ -21170,6 +21919,40 @@ export default function App() {
                               <td className="py-2.5 px-3 align-top">
                                 {entry.isAbsent ? (
                                   <span className="text-xs text-slate-400">-</span>
+                                ) : isDharmaQuiz ? (
+                                  (() => {
+                                    const sheet = dharmaQuizSheets[entry.reg.id];
+                                    const graderIds = Object.keys(entry.judgeScores);
+                                    const firstGraderId = graderIds[0];
+                                    const graderObj = firstGraderId
+                                      ? levelReviewJudges.find((j) => j.id === firstGraderId) ||
+                                        judges.find((j) => j.id === firstGraderId)
+                                      : undefined;
+                                    const graderLabel =
+                                      sheet?.gradedByName ||
+                                      graderObj?.name ||
+                                      (firstGraderId === '__direct__' ? 'ผู้ดูแลระบบ' : firstGraderId || '');
+                                    if (sheet) {
+                                      return (
+                                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-sky-900 text-[11px] font-semibold">
+                                          ตรวจกระดาษ (ถูก {sheet.correctCount}/{sheet.totalQuestions} ข้อ)
+                                          {graderLabel ? ` • โดย ${graderLabel}` : ''}
+                                        </span>
+                                      );
+                                    }
+                                    if (entry.hasScore) {
+                                      return (
+                                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] font-semibold">
+                                          กรอกคะแนนปกติ{graderLabel ? ` • โดย ${graderLabel}` : ''}
+                                        </span>
+                                      );
+                                    }
+                                    return (
+                                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-50 border border-slate-200/80 text-slate-400 text-[11px]">
+                                        รอตรวจ / รอคะแนน
+                                      </span>
+                                    );
+                                  })()
                                 ) : (
                                   <div className="flex flex-wrap gap-1.5">
                                     {levelReviewJudges.map((jdgItem) => {
@@ -23684,6 +24467,1527 @@ export default function App() {
           );
         })()}
 
+      {/* Edit School Modal */}
+      {adminSchoolEditModal && (
+        <div
+          onClick={() => setAdminSchoolEditModal(null)}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+          >
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-emerald-600 to-teal-600 px-6 py-4 text-white shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Edit3 className="w-5 h-5 text-amber-300 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-bold truncate">แก้ไขข้อมูลโรงเรียน</h3>
+                  <div className="text-xs text-emerald-100 truncate">
+                    [{adminSchoolEditModal.schoolCode}] {adminSchoolEditModal.name}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminSchoolEditModal(null)}
+                aria-label="ปิดหน้าต่างแก้ไขโรงเรียน"
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!adminSchoolEditModal.schoolCode.trim() || !adminSchoolEditModal.name.trim()) {
+                  showToast('กรุณากรอกรหัสสถานศึกษาและชื่อโรงเรียนให้ครบถ้วน', 'error');
+                  return;
+                }
+                const postal = adminSchoolEditModal.postalCode.trim();
+                if (postal && !/^\d{5}$/.test(postal)) {
+                  showToast('กรุณากรอกรหัสไปรษณีย์เป็นตัวเลข 5 หลัก', 'error');
+                  return;
+                }
+                try {
+                  const res = await appApiCall('/admin/schools/save', {
+                    id: adminSchoolEditModal.id,
+                    schoolCode: adminSchoolEditModal.schoolCode.trim(),
+                    name: adminSchoolEditModal.name.trim(),
+                    director: adminSchoolEditModal.director.trim() || '-',
+                    phone: adminSchoolEditModal.phone.trim() || '-',
+                    subdistrict: adminSchoolEditModal.subdistrict.trim(),
+                    district: adminSchoolEditModal.district.trim(),
+                    province: adminSchoolEditModal.province.trim(),
+                    postalCode: postal,
+                    password: adminSchoolEditModal.password.trim()
+                  });
+                  setAdminSchoolEditModal(null);
+                  showToast(res.message || 'แก้ไขข้อมูลโรงเรียนเรียบร้อยแล้ว');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถแก้ไขข้อมูลโรงเรียนได้', 'error');
+                }
+              }}
+              className="flex-1 overflow-y-auto p-6 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">รหัสสถานศึกษา (User) *</label>
+                  <input
+                    type="text"
+                    required
+                    value={adminSchoolEditModal.schoolCode}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, schoolCode: e.target.value } : null))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อโรงเรียน *</label>
+                  <input
+                    type="text"
+                    required
+                    value={adminSchoolEditModal.name}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, name: e.target.value } : null))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อผู้อำนวยการ *</label>
+                  <input
+                    type="text"
+                    value={adminSchoolEditModal.director}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, director: e.target.value } : null))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">เบอร์โทรศัพท์ติดต่อ</label>
+                  <input
+                    type="tel"
+                    value={adminSchoolEditModal.phone}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, phone: e.target.value } : null))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">ตำบล / แขวง</label>
+                  <input
+                    type="text"
+                    value={adminSchoolEditModal.subdistrict}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, subdistrict: e.target.value } : null))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">อำเภอ / เขต</label>
+                  <input
+                    type="text"
+                    value={adminSchoolEditModal.district}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, district: e.target.value } : null))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">จังหวัด</label>
+                  <input
+                    type="text"
+                    value={adminSchoolEditModal.province}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, province: e.target.value } : null))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">รหัสไปรษณีย์ (5 หลัก)</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    value={adminSchoolEditModal.postalCode}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) =>
+                        p ? { ...p, postalCode: e.target.value.replace(/\D/g, '').slice(0, 5) } : null
+                      )
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-bold text-slate-600 mb-1">รหัสผ่านใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label>
+                  <input
+                    type="text"
+                    value={adminSchoolEditModal.password}
+                    onChange={(e) =>
+                      setAdminSchoolEditModal((p) => (p ? { ...p, password: e.target.value } : null))
+                    }
+                    placeholder="ระบุเฉพาะกรณีต้องการเปลี่ยนรหัสผ่าน"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setAdminSchoolEditModal(null)}
+                  className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>บันทึกการแก้ไข</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Judge Modal */}
+      {adminJudgeEditModal && (() => {
+        const modalJudgeComp =
+          COMPETITIONS.find((c) => c.id === adminJudgeEditModal.competitionId) || COMPETITIONS[0];
+        const closeJudgeModal = () => {
+          if (
+            adminJudgeEditModal.photoUrl &&
+            adminJudgeEditModal.photoUrl !== adminJudgeEditModal.initialPhotoUrl
+          ) {
+            void cleanupDraftUploads([adminJudgeEditModal.photoUrl]);
+          }
+          setAdminJudgeEditModal(null);
+        };
+        return (
+          <div
+            onClick={closeJudgeModal}
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+            >
+              <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-sky-600 to-indigo-600 px-6 py-4 text-white shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Edit3 className="w-5 h-5 text-amber-300 shrink-0" />
+                  <div className="min-w-0">
+                    <h3 className="text-base sm:text-lg font-bold truncate">แก้ไขข้อมูลกรรมการตัดสิน</h3>
+                    <div className="text-xs text-sky-100 truncate">
+                      {adminJudgeEditModal.name} ({adminJudgeEditModal.username})
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeJudgeModal}
+                  aria-label="ปิดหน้าต่างแก้ไขกรรมการ"
+                  className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white transition cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!adminJudgeEditModal.username.trim() || !adminJudgeEditModal.name.trim()) {
+                    showToast('กรุณากรอก Username และชื่อ-นามสกุลกรรมการให้ครบถ้วน', 'error');
+                    return;
+                  }
+                  const cleanPin = normalizeAsciiDigits(adminJudgeEditModal.pin).trim();
+                  if (cleanPin && !/^\d{4,6}$/.test(cleanPin)) {
+                    showToast('รหัส PIN สำหรับสแกน QR ต้องเป็นตัวเลข 4–6 หลัก', 'error');
+                    return;
+                  }
+                  try {
+                    const res = await appApiCall('/admin/judges/save', {
+                      id: adminJudgeEditModal.id,
+                      username: adminJudgeEditModal.username.trim(),
+                      password: adminJudgeEditModal.password.trim(),
+                      pin: cleanPin || undefined,
+                      name: adminJudgeEditModal.name.trim(),
+                      position: adminJudgeEditModal.position.trim() || 'กรรมการตัดสิน',
+                      competitionId: adminJudgeEditModal.competitionId,
+                      level: adminJudgeEditModal.level,
+                      schoolId: adminJudgeEditModal.schoolId || '',
+                      photoUrl: adminJudgeEditModal.photoUrl
+                    });
+                    setAdminJudgeEditModal(null);
+                    showToast(res.message || 'แก้ไขข้อมูลกรรมการเรียบร้อยแล้ว');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'ไม่สามารถแก้ไขข้อมูลกรรมการได้', 'error');
+                  }
+                }}
+                className="flex-1 overflow-y-auto p-6 space-y-4"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Username กรรมการ *</label>
+                    <input
+                      type="text"
+                      required
+                      value={adminJudgeEditModal.username}
+                      onChange={(e) =>
+                        setAdminJudgeEditModal((p) => (p ? { ...p, username: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Password ใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label>
+                    <input
+                      type="text"
+                      value={adminJudgeEditModal.password}
+                      onChange={(e) =>
+                        setAdminJudgeEditModal((p) => (p ? { ...p, password: e.target.value } : null))
+                      }
+                      placeholder="ระบุเฉพาะกรณีเปลี่ยนรหัสผ่าน"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">PIN สแกน QR 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={adminJudgeEditModal.pin}
+                      onChange={(e) => {
+                        const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
+                        setAdminJudgeEditModal((p) => (p ? { ...p, pin: clean } : null));
+                      }}
+                      placeholder="เช่น 1234"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อ-นามสกุล กรรมการ *</label>
+                    <input
+                      type="text"
+                      required
+                      value={adminJudgeEditModal.name}
+                      onChange={(e) =>
+                        setAdminJudgeEditModal((p) => (p ? { ...p, name: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ตำแหน่ง</label>
+                    <select
+                      value={adminJudgeEditModal.position}
+                      onChange={(e) =>
+                        setAdminJudgeEditModal((p) => (p ? { ...p, position: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    >
+                      <option value="ประธานกรรมการตัดสิน">ประธานกรรมการตัดสิน</option>
+                      <option value="กรรมการตัดสิน">กรรมการตัดสิน</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">กิจกรรมที่รับผิดชอบ</label>
+                    <select
+                      value={adminJudgeEditModal.competitionId}
+                      onChange={(e) => {
+                        const nextComp = COMPETITIONS.find((c) => c.id === e.target.value) || COMPETITIONS[0];
+                        setAdminJudgeEditModal((p) =>
+                          p
+                            ? {
+                                ...p,
+                                competitionId: nextComp.id,
+                                level: nextComp.levels.includes(p.level) ? p.level : nextComp.levels[0]
+                              }
+                            : null
+                        );
+                      }}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    >
+                      {COMPETITIONS.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ระดับชั้น</label>
+                    <select
+                      value={adminJudgeEditModal.level}
+                      onChange={(e) =>
+                        setAdminJudgeEditModal((p) => (p ? { ...p, level: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    >
+                      {modalJudgeComp.levels.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {lvl}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">สังกัดโรงเรียน (ถ้ามี)</label>
+                    <select
+                      value={adminJudgeEditModal.schoolId}
+                      onChange={(e) =>
+                        setAdminJudgeEditModal((p) => (p ? { ...p, schoolId: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    >
+                      <option value="">ไม่ระบุสังกัดโรงเรียน</option>
+                      {schools.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer">
+                    <Upload className="w-4 h-4" />
+                    <span>{adminJudgeEditModal.photoUrl ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={isUploadingImage}
+                      className="hidden"
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        e.currentTarget.value = '';
+                        if (!f) return;
+                        const uploadedUrl = await uploadImageToServer(
+                          f,
+                          'judges',
+                          600,
+                          0.85,
+                          adminJudgeEditModal.photoUrl !== adminJudgeEditModal.initialPhotoUrl
+                            ? adminJudgeEditModal.photoUrl
+                            : ''
+                        );
+                        if (uploadedUrl) {
+                          setAdminJudgeEditModal((p) => (p ? { ...p, photoUrl: uploadedUrl } : null));
+                        }
+                      }}
+                    />
+                  </label>
+                  {adminJudgeEditModal.photoUrl && (
+                    <div className="flex items-center gap-2">
+                      <img
+                        src={safeImageUrl(adminJudgeEditModal.photoUrl)}
+                        alt="รูปกรรมการ"
+                        className="w-9 h-10 rounded-lg object-cover object-top border border-sky-200 bg-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdminJudgeEditModal((p) => (p ? { ...p, photoUrl: '' } : null))
+                        }
+                        className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        ลบรูป
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={closeJudgeModal}
+                    className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>บันทึกการแก้ไข</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Edit Manager / Registrar Account Modal */}
+      {adminManagerEditModal && (
+        <div
+          onClick={() => setAdminManagerEditModal(null)}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+          >
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-violet-600 to-purple-600 px-6 py-4 text-white">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Edit3 className="w-5 h-5 text-amber-300 shrink-0" />
+                <h3 className="text-base font-bold truncate">แก้ไขบัญชีผู้จัดการแข่งขัน</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminManagerEditModal(null)}
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!adminManagerEditModal.username.trim() || !adminManagerEditModal.name.trim()) {
+                  showToast('กรุณากรอก Username และชื่อ-นามสกุลผู้จัดการแข่งขันให้ครบถ้วน', 'error');
+                  return;
+                }
+                if (adminManagerEditModal.password.trim() && adminManagerEditModal.password.trim().length < 4) {
+                  showToast('รหัสผ่านใหม่ต้องมีอย่างน้อย 4 ตัวอักษร', 'error');
+                  return;
+                }
+                try {
+                  const res = await appApiCall('/admin/managers/save', {
+                    id: adminManagerEditModal.id,
+                    username: adminManagerEditModal.username.trim(),
+                    password: adminManagerEditModal.password.trim(),
+                    name: adminManagerEditModal.name.trim(),
+                    phone: adminManagerEditModal.phone.trim() || '-'
+                  });
+                  setAdminManagerEditModal(null);
+                  showToast(res.message || 'แก้ไขข้อมูลผู้จัดการแข่งขันเรียบร้อยแล้ว');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถแก้ไขข้อมูลผู้จัดการแข่งขันได้', 'error');
+                }
+              }}
+              className="p-6 space-y-3.5"
+            >
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Username *</label>
+                <input
+                  type="text"
+                  required
+                  value={adminManagerEditModal.username}
+                  onChange={(e) =>
+                    setAdminManagerEditModal((p) => (p ? { ...p, username: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Password ใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label>
+                <input
+                  type="password"
+                  value={adminManagerEditModal.password}
+                  onChange={(e) =>
+                    setAdminManagerEditModal((p) => (p ? { ...p, password: e.target.value } : null))
+                  }
+                  placeholder="อย่างน้อย 4 ตัวอักษร"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อ-นามสกุลผู้จัดการแข่งขัน *</label>
+                <input
+                  type="text"
+                  required
+                  value={adminManagerEditModal.name}
+                  onChange={(e) =>
+                    setAdminManagerEditModal((p) => (p ? { ...p, name: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">เบอร์โทรติดต่อ</label>
+                <input
+                  type="text"
+                  value={adminManagerEditModal.phone}
+                  onChange={(e) =>
+                    setAdminManagerEditModal((p) => (p ? { ...p, phone: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-violet-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setAdminManagerEditModal(null)}
+                  className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>บันทึกการแก้ไข</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {adminRegistrarEditModal && (
+        <div
+          onClick={() => setAdminRegistrarEditModal(null)}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+          >
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-indigo-600 to-blue-600 px-6 py-4 text-white">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Edit3 className="w-5 h-5 text-amber-300 shrink-0" />
+                <h3 className="text-base font-bold truncate">แก้ไขบัญชีเจ้าหน้าที่ลงทะเบียน</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAdminRegistrarEditModal(null)}
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!adminRegistrarEditModal.username.trim() || !adminRegistrarEditModal.name.trim()) {
+                  showToast('กรุณากรอก Username และชื่อ-นามสกุลเจ้าหน้าที่ลงทะเบียนให้ครบถ้วน', 'error');
+                  return;
+                }
+                if (adminRegistrarEditModal.password.trim() && adminRegistrarEditModal.password.trim().length < 4) {
+                  showToast('รหัสผ่านใหม่ต้องมีอย่างน้อย 4 ตัวอักษร', 'error');
+                  return;
+                }
+                try {
+                  const res = await appApiCall('/admin/registrars/save', {
+                    id: adminRegistrarEditModal.id,
+                    username: adminRegistrarEditModal.username.trim(),
+                    password: adminRegistrarEditModal.password.trim(),
+                    name: adminRegistrarEditModal.name.trim(),
+                    phone: adminRegistrarEditModal.phone.trim() || '-'
+                  });
+                  setAdminRegistrarEditModal(null);
+                  showToast(res.message || 'แก้ไขข้อมูลเจ้าหน้าที่ลงทะเบียนเรียบร้อยแล้ว');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถแก้ไขข้อมูลเจ้าหน้าที่ลงทะเบียนได้', 'error');
+                }
+              }}
+              className="p-6 space-y-3.5"
+            >
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Username *</label>
+                <input
+                  type="text"
+                  required
+                  value={adminRegistrarEditModal.username}
+                  onChange={(e) =>
+                    setAdminRegistrarEditModal((p) => (p ? { ...p, username: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Password ใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label>
+                <input
+                  type="password"
+                  value={adminRegistrarEditModal.password}
+                  onChange={(e) =>
+                    setAdminRegistrarEditModal((p) => (p ? { ...p, password: e.target.value } : null))
+                  }
+                  placeholder="อย่างน้อย 4 ตัวอักษร"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อ-นามสกุลเจ้าหน้าที่ลงทะเบียน *</label>
+                <input
+                  type="text"
+                  required
+                  value={adminRegistrarEditModal.name}
+                  onChange={(e) =>
+                    setAdminRegistrarEditModal((p) => (p ? { ...p, name: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">เบอร์โทรติดต่อ</label>
+                <input
+                  type="text"
+                  value={adminRegistrarEditModal.phone}
+                  onChange={(e) =>
+                    setAdminRegistrarEditModal((p) => (p ? { ...p, phone: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setAdminRegistrarEditModal(null)}
+                  className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>บันทึกการแก้ไข</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Announcement Modal */}
+      {adminAnnouncementEditModal && (() => {
+        const closeAnnModal = () => {
+          if (
+            adminAnnouncementEditModal.mediaUrl &&
+            adminAnnouncementEditModal.mediaUrl !== adminAnnouncementEditModal.initialMediaUrl
+          ) {
+            void cleanupDraftUploads([adminAnnouncementEditModal.mediaUrl]);
+          }
+          setAdminAnnouncementEditModal(null);
+        };
+        return (
+          <div
+            onClick={closeAnnModal}
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+            >
+              <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-amber-600 to-orange-600 px-6 py-4 text-white shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Edit3 className="w-5 h-5 text-amber-200 shrink-0" />
+                  <h3 className="text-base sm:text-lg font-bold truncate">แก้ไขรายการประกาศ</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={closeAnnModal}
+                  className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!adminAnnouncementEditModal.title.trim()) {
+                    showToast('กรุณากรอกหัวข้อประกาศ', 'error');
+                    return;
+                  }
+                  if (!adminAnnouncementEditModal.mediaUrl.trim()) {
+                    showToast('กรุณาอัปโหลดไฟล์สื่อหรือระบุลิงก์ URL', 'error');
+                    return;
+                  }
+                  setIsSavingAnnouncement(true);
+                  try {
+                    const res = await appApiCall('/admin/announcements/save', {
+                      id: adminAnnouncementEditModal.id,
+                      title: adminAnnouncementEditModal.title.trim(),
+                      description: adminAnnouncementEditModal.description.trim(),
+                      mediaType: adminAnnouncementEditModal.mediaType,
+                      mediaUrl: adminAnnouncementEditModal.mediaUrl.trim(),
+                      visible: adminAnnouncementEditModal.visible
+                    });
+                    setAdminAnnouncementEditModal(null);
+                    showToast(res.message || 'แก้ไขประกาศเรียบร้อยแล้ว');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกประกาศได้', 'error');
+                  } finally {
+                    setIsSavingAnnouncement(false);
+                  }
+                }}
+                className="flex-1 overflow-y-auto p-6 space-y-4"
+              >
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">หัวข้อประกาศ *</label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={180}
+                      value={adminAnnouncementEditModal.title}
+                      onChange={(e) =>
+                        setAdminAnnouncementEditModal((p) => (p ? { ...p, title: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">รายละเอียดเพิ่มเติม (ไม่บังคับ)</label>
+                    <textarea
+                      rows={3}
+                      maxLength={600}
+                      value={adminAnnouncementEditModal.description}
+                      onChange={(e) =>
+                        setAdminAnnouncementEditModal((p) => (p ? { ...p, description: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-amber-400"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-700">ประเภทสื่อ *</span>
+                    <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdminAnnouncementEditModal((p) =>
+                            p ? { ...p, mediaType: 'image', mediaUrl: p.mediaType === 'image' ? p.mediaUrl : '' } : null
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                          adminAnnouncementEditModal.mediaType === 'image'
+                            ? 'bg-amber-600 text-white'
+                            : 'text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        <span>รูปภาพ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAdminAnnouncementEditModal((p) =>
+                            p ? { ...p, mediaType: 'video', mediaUrl: p.mediaType === 'video' ? p.mediaUrl : '' } : null
+                          )
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold cursor-pointer ${
+                          adminAnnouncementEditModal.mediaType === 'video'
+                            ? 'bg-sky-600 text-white'
+                            : 'text-slate-600 hover:bg-white'
+                        }`}
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        <span>วีดีโอ</span>
+                      </button>
+                    </div>
+                  </div>
+                  {adminAnnouncementEditModal.mediaType === 'image' ? (
+                    <div className="space-y-2">
+                      <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-amber-300 bg-amber-50/50 hover:bg-amber-50 text-xs font-bold text-amber-800 cursor-pointer">
+                        {isUploadingImage ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                        <span>{isUploadingImage ? 'กำลังอัปโหลดภาพ...' : 'อัปโหลดรูปภาพใหม่ (PNG / JPG / WebP)'}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/gif,image/webp"
+                          disabled={isUploadingImage}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            if (!f) return;
+                            const url = await uploadImageToServer(
+                              f,
+                              'announcements',
+                              1400,
+                              0.88,
+                              adminAnnouncementEditModal.mediaUrl !== adminAnnouncementEditModal.initialMediaUrl
+                                ? adminAnnouncementEditModal.mediaUrl
+                                : ''
+                            );
+                            if (url) {
+                              setAdminAnnouncementEditModal((p) => (p ? { ...p, mediaUrl: url } : null));
+                            }
+                          }}
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={adminAnnouncementEditModal.mediaUrl}
+                        onChange={(e) =>
+                          setAdminAnnouncementEditModal((p) => (p ? { ...p, mediaUrl: e.target.value } : null))
+                        }
+                        placeholder="https://example.com/banner.jpg"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-sky-300 bg-sky-50/50 hover:bg-sky-50 text-xs font-bold text-sky-800 cursor-pointer">
+                        {isUploadingAnnouncementMedia ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                        <span>
+                          {isUploadingAnnouncementMedia
+                            ? 'กำลังอัปโหลดไฟล์วีดีโอ...'
+                            : 'อัปโหลดไฟล์วีดีโอใหม่ (MP4 / WebM / MOV ไม่เกิน 50 MB)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="video/mp4,video/webm,video/quicktime,video/x-m4v,.mp4,.webm,.mov,.m4v"
+                          disabled={isUploadingAnnouncementMedia}
+                          className="hidden"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            if (!f) return;
+                            const url = await uploadAnnouncementVideoToServer(
+                              f,
+                              adminAnnouncementEditModal.mediaUrl !== adminAnnouncementEditModal.initialMediaUrl
+                                ? adminAnnouncementEditModal.mediaUrl
+                                : ''
+                            );
+                            if (url) {
+                              setAdminAnnouncementEditModal((p) => (p ? { ...p, mediaUrl: url } : null));
+                            }
+                          }}
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={adminAnnouncementEditModal.mediaUrl}
+                        onChange={(e) =>
+                          setAdminAnnouncementEditModal((p) => (p ? { ...p, mediaUrl: e.target.value } : null))
+                        }
+                        placeholder="https://www.youtube.com/watch?v=... หรือ MP4"
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-700 outline-none focus:ring-2 focus:ring-amber-400"
+                      />
+                    </div>
+                  )}
+                  <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adminAnnouncementEditModal.visible}
+                      onChange={(e) =>
+                        setAdminAnnouncementEditModal((p) => (p ? { ...p, visible: e.target.checked } : null))
+                      }
+                      className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                    />
+                    <span>แสดงประกาศนี้บนหน้าแรก</span>
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={closeAnnModal}
+                    className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingAnnouncement || isUploadingImage || isUploadingAnnouncementMedia}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>บันทึกการแก้ไข</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Edit Criterion Modal */}
+      {criterionEditModal && (
+        <div
+          onClick={() => setCriterionEditModal(null)}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+          >
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-emerald-600 to-teal-600 px-6 py-4 text-white">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Edit3 className="w-5 h-5 text-amber-300 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold truncate">
+                    แก้ไขเกณฑ์การตัดสิน (ข้อที่ {criterionEditModal.idx + 1})
+                  </h3>
+                  <div className="text-xs text-emerald-100 truncate">{criterionEditModal.compName}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCriterionEditModal(null)}
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const trimmedLabel = criterionEditModal.label.trim();
+                const numericMax = Number(criterionEditModal.max);
+                if (!trimmedLabel) {
+                  showToast('กรุณากรอกหัวข้อเกณฑ์การตัดสิน', 'error');
+                  return;
+                }
+                if (!Number.isFinite(numericMax) || numericMax <= 0 || numericMax > 100) {
+                  showToast('กรุณาระบุคะแนนเต็มระหว่าง 1 - 100', 'error');
+                  return;
+                }
+                const hasCustom = Boolean(customCriteriaByComp[criterionEditModal.compId]);
+                const baseList = hasCustom
+                  ? [...customCriteriaByComp[criterionEditModal.compId]]
+                  : getCompetitionCriteria(criterionEditModal.compId, null).map((c) => ({
+                      key: c.key,
+                      label: c.label,
+                      max: c.max,
+                      maxLabel: `${c.max} คะแนน`
+                    }));
+                if (baseList[criterionEditModal.idx]) {
+                  baseList[criterionEditModal.idx] = {
+                    key: criterionEditModal.key || baseList[criterionEditModal.idx].key,
+                    label: trimmedLabel,
+                    max: numericMax,
+                    maxLabel: `${numericMax} คะแนน`
+                  };
+                }
+                try {
+                  await appApiCall('/criteria/save', {
+                    competitionId: criterionEditModal.compId,
+                    criteria: baseList
+                  });
+                  setCriterionEditModal(null);
+                  showToast(`แก้ไขเกณฑ์การตัดสินของ "${criterionEditModal.compName}" เรียบร้อยแล้ว`);
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกเกณฑ์การตัดสินได้', 'error');
+                }
+              }}
+              className="p-6 space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">หัวข้อเกณฑ์การตัดสิน *</label>
+                <input
+                  type="text"
+                  required
+                  value={criterionEditModal.label}
+                  onChange={(e) =>
+                    setCriterionEditModal((p) => (p ? { ...p, label: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">คะแนนเต็ม *</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={100}
+                  step="1"
+                  value={criterionEditModal.max}
+                  onChange={(e) =>
+                    setCriterionEditModal((p) => (p ? { ...p, max: e.target.value } : null))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setCriterionEditModal(null)}
+                  className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>บันทึกการแก้ไข</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Dhamma Quiz Answer Sheet Config & Answer Key Modal */}
+      {dharmaConfigModalOpen && (
+        <div
+          onClick={() => !isSavingDharmaConfig && setDharmaConfigModalOpen(false)}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl max-h-[92vh] overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col"
+          >
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-sky-700 to-indigo-700 px-6 py-4 text-white shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-base sm:text-lg font-extrabold truncate">ตั้งค่ากระดาษคำตอบและเฉลยคำตอบ — ตอบปัญหาธรรมะ</h3>
+                <div className="text-xs text-sky-100 mt-0.5">ระดับชั้น: <strong>{dharmaConfigTargetLevel}</strong> • ตั้งค่าจำนวนข้อ คะแนนต่อข้อ และเฉลยคำตอบ</div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingDharmaConfig}
+                onClick={() => setDharmaConfigModalOpen(false)}
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveDharmaConfig} className="p-5 overflow-y-auto space-y-4 flex-1">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-2xl p-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">จำนวนข้อสอบ (1–100 ข้อ)</label>
+                  <div className="flex items-center gap-1.5 mb-2">
+                    {[50, 100].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          const pts = Number((100 / preset).toFixed(2));
+                          setDharmaConfigDraft((prev) => {
+                            const nextKey = Array.from({ length: preset }, (_, i) => prev.answerKey[i] || '');
+                            setDharmaKeyBulkInput(answersToBulkString(nextKey, prev.choiceStyle, preset));
+                            return { ...prev, questionCount: preset, pointsPerQuestion: pts, answerKey: nextKey };
+                          });
+                        }}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                          dharmaConfigDraft.questionCount === preset
+                            ? 'bg-sky-600 text-white border-sky-600'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        {preset} ข้อ ({100 / preset} คะแนน/ข้อ)
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={dharmaConfigDraft.questionCount}
+                    onChange={(e) => {
+                      const cnt = Math.min(100, Math.max(1, Math.floor(Number(e.target.value) || 1)));
+                      setDharmaConfigDraft((prev) => {
+                        const nextKey = Array.from({ length: cnt }, (_, i) => prev.answerKey[i] || '');
+                        setDharmaKeyBulkInput(answersToBulkString(nextKey, prev.choiceStyle, cnt));
+                        return { ...prev, questionCount: cnt, pointsPerQuestion: Number((100 / cnt).toFixed(2)), answerKey: nextKey };
+                      });
+                    }}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">คะแนนต่อ 1 ข้อ (รวมเต็มไม่เกิน 100)</label>
+                  <input
+                    type="number"
+                    min={0.1}
+                    max={100}
+                    step="0.01"
+                    value={dharmaConfigDraft.pointsPerQuestion}
+                    onChange={(e) =>
+                      setDharmaConfigDraft((prev) => ({ ...prev, pointsPerQuestion: Number(e.target.value) || 0 }))
+                    }
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-bold outline-none focus:border-sky-500"
+                  />
+                  <div className="text-xs font-semibold text-slate-600 mt-1.5">
+                    คะแนนเต็มรวม: <strong>{(dharmaConfigDraft.questionCount * (dharmaConfigDraft.pointsPerQuestion || 0)).toFixed(2)}</strong> / 100 คะแนน
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">รูปแบบตัวเลือกบนกระดาษคำตอบ</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDharmaConfigDraft((p) => ({ ...p, choiceStyle: 'thai' }));
+                        setDharmaKeyBulkInput(answersToBulkString(dharmaConfigDraft.answerKey, 'thai', dharmaConfigDraft.questionCount));
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${
+                        dharmaConfigDraft.choiceStyle === 'thai' ? 'bg-sky-600 text-white border-sky-600' : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      ก ข ค ง
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDharmaConfigDraft((p) => ({ ...p, choiceStyle: 'num' }));
+                        setDharmaKeyBulkInput(answersToBulkString(dharmaConfigDraft.answerKey, 'num', dharmaConfigDraft.questionCount));
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${
+                        dharmaConfigDraft.choiceStyle === 'num' ? 'bg-sky-600 text-white border-sky-600' : 'bg-white text-slate-700 border-slate-300'
+                      }`}
+                    >
+                      1 2 3 4
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-1.5">
+                    เฉลยแล้ว {dharmaConfigDraft.answerKey.filter(Boolean).length} / {dharmaConfigDraft.questionCount} ข้อ
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-sky-900">
+                    คีย์เฉลยแบบพิมพ์/วางรวดเดียว (พิมพ์ กขคง หรือ 1234 หรือ ABCD ได้เลย, เว้นว่างใช้ -)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const empty = Array.from({ length: dharmaConfigDraft.questionCount }, () => '' as DharmaChoiceCode);
+                      setDharmaConfigDraft((p) => ({ ...p, answerKey: empty }));
+                      setDharmaKeyBulkInput('');
+                    }}
+                    className="text-[11px] font-bold text-rose-700 hover:underline cursor-pointer"
+                  >
+                    ล้างเฉลยทั้งหมด
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={dharmaKeyBulkInput}
+                  onChange={(e) => {
+                    const txt = e.target.value;
+                    setDharmaKeyBulkInput(txt);
+                    const parsed = parseDharmaAnswerString(txt, dharmaConfigDraft.questionCount);
+                    setDharmaConfigDraft((p) => ({ ...p, answerKey: parsed }));
+                  }}
+                  placeholder={`พิมพ์เฉลย ${dharmaConfigDraft.questionCount} ข้อ เช่น กขคงกขคง... หรือ 12341234...`}
+                  className="w-full rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-sm font-mono tracking-wider outline-none focus:border-sky-600"
+                />
+              </div>
+
+              {renderDharmaBubbleGrid({
+                questionCount: dharmaConfigDraft.questionCount,
+                choiceStyle: dharmaConfigDraft.choiceStyle,
+                answers: dharmaConfigDraft.answerKey,
+                onSelect: (qIdx, nextChoice) => {
+                  setDharmaConfigDraft((prev) => {
+                    const nextKey = [...prev.answerKey];
+                    nextKey[qIdx] = nextChoice;
+                    setDharmaKeyBulkInput(answersToBulkString(nextKey, prev.choiceStyle, prev.questionCount));
+                    return { ...prev, answerKey: nextKey };
+                  });
+                }
+              })}
+
+              <div className="flex flex-wrap justify-between items-center gap-3 pt-3 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => handlePrintBlankDharmaAnswerSheet(dharmaConfigTargetLevel)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-xs sm:text-sm cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>พิมพ์กระดาษคำตอบเปล่า</span>
+                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isSavingDharmaConfig}
+                    onClick={() => setDharmaConfigModalOpen(false)}
+                    className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingDharmaConfig}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                  >
+                    {isSavingDharmaConfig ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                    <span>บันทึกกระดาษคำตอบและเฉลย</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Admin/Manager Answer Sheet Grading Modal for Dhamma Quiz */}
+      {dharmaAdminGradeRegId && (() => {
+        const regItem = registrations.find((r) => r.id === dharmaAdminGradeRegId);
+        if (!regItem || regItem.competitionId !== 'comp-7') return null;
+        const cfg = getResolvedDharmaConfig(regItem.level);
+        const savedSheet = dharmaQuizSheets[regItem.id];
+        const currentAnswers =
+          dharmaSheetDrafts[regItem.id] ||
+          Array.from({ length: cfg.questionCount }, (_, i) => normalizeDharmaChoice(savedSheet?.answers?.[i]));
+        const preview = gradeDharmaQuizPreview(cfg, currentAnswers);
+        const sch = schools.find((s) => s.id === regItem.schoolId);
+        const isMetaApproved = Boolean(evalMeta[`comp-7__${regItem.level}`]?.approved);
+        const hasKey = cfg.answerKey.some(Boolean);
+        return (
+          <div
+            onClick={() => !isSavingDharmaGradeId && setDharmaAdminGradeRegId(null)}
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-5xl max-h-[92vh] overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200 flex flex-col"
+            >
+              <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-emerald-600 to-teal-600 px-6 py-4 text-white shrink-0">
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-extrabold truncate">ตรวจกระดาษคำตอบอัตโนมัติ — {sch?.name || '-'}</h3>
+                  <div className="text-xs text-emerald-100 mt-0.5 truncate">
+                    ผู้เข้าแข่งขัน: {regItem.students.map((s) => s.name).join(', ') || '-'} • ระดับ: {regItem.level}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={Boolean(isSavingDharmaGradeId)}
+                  onClick={() => setDharmaAdminGradeRegId(null)}
+                  className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-5 overflow-y-auto space-y-4 flex-1">
+                {!hasKey && (
+                  <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-bold text-amber-900">
+                    ยังไม่ได้ตั้งค่าเฉลยคำตอบสำหรับระดับชั้นนี้ กรุณากดปุ่ม &quot;ตั้งค่ากระดาษคำตอบ &amp; เฉลย&quot; ก่อนบันทึกผลตรวจ
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-slate-50 border border-slate-200 p-3.5">
+                  <div className="text-xs sm:text-sm space-y-0.5">
+                    <div>
+                      ตอบแล้ว: <strong>{preview.answeredCount}/{preview.totalQuestions}</strong> ข้อ • ถูกต้อง:{' '}
+                      <strong className="text-emerald-700">{preview.correctCount}</strong> ข้อ (× {preview.pointsPerQuestion})
+                    </div>
+                    {savedSheet && (
+                      <div className="text-xs text-slate-500">บันทึกล่าสุดโดย: {savedSheet.gradedByName}</div>
+                    )}
+                  </div>
+                  <div className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-right">
+                    <div className="text-[10px] font-semibold text-emerald-100">คะแนนสุทธิ</div>
+                    <div className="text-lg font-extrabold tabular-nums">{preview.score.toFixed(2)} คะแนน</div>
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
+                  <div className="flex justify-between items-center text-xs font-bold text-slate-700">
+                    <span>คีย์คำตอบแบบพิมพ์รวดเดียว ({cfg.choiceStyle === 'num' ? '1234' : 'กขคง'} หรือ - แทนข้อว่าง)</span>
+                    {!isMetaApproved && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDharmaSheetDrafts((p) => ({
+                            ...p,
+                            [regItem.id]: Array.from({ length: cfg.questionCount }, () => '')
+                          }));
+                          setDharmaBulkInputByReg((p) => ({ ...p, [regItem.id]: '' }));
+                        }}
+                        className="text-rose-600 hover:underline cursor-pointer"
+                      >
+                        ล้างคำตอบ
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    disabled={isMetaApproved}
+                    value={
+                      Object.prototype.hasOwnProperty.call(dharmaBulkInputByReg, regItem.id)
+                        ? dharmaBulkInputByReg[regItem.id]
+                        : answersToBulkString(currentAnswers, cfg.choiceStyle, cfg.questionCount)
+                    }
+                    onChange={(e) => {
+                      const txt = e.target.value;
+                      setDharmaBulkInputByReg((p) => ({ ...p, [regItem.id]: txt }));
+                      const parsed = parseDharmaAnswerString(txt, cfg.questionCount);
+                      setDharmaSheetDrafts((p) => ({ ...p, [regItem.id]: parsed }));
+                    }}
+                    placeholder={`พิมพ์คำตอบ ${cfg.questionCount} ข้อ...`}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-mono tracking-wider outline-none focus:border-emerald-500"
+                  />
+                </div>
+                {renderDharmaBubbleGrid({
+                  questionCount: cfg.questionCount,
+                  choiceStyle: cfg.choiceStyle,
+                  answers: currentAnswers,
+                  answerKey: cfg.answerKey,
+                  disabled: isMetaApproved,
+                  onSelect: (qIdx, nextChoice) => {
+                    const nextArr = [...currentAnswers];
+                    nextArr[qIdx] = nextChoice;
+                    setDharmaSheetDrafts((p) => ({ ...p, [regItem.id]: nextArr }));
+                    setDharmaBulkInputByReg((p) => ({
+                      ...p,
+                      [regItem.id]: answersToBulkString(nextArr, cfg.choiceStyle, cfg.questionCount)
+                    }));
+                  }
+                })}
+              </div>
+              <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDharmaAdminGradeRegId(null)}
+                  className="rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                >
+                  ปิด
+                </button>
+                {!isMetaApproved && (
+                  <button
+                    type="button"
+                    disabled={!hasKey || isSavingDharmaGradeId === regItem.id}
+                    onClick={() => void handleSubmitDharmaSheetGrade(regItem, currentAnswers)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                  >
+                    {isSavingDharmaGradeId === regItem.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                    <span>ตรวจและบันทึกคะแนน ({preview.score.toFixed(2)} คะแนน)</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Edit Certificate Number Override Modal */}
+      {certOverrideEditModal && (
+        <div
+          onClick={() => setCertOverrideEditModal(null)}
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-3xl bg-white shadow-2xl border border-slate-200"
+          >
+            <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-amber-600 to-orange-600 px-6 py-4 text-white">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Award className="w-5 h-5 text-amber-200 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-base font-bold truncate">แก้ไขเลขที่เกียรติบัตร</h3>
+                  <div className="text-xs text-amber-100 truncate">
+                    {certOverrideEditModal.recipientTypeLabel} • {certOverrideEditModal.recipientName}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCertOverrideEditModal(null)}
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                try {
+                  const res = await appApiCall('/cert-config/override', {
+                    key: certOverrideEditModal.key,
+                    certNumber: certOverrideEditModal.value.trim()
+                  });
+                  setCertOverrideEditModal(null);
+                  showToast(res.message || 'อัปเดตเลขที่เกียรติบัตรเรียบร้อยแล้ว');
+                } catch (err) {
+                  showToast(
+                    err instanceof Error ? err.message : 'ไม่สามารถอัปเดตเลขที่เกียรติบัตรได้',
+                    'error'
+                  );
+                }
+              }}
+              className="p-6 space-y-4"
+            >
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-1">
+                <div>
+                  <span className="font-bold text-slate-600">ผู้รับ:</span>{' '}
+                  <span className="font-bold text-slate-900">{certOverrideEditModal.recipientName}</span>
+                </div>
+                <div>
+                  <span className="font-bold text-slate-600">สังกัด / ตำแหน่ง:</span>{' '}
+                  <span className="text-slate-700">{certOverrideEditModal.schoolOrRole}</span>
+                </div>
+                <div>
+                  <span className="font-bold text-slate-600">รายการ:</span>{' '}
+                  <span className="text-slate-700">{certOverrideEditModal.activityText}</span>
+                </div>
+                <div>
+                  <span className="font-bold text-slate-600">เลขที่อัตโนมัติ:</span>{' '}
+                  <span className="font-normal text-slate-800">{certOverrideEditModal.autoCertNumber}</span>
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-bold text-slate-700">เลขที่เกียรติบัตร</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCertOverrideEditModal((p) => (p ? { ...p, value: p.autoCertNumber } : null))
+                    }
+                    className="text-[11px] font-bold text-amber-700 hover:underline cursor-pointer"
+                  >
+                    ใช้เลขที่อัตโนมัติ
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={certOverrideEditModal.value}
+                  onChange={(e) =>
+                    setCertOverrideEditModal((p) => (p ? { ...p, value: e.target.value } : null))
+                  }
+                  placeholder="เว้นว่างเพื่อกลับไปใช้เลขที่อัตโนมัติ"
+                  className="w-full rounded-xl border border-amber-300 px-3.5 py-2.5 text-sm font-normal text-slate-900 outline-none focus:border-amber-500"
+                />
+              </div>
+              <div className="flex flex-wrap justify-between gap-2 pt-3 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const res = await appApiCall('/cert-config/override', {
+                        key: certOverrideEditModal.key,
+                        certNumber: ''
+                      });
+                      setCertOverrideEditModal(null);
+                      showToast(res.message || 'คืนค่าเลขที่อัตโนมัติเรียบร้อยแล้ว');
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : 'ไม่สามารถคืนค่าเลขที่อัตโนมัติได้',
+                        'error'
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold px-3.5 py-2 text-xs cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>คืนค่าอัตโนมัติ</span>
+                </button>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCertOverrideEditModal(null)}
+                    className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>บันทึกเลขที่</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Document Preview & Download Modal */}
       {previewDocumentKey &&
         documentsMap[previewDocumentKey]?.fileUrl &&
@@ -24633,7 +26937,7 @@ export default function App() {
                                 onClick={() => {
                                   setAdminCompManageTab(sub.id);
                                   setCompManageMenuExpanded(true);
-                                  setEditingCriterionIdx(null);
+                                  setCriterionEditModal(null);
                                   handleSelectMenu('admin-competition-manage');
                                 }}
                                 className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold transition text-left cursor-pointer ${

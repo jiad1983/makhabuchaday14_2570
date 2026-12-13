@@ -105,8 +105,8 @@
     border: none !important;
   }
   .print-card-page {
-    width: 105mm !important;
-    height: 148.5mm !important;
+    width: 100mm !important;
+    height: 140mm !important;
     page-break-after: always;
     break-after: page;
     margin: 0 auto !important;

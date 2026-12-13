@@ -608,6 +608,8 @@ function getDbDefaults(): array
         'absentRegs' => [],
         'recusedJudges' => [],
         'tieBreakNotes' => [],
+        'dharmaQuizConfigs' => [],
+        'dharmaQuizSheets' => [],
         'customCriteriaByComp' => $criteriaMap,
     ];
 }
@@ -855,6 +857,8 @@ function createInitialDb(): array
         'absentRegs' => new stdClass(),
         'recusedJudges' => new stdClass(),
         'tieBreakNotes' => new stdClass(),
+        'dharmaQuizConfigs' => new stdClass(),
+        'dharmaQuizSheets' => new stdClass(),
         'customCriteriaByComp' => $criteriaMap,
         'managers' => [],
         'registrars' => [],
@@ -936,7 +940,7 @@ function hydrateDbShape(array $decoded, bool &$migrated = false): array
         }
     }
     unset($jdg);
-    foreach (['scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'customCriteriaByComp'] as $objKey) {
+    foreach (['scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'dharmaQuizConfigs', 'dharmaQuizSheets', 'customCriteriaByComp'] as $objKey) {
         if (!isset($decoded[$objKey]) || !is_array($decoded[$objKey])) {
             $decoded[$objKey] = $defaults[$objKey];
         }
@@ -992,6 +996,8 @@ function loadDb(): array
             'absentRegs' => is_array($scoreBundle['absentRegs'] ?? null) ? $scoreBundle['absentRegs'] : [],
             'recusedJudges' => is_array($scoreBundle['recusedJudges'] ?? null) ? $scoreBundle['recusedJudges'] : [],
             'tieBreakNotes' => is_array($scoreBundle['tieBreakNotes'] ?? null) ? $scoreBundle['tieBreakNotes'] : [],
+            'dharmaQuizConfigs' => is_array($scoreBundle['dharmaQuizConfigs'] ?? null) ? $scoreBundle['dharmaQuizConfigs'] : [],
+            'dharmaQuizSheets' => is_array($scoreBundle['dharmaQuizSheets'] ?? null) ? $scoreBundle['dharmaQuizSheets'] : [],
             'customCriteriaByComp' => is_array($criteria) ? $criteria : [],
         ];
         $migrated = false;
@@ -1020,7 +1026,7 @@ function loadDb(): array
 
 function normalizeJsonMaps(array $db): array
 {
-    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'documents', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'customCriteriaByComp'];
+    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'documents', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'dharmaQuizConfigs', 'dharmaQuizSheets', 'customCriteriaByComp'];
     foreach ($mapKeys as $k) {
         if (!isset($db[$k]) || (is_array($db[$k]) && count($db[$k]) === 0)) {
             $db[$k] = new stdClass();
@@ -1058,6 +1064,8 @@ function saveDb(array $db): bool
         'absentRegs' => $asObj($normalized['absentRegs'] ?? []),
         'recusedJudges' => $asObj($normalized['recusedJudges'] ?? []),
         'tieBreakNotes' => $asObj($normalized['tieBreakNotes'] ?? []),
+        'dharmaQuizConfigs' => $asObj($normalized['dharmaQuizConfigs'] ?? []),
+        'dharmaQuizSheets' => $asObj($normalized['dharmaQuizSheets'] ?? []),
     ];
 
     $ok = writeJsonFileAtomic($store['system'], $systemDoc)
@@ -1431,6 +1439,56 @@ function buildClientPayload(array $db, array $auth): array
         'absentRegs' => $asObj($db['absentRegs'] ?? []),
         'recusedJudges' => $asObj($db['recusedJudges'] ?? []),
         'tieBreakNotes' => $asObj($db['tieBreakNotes'] ?? []),
+        'dharmaQuizConfigs' => (static function () use ($db, $role, $currentJudgeId, $asObj) {
+            $isDharmaGrader = ($role === 'admin' || $role === 'manager');
+            if (!$isDharmaGrader && $role === 'judge' && $currentJudgeId) {
+                foreach (($db['judges'] ?? []) as $j) {
+                    if (($j['id'] ?? '') === $currentJudgeId && ($j['competitionId'] ?? '') === 'comp-7') {
+                        $isDharmaGrader = true;
+                        break;
+                    }
+                }
+            }
+            $rawCfgs = is_array($db['dharmaQuizConfigs'] ?? null) ? $db['dharmaQuizConfigs'] : [];
+            if ($isDharmaGrader) {
+                return $asObj($rawCfgs);
+            }
+            $safeConfigs = [];
+            foreach ($rawCfgs as $k => $cfg) {
+                if (!is_array($cfg)) {
+                    continue;
+                }
+                $keyArr = is_array($cfg['answerKey'] ?? null) ? $cfg['answerKey'] : [];
+                $keyCount = 0;
+                foreach ($keyArr as $ans) {
+                    if (trim((string)$ans) !== '') {
+                        $keyCount++;
+                    }
+                }
+                $safeConfigs[$k] = [
+                    'questionCount' => (int)($cfg['questionCount'] ?? 50),
+                    'pointsPerQuestion' => (float)($cfg['pointsPerQuestion'] ?? 2),
+                    'choiceStyle' => (($cfg['choiceStyle'] ?? 'thai') === 'num') ? 'num' : 'thai',
+                    'answerKey' => [],
+                    'answerKeyConfiguredCount' => $keyCount,
+                    'updatedAt' => (string)($cfg['updatedAt'] ?? ''),
+                    'updatedBy' => (string)($cfg['updatedBy'] ?? ''),
+                ];
+            }
+            return $asObj($safeConfigs);
+        })(),
+        'dharmaQuizSheets' => (static function () use ($db, $role, $currentJudgeId, $asObj) {
+            $isDharmaGrader = ($role === 'admin' || $role === 'manager');
+            if (!$isDharmaGrader && $role === 'judge' && $currentJudgeId) {
+                foreach (($db['judges'] ?? []) as $j) {
+                    if (($j['id'] ?? '') === $currentJudgeId && ($j['competitionId'] ?? '') === 'comp-7') {
+                        $isDharmaGrader = true;
+                        break;
+                    }
+                }
+            }
+            return $isDharmaGrader ? $asObj($db['dharmaQuizSheets'] ?? []) : new stdClass();
+        })(),
         'customCriteriaByComp' => $asObj($db['customCriteriaByComp'] ?? []),
         'storageStats' => $role === 'admin' ? getStorageStats($db) : null,
     ];

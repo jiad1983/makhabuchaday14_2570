@@ -252,6 +252,75 @@ function calcPhpNormalizedAvg100($scoresObj, $recusedMap): array
     return ['average100' => $avg, 'judgeCount' => count($vals)];
 }
 
+function normalizePhpDharmaChoice($raw): string
+{
+    $s = trim((string)($raw ?? ''));
+    if ($s === '') {
+        return '';
+    }
+    $upper = strtoupper($s);
+    if ($upper === 'A' || $s === 'ก' || $s === '1' || $s === '๑') return 'A';
+    if ($upper === 'B' || $s === 'ข' || $s === '2' || $s === '๒') return 'B';
+    if ($upper === 'C' || $s === 'ค' || $s === '3' || $s === '๓') return 'C';
+    if ($upper === 'D' || $s === 'ง' || $s === '4' || $s === '๔') return 'D';
+    return '';
+}
+
+function normalizePhpDharmaQuizConfig($raw): array
+{
+    $rawArr = is_array($raw) ? $raw : [];
+    $qCountRaw = (int)($rawArr['questionCount'] ?? 50);
+    $questionCount = max(1, min(100, $qCountRaw > 0 ? $qCountRaw : 50));
+    $defaultPoints = round(100.0 / $questionCount, 2);
+    $ptsRaw = isset($rawArr['pointsPerQuestion']) && is_numeric($rawArr['pointsPerQuestion'])
+        ? (float)$rawArr['pointsPerQuestion']
+        : $defaultPoints;
+    $pointsPerQuestion = ($ptsRaw > 0 && !is_nan($ptsRaw)) ? round(min(100.0, max(0.01, $ptsRaw)), 2) : $defaultPoints;
+    $choiceStyle = (($rawArr['choiceStyle'] ?? 'thai') === 'num') ? 'num' : 'thai';
+    $rawKey = is_array($rawArr['answerKey'] ?? null) ? $rawArr['answerKey'] : [];
+    $answerKey = [];
+    for ($i = 0; $i < $questionCount; $i++) {
+        $answerKey[] = normalizePhpDharmaChoice($rawKey[$i] ?? '');
+    }
+    return [
+        'questionCount' => $questionCount,
+        'pointsPerQuestion' => $pointsPerQuestion,
+        'choiceStyle' => $choiceStyle,
+        'answerKey' => $answerKey,
+        'updatedAt' => (is_string($rawArr['updatedAt'] ?? null) && trim($rawArr['updatedAt']) !== '') ? $rawArr['updatedAt'] : gmdate('c'),
+        'updatedBy' => (is_string($rawArr['updatedBy'] ?? null)) ? trim($rawArr['updatedBy']) : '',
+    ];
+}
+
+function gradePhpDharmaQuizAnswers(array $cfg, $rawAnswers): array
+{
+    $answersInput = is_array($rawAnswers) ? $rawAnswers : [];
+    $qCount = (int)($cfg['questionCount'] ?? 50);
+    $pts = (float)($cfg['pointsPerQuestion'] ?? 2.0);
+    $keyArr = is_array($cfg['answerKey'] ?? null) ? $cfg['answerKey'] : [];
+    $answers = [];
+    $correctCount = 0;
+    $answeredCount = 0;
+    for ($i = 0; $i < $qCount; $i++) {
+        $ans = normalizePhpDharmaChoice($answersInput[$i] ?? '');
+        $answers[] = $ans;
+        if ($ans !== '') {
+            $answeredCount++;
+        }
+        $keyChoice = normalizePhpDharmaChoice($keyArr[$i] ?? '');
+        if ($keyChoice !== '' && $ans === $keyChoice) {
+            $correctCount++;
+        }
+    }
+    $score = round(min(100.0, $correctCount * $pts), 2);
+    return [
+        'answers' => $answers,
+        'correctCount' => $correctCount,
+        'answeredCount' => $answeredCount,
+        'score' => $score,
+    ];
+}
+
 function computePhpTop5Ties(array $db, string $compId, string $level): array
 {
     $normLevel = trim($level);
@@ -268,17 +337,6 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
     $missingFinalCount = 0;
 
     if (!$isTwoRound) {
-        $dharmaChairmanIds = [];
-        if ($isDharmaQuiz) {
-            foreach (($db['judges'] ?? []) as $j) {
-                if (($j['competitionId'] ?? '') === $compId
-                    && trim((string)($j['level'] ?? '')) === $normLevel
-                    && isChairmanJudgePosition((string)($j['position'] ?? ''))
-                ) {
-                    $dharmaChairmanIds[(string)$j['id']] = true;
-                }
-            }
-        }
         $items = [];
         foreach ($levelRegs as $idx => $reg) {
             $regId = (string)($reg['id'] ?? '');
@@ -291,9 +349,6 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
             foreach ($rawScores as $jid => $val) {
                 $jidStr = (string)$jid;
                 if (!empty($excludedForReg[$jidStr])) {
-                    continue;
-                }
-                if ($isDharmaQuiz && !isset($dharmaChairmanIds[$jidStr])) {
                     continue;
                 }
                 $filtered[$jidStr] = $val;
@@ -1802,7 +1857,8 @@ switch ($action) {
             $db['checkIns'][$regId],
             $db['absentRegs'][$regId],
             $db['recusedJudges'][$regId],
-            $db['tieBreakNotes'][$regId]
+            $db['tieBreakNotes'][$regId],
+            $db['dharmaQuizSheets'][$regId]
         );
         persistDbOrFail($db);
         foreach ($removedUploads as $oldPath) {
@@ -1899,7 +1955,8 @@ switch ($action) {
                     $db['scoreCriteriaDetails'][$id],
                     $db['roundScores'][$id],
                     $db['roundScoreCriteriaDetails'][$id],
-                    $db['checkIns'][$id]
+                    $db['checkIns'][$id],
+                    $db['dharmaQuizSheets'][$id]
                 );
             } elseif ($status === 'checked_in') {
                 unset($db['absentRegs'][$id]);
@@ -2231,7 +2288,8 @@ switch ($action) {
                 $db['checkIns'][$rId],
                 $db['absentRegs'][$rId],
                 $db['recusedJudges'][$rId],
-                $db['tieBreakNotes'][$rId]
+                $db['tieBreakNotes'][$rId],
+                $db['dharmaQuizSheets'][$rId]
             );
         }
         persistDbOrFail($db);
@@ -2864,9 +2922,6 @@ switch ($action) {
 
         $compId = (string)$judge['competitionId'];
         $level = (string)$judge['level'];
-        if ($compId === 'comp-7' && !isChairmanJudgePosition((string)($judge['position'] ?? ''))) {
-            jsonResponse(403, ['ok' => false, 'error' => 'กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น']);
-        }
         $metaKey = $compId . '__' . $level;
         if (!empty($db['evalMeta'][$metaKey]['approved'])) {
             jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้']);
@@ -2956,6 +3011,7 @@ switch ($action) {
                 } elseif ($compId === 'comp-7') {
                     $db['scores'][$regId] = [$judgeId => $totalRounded];
                     $db['scoreCriteriaDetails'][$regId] = [$judgeId => $detailOut];
+                    unset($db['dharmaQuizSheets'][$regId]);
                 } else {
                     if (!isset($db['scores'][$regId]) || !is_array($db['scores'][$regId])) {
                         $db['scores'][$regId] = [];
@@ -3004,45 +3060,14 @@ switch ($action) {
         $isDharmaQuiz = ($compId === 'comp-7');
         $reqRound = (($body['round'] ?? 'qualifying') === 'final') ? 'final' : 'qualifying';
         $validJudgeIds = [];
-        $chairmanJudgeIds = [];
         foreach ($db['judges'] as $j) {
             if (($j['competitionId'] ?? '') === $compId && trim((string)($j['level'] ?? '')) === trim($level)) {
-                $jIdStr = (string)$j['id'];
-                $validJudgeIds[$jIdStr] = true;
-                if (isChairmanJudgePosition((string)($j['position'] ?? ''))) {
-                    $chairmanJudgeIds[$jIdStr] = true;
-                }
+                $validJudgeIds[(string)$j['id']] = true;
             }
         }
         $regMap = [];
         foreach ($db['registrations'] as $r) {
             $regMap[(string)$r['id']] = $r;
-        }
-
-        if ($isDharmaQuiz) {
-            $hasAnyNonBlankInput = false;
-            foreach ($entries as $entry) {
-                if (!is_array($entry)) continue;
-                $regId = trim((string)($entry['registrationId'] ?? ''));
-                $reg = $regMap[$regId] ?? null;
-                if (!$reg || ($reg['competitionId'] ?? '') !== $compId || trim((string)($reg['level'] ?? '')) !== trim($level)) {
-                    continue;
-                }
-                if (!empty($db['absentRegs'][$regId])) {
-                    continue;
-                }
-                $jScores = is_array($entry['judgeScores'] ?? null) ? $entry['judgeScores'] : [];
-                foreach ($jScores as $jId => $rawVal) {
-                    if ($rawVal === '' || $rawVal === null) continue;
-                    $hasAnyNonBlankInput = true;
-                    if (!isset($chairmanJudgeIds[(string)$jId])) {
-                        jsonResponse(403, ['ok' => false, 'error' => 'กิจกรรมการตอบปัญหาธรรมะ (ทุกระดับ) กำหนดให้เฉพาะประธานกรรมการตัดสินเป็นผู้ลงคะแนนคนเดียวเท่านั้น']);
-                    }
-                }
-            }
-            if ($hasAnyNonBlankInput && count($chairmanJudgeIds) === 0) {
-                jsonResponse(400, ['ok' => false, 'error' => 'ยังไม่มีประธานกรรมการตัดสินในระดับชั้นนี้ กรุณาแต่งตั้งประธานกรรมการตัดสินก่อนลงคะแนน']);
-            }
         }
 
         foreach ($entries as $entry) {
@@ -3087,11 +3112,24 @@ switch ($action) {
                 $hasFinal = !empty($db['roundScores'][$regId]['final']);
                 $latestRound = $hasFinal ? 'final' : 'qualifying';
                 $db['scores'][$regId] = $db['roundScores'][$regId][$latestRound] ?? [];
+            } elseif ($isDharmaQuiz) {
+                foreach ($jScores as $jId => $rawVal) {
+                    $jIdStr = (string)$jId;
+                    if ($jIdStr !== '__direct__' && !isset($validJudgeIds[$jIdStr])) continue;
+                    if (!empty($excludedJudges[$jIdStr])) continue;
+                    if ($rawVal === '' || $rawVal === null) {
+                        unset($db['scores'][$regId], $db['scoreCriteriaDetails'][$regId], $db['dharmaQuizSheets'][$regId]);
+                    } elseif (is_numeric($rawVal)) {
+                        $val = round(max(0.0, min(100.0, (float)$rawVal)), 2);
+                        $db['scores'][$regId] = [$jIdStr => $val];
+                        $db['scoreCriteriaDetails'][$regId] = [$jIdStr => ['correctAnswers' => $val]];
+                        unset($db['dharmaQuizSheets'][$regId]);
+                    }
+                }
             } else {
                 foreach ($jScores as $jId => $rawVal) {
                     $jIdStr = (string)$jId;
                     if (!isset($validJudgeIds[$jIdStr])) continue;
-                    if ($isDharmaQuiz && !isset($chairmanJudgeIds[$jIdStr])) continue;
                     if (!empty($excludedJudges[$jIdStr])) continue;
                     if ($rawVal === '' || $rawVal === null) {
                         unset($db['scores'][$regId][$jIdStr]);
@@ -3100,25 +3138,7 @@ switch ($action) {
                         }
                     } elseif (is_numeric($rawVal)) {
                         $val = max(0.0, min(100.0, (float)$rawVal));
-                        if ($isDharmaQuiz) {
-                            $db['scores'][$regId] = [$jIdStr => round($val, 2)];
-                        } else {
-                            $db['scores'][$regId][$jIdStr] = round($val, 2);
-                        }
-                    }
-                }
-                if ($isDharmaQuiz) {
-                    foreach (array_keys($db['scores'][$regId]) as $existingJId) {
-                        if (!isset($chairmanJudgeIds[(string)$existingJId])) {
-                            unset($db['scores'][$regId][$existingJId]);
-                        }
-                    }
-                    if (!empty($db['scoreCriteriaDetails'][$regId]) && is_array($db['scoreCriteriaDetails'][$regId])) {
-                        foreach (array_keys($db['scoreCriteriaDetails'][$regId]) as $existingJId) {
-                            if (!isset($chairmanJudgeIds[(string)$existingJId])) {
-                                unset($db['scoreCriteriaDetails'][$regId][$existingJId]);
-                            }
-                        }
+                        $db['scores'][$regId][$jIdStr] = round($val, 2);
                     }
                 }
             }
@@ -3130,6 +3150,215 @@ switch ($action) {
         ]);
         persistDbOrFail($db);
         jsonResponse(200, ['ok' => true, 'message' => 'บันทึกผลคะแนนการแข่งขันเรียบร้อยแล้ว', 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'save_dharma_quiz_config': {
+        requireRoles(['admin', 'manager', 'judge']);
+        $role = currentRole();
+        $judge = null;
+        if ($role === 'judge') {
+            $jId = (string)($_SESSION['auth']['judgeId'] ?? '');
+            foreach (($db['judges'] ?? []) as $jdg) {
+                if (($jdg['id'] ?? '') === $jId) {
+                    $judge = $jdg;
+                    break;
+                }
+            }
+        }
+        $isAllowed = ($role === 'admin' || $role === 'manager' || ($role === 'judge' && $judge && ($judge['competitionId'] ?? '') === 'comp-7' && isChairmanJudgePosition((string)($judge['position'] ?? ''))));
+        if (!$isAllowed) {
+            jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะผู้ดูแลระบบ ผู้จัดการแข่งขัน หรือประธานกรรมการตัดสินกิจกรรมตอบปัญหาธรรมะเท่านั้นที่ตั้งค่าเฉลยได้']);
+        }
+        $comp = findCompetition('comp-7');
+        $level = ($role === 'judge' && $judge)
+            ? trim((string)($judge['level'] ?? ''))
+            : trim((string)($body['level'] ?? ''));
+        if (!$comp || !in_array($level, $comp['levels'], true)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ระดับชั้นของกิจกรรมตอบปัญหาธรรมะไม่ถูกต้อง']);
+        }
+        $metaKey = 'comp-7__' . $level;
+        if (!empty($db['evalMeta'][$metaKey]['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขกระดาษคำตอบและเฉลยได้']);
+        }
+        $normalizedConfig = normalizePhpDharmaQuizConfig([
+            'questionCount' => $body['questionCount'] ?? 50,
+            'pointsPerQuestion' => $body['pointsPerQuestion'] ?? null,
+            'choiceStyle' => $body['choiceStyle'] ?? 'thai',
+            'answerKey' => $body['answerKey'] ?? [],
+            'updatedAt' => gmdate('c'),
+            'updatedBy' => (string)($_SESSION['auth']['displayName'] ?? ''),
+        ]);
+        $maxTotal = round($normalizedConfig['questionCount'] * $normalizedConfig['pointsPerQuestion'], 2);
+        if ($maxTotal > 100.0) {
+            jsonResponse(400, [
+                'ok' => false,
+                'error' => 'คะแนนเต็มรวม (' . $normalizedConfig['questionCount'] . ' × ' . $normalizedConfig['pointsPerQuestion'] . ' = ' . number_format($maxTotal, 2) . ') ต้องไม่เกิน 100 คะแนน',
+            ]);
+        }
+        if (!isset($db['dharmaQuizConfigs']) || !is_array($db['dharmaQuizConfigs'])) {
+            $db['dharmaQuizConfigs'] = [];
+        }
+        if (!isset($db['dharmaQuizSheets']) || !is_array($db['dharmaQuizSheets'])) {
+            $db['dharmaQuizSheets'] = [];
+        }
+        $db['dharmaQuizConfigs'][$metaKey] = $normalizedConfig;
+
+        $regradedCount = 0;
+        foreach (($db['registrations'] ?? []) as $reg) {
+            if (($reg['competitionId'] ?? '') !== 'comp-7' || trim((string)($reg['level'] ?? '')) !== $level) {
+                continue;
+            }
+            $rId = (string)($reg['id'] ?? '');
+            if (!empty($db['absentRegs'][$rId]) || empty($db['dharmaQuizSheets'][$rId]) || !is_array($db['dharmaQuizSheets'][$rId])) {
+                continue;
+            }
+            $existingSheet = $db['dharmaQuizSheets'][$rId];
+            $regraded = gradePhpDharmaQuizAnswers($normalizedConfig, $existingSheet['answers'] ?? []);
+            $db['dharmaQuizSheets'][$rId] = array_merge($existingSheet, [
+                'answers' => $regraded['answers'],
+                'correctCount' => $regraded['correctCount'],
+                'answeredCount' => $regraded['answeredCount'],
+                'totalQuestions' => $normalizedConfig['questionCount'],
+                'pointsPerQuestion' => $normalizedConfig['pointsPerQuestion'],
+                'score' => $regraded['score'],
+            ]);
+            $graderId = trim((string)($existingSheet['gradedByJudgeId'] ?? '')) ?: 'admin';
+            $db['scores'][$rId] = [$graderId => $regraded['score']];
+            $db['scoreCriteriaDetails'][$rId] = [$graderId => ['correctAnswers' => $regraded['score']]];
+            $regradedCount++;
+        }
+
+        persistDbOrFail($db);
+        $keyCount = 0;
+        foreach ($normalizedConfig['answerKey'] as $ansItem) {
+            if ($ansItem !== '') $keyCount++;
+        }
+        $msg = $regradedCount > 0
+            ? ('บันทึกกระดาษคำตอบ (' . $normalizedConfig['questionCount'] . ' ข้อ • เฉลย ' . $keyCount . ' ข้อ) และตรวจคะแนนใหม่ให้ ' . $regradedCount . ' ทีมเรียบร้อยแล้ว')
+            : ('บันทึกกระดาษคำตอบ (' . $normalizedConfig['questionCount'] . ' ข้อ • เฉลย ' . $keyCount . ' ข้อ) เรียบร้อยแล้ว');
+        jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'grade_dharma_quiz_sheet': {
+        requireRoles(['admin', 'manager', 'judge']);
+        $role = currentRole();
+        $judge = null;
+        if ($role === 'judge') {
+            $jId = (string)($_SESSION['auth']['judgeId'] ?? '');
+            foreach (($db['judges'] ?? []) as $jdg) {
+                if (($jdg['id'] ?? '') === $jId) {
+                    $judge = $jdg;
+                    break;
+                }
+            }
+        }
+        $isAllowed = ($role === 'admin' || $role === 'manager' || ($role === 'judge' && $judge && ($judge['competitionId'] ?? '') === 'comp-7'));
+        if (!$isAllowed) {
+            jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะกรรมการกิจกรรมตอบปัญหาธรรมะ ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเท่านั้นที่ตรวจกระดาษคำตอบได้']);
+        }
+        $regId = trim((string)($body['registrationId'] ?? ''));
+        $reg = null;
+        foreach (($db['registrations'] ?? []) as $r) {
+            if (($r['id'] ?? '') === $regId) {
+                $reg = $r;
+                break;
+            }
+        }
+        if (!$reg || ($reg['competitionId'] ?? '') !== 'comp-7') {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลทีมผู้เข้าแข่งขันกิจกรรมตอบปัญหาธรรมะ']);
+        }
+        if ($role === 'judge' && $judge && trim((string)($reg['level'] ?? '')) !== trim((string)($judge['level'] ?? ''))) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ท่านไม่ได้รับมอบหมายให้ตรวจระดับชั้นนี้']);
+        }
+        $metaKey = 'comp-7__' . (string)($reg['level'] ?? '');
+        if (!empty($db['evalMeta'][$metaKey]['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขผลตรวจได้']);
+        }
+        if (!empty($db['absentRegs'][$regId])) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ทีมนี้ถูกแจ้งไม่เข้าร่วมแข่งขันแล้ว']);
+        }
+        if ($role === 'judge' && $judge) {
+            $jId = (string)$judge['id'];
+            if (!empty($db['recusedJudges'][$regId][$jId])) {
+                jsonResponse(403, ['ok' => false, 'error' => 'ท่านถูกจำกัดสิทธิ์ในการตรวจทีมนี้']);
+            }
+            $chkRec = $db['checkIns'][$regId] ?? null;
+            $isCheckedIn = is_array($chkRec) && (!empty($chkRec['checkedIn']) || ($chkRec['status'] ?? '') === 'checked_in');
+            if (!$isCheckedIn) {
+                jsonResponse(400, ['ok' => false, 'error' => 'นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่']);
+            }
+        }
+        $cfg = $db['dharmaQuizConfigs'][$metaKey] ?? null;
+        $keyFilled = 0;
+        if (is_array($cfg) && is_array($cfg['answerKey'] ?? null)) {
+            foreach ($cfg['answerKey'] as $ansItem) {
+                if (trim((string)$ansItem) !== '') $keyFilled++;
+            }
+        }
+        if (!$cfg || $keyFilled === 0) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ยังไม่ได้ตั้งค่ากระดาษคำตอบและเฉลยสำหรับระดับชั้นนี้ กรุณาตั้งค่าเฉลยก่อนหรือใช้การกรอกคะแนนปกติ']);
+        }
+        $graded = gradePhpDharmaQuizAnswers($cfg, $body['answers'] ?? []);
+        if ($graded['answeredCount'] === 0) {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณาคีย์คำตอบอย่างน้อย 1 ข้อก่อนตรวจและบันทึกคะแนน']);
+        }
+        $levelJudges = [];
+        $validLevelJudgeIds = [];
+        $chairmanId = '';
+        foreach (($db['judges'] ?? []) as $j) {
+            if (($j['competitionId'] ?? '') === 'comp-7' && trim((string)($j['level'] ?? '')) === trim((string)($reg['level'] ?? ''))) {
+                $levelJudges[] = $j;
+                $validLevelJudgeIds[(string)$j['id']] = true;
+                if ($chairmanId === '' && isChairmanJudgePosition((string)($j['position'] ?? ''))) {
+                    $chairmanId = (string)$j['id'];
+                }
+            }
+        }
+        $reqGraderId = trim((string)($body['graderJudgeId'] ?? ''));
+        if ($role === 'judge' && $judge) {
+            $graderId = (string)$judge['id'];
+            $graderName = (string)($judge['name'] ?? '');
+        } else {
+            if ($reqGraderId !== '' && isset($validLevelJudgeIds[$reqGraderId])) {
+                $graderId = $reqGraderId;
+            } elseif ($chairmanId !== '') {
+                $graderId = $chairmanId;
+            } elseif (count($levelJudges) > 0) {
+                $graderId = (string)$levelJudges[0]['id'];
+            } else {
+                $graderId = 'admin';
+            }
+            $graderName = trim((string)($_SESSION['auth']['displayName'] ?? '')) ?: ($role === 'manager' ? 'ผู้จัดการแข่งขัน' : 'ผู้ดูแลระบบ');
+        }
+        $sheetRecord = [
+            'answers' => $graded['answers'],
+            'correctCount' => $graded['correctCount'],
+            'answeredCount' => $graded['answeredCount'],
+            'totalQuestions' => (int)$cfg['questionCount'],
+            'pointsPerQuestion' => (float)$cfg['pointsPerQuestion'],
+            'score' => $graded['score'],
+            'gradedByJudgeId' => $graderId,
+            'gradedByName' => $graderName,
+            'gradedAt' => gmdate('c'),
+        ];
+        if (!isset($db['dharmaQuizSheets']) || !is_array($db['dharmaQuizSheets'])) {
+            $db['dharmaQuizSheets'] = [];
+        }
+        $db['dharmaQuizSheets'][$regId] = $sheetRecord;
+        $db['scores'][$regId] = [$graderId => $graded['score']];
+        $db['scoreCriteriaDetails'][$regId] = [$graderId => ['correctAnswers' => $graded['score']]];
+        $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
+        $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
+            'status' => !empty($prevMeta['approved']) ? 'completed' : 'judging',
+            'approved' => !empty($prevMeta['approved']),
+        ]);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'ตรวจกระดาษคำตอบเรียบร้อย: ตอบถูก ' . $graded['correctCount'] . '/' . (int)$cfg['questionCount'] . ' ข้อ (' . $graded['score'] . ' คะแนน)',
+            'sheet' => $sheetRecord,
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
     }
 
     case 'toggle_judge_recuse': {
@@ -3348,7 +3577,8 @@ switch ($action) {
                 $db['roundScores'][$regId],
                 $db['roundScoreCriteriaDetails'][$regId],
                 $db['checkIns'][$regId],
-                $db['tieBreakNotes'][$regId]
+                $db['tieBreakNotes'][$regId],
+                $db['dharmaQuizSheets'][$regId]
             );
             $msg = 'บันทึกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว';
         } else {
@@ -3668,6 +3898,8 @@ switch ($action) {
             'absentRegs' => $asAssoc($rawBackup['absentRegs'] ?? []),
             'recusedJudges' => $asAssoc($rawBackup['recusedJudges'] ?? []),
             'tieBreakNotes' => $asAssoc($rawBackup['tieBreakNotes'] ?? []),
+            'dharmaQuizConfigs' => $asAssoc($rawBackup['dharmaQuizConfigs'] ?? []),
+            'dharmaQuizSheets' => $asAssoc($rawBackup['dharmaQuizSheets'] ?? []),
             'customCriteriaByComp' => count($asAssoc($rawBackup['customCriteriaByComp'] ?? [])) > 0
                 ? array_merge($defaults['customCriteriaByComp'], $asAssoc($rawBackup['customCriteriaByComp'] ?? []))
                 : $defaults['customCriteriaByComp'],

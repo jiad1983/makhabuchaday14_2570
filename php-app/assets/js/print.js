@@ -107,7 +107,7 @@
     const digitsNum = Number(c.digits);
     const digits = Number.isFinite(digitsNum) ? Math.min(6, Math.max(2, Math.floor(digitsNum))) : 3;
     const padded = String(seq).padStart(digits, '0');
-    return 'เลขที่ ' + prefix + '_' + roleCode + '_' + padded + ' /' + year;
+    return 'เลขที่ ' + prefix + '.' + roleCode + '.' + padded + ' /' + year;
   }
 
   function calculateNormalizedScore(scoresObj, recusedForReg) {
@@ -185,12 +185,12 @@
       '.sheet-wrap { display: flex; flex-direction: column; align-items: center; gap: 20px; padding-bottom: 16px; }' +
       '.sheet-wrap > .page-break { box-shadow: 0 6px 20px rgba(15,23,42,0.14); }' +
       '.a4-4up-sheet { width: 297mm; height: 210mm; background: #fff; padding: 6mm; display: flex; align-items: center; justify-content: center; overflow: hidden; box-shadow: 0 6px 20px rgba(15,23,42,0.12); }' +
-      '.a4-4up-sheet.portrait-4up { width: 210mm; height: 297mm; padding: 6mm; overflow: hidden; }' +
+      '.a4-4up-sheet.portrait-4up { width: 210mm; height: 297mm; padding: 4mm 2.5mm; overflow: hidden; }' +
       '.grid-4up { width: 100%; height: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3mm; align-items: center; justify-items: center; }' +
-      '.grid-4up.portrait-grid-4up { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 4mm; }' +
+      '.grid-4up.portrait-grid-4up { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 3mm; }' +
       '.card-slot-4up { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; }' +
       '.grid-4up .card-item { flex-shrink: 0; transform: scale(0.66); transform-origin: center center; }' +
-      '.grid-4up.portrait-grid-4up .card-item { flex-shrink: 0; transform: scale(0.88); transform-origin: center center; }' +
+      '.grid-4up.portrait-grid-4up .card-item { flex-shrink: 0; transform: none; transform-origin: center center; }' +
       (extraStyleCss || '') +
       '@media print { body { background: #fff; padding: 0; } .sheet-wrap { display: block; gap: 0; padding-bottom: 0; } .sheet-wrap > .page-break, .a4-4up-sheet { box-shadow: none !important; page-break-after: always; break-after: page; } .sheet-wrap > .page-break:last-child, .a4-4up-sheet:last-child { page-break-after: auto; break-after: auto; } .page-break { page-break-after: always; break-after: page; } .a4-4up-sheet .page-break { page-break-after: auto; break-after: auto; } }' +
       '</style></head><body><div class="sheet-wrap">' + thaiBody + '</div></body></html>';
