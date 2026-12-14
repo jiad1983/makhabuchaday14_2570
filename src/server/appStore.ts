@@ -155,6 +155,24 @@ export interface CheckInRecord {
   updatedBy?: string;
 }
 
+export interface TrophyCheckInRecord {
+  status: 'registered' | 'received';
+  checkedIn: boolean;
+  checkedInAt?: string;
+  receivedAt?: string;
+  updatedBy?: string;
+  recipientName?: string;
+  note?: string;
+}
+
+export interface VisitorStatsRecord {
+  totalVisits: number;
+  todayVisits: number;
+  todayDate: string;
+  dailyCounts: Record<string, number>;
+  updatedAt?: string;
+}
+
 export function isTwoRoundCompetition(compId: string): boolean {
   return compId === 'comp-3' || compId === 'comp-4';
 }
@@ -316,6 +334,8 @@ interface AppStoreState {
     }
   >;
   checkIns: Record<string, CheckInRecord>;
+  trophyCheckIns: Record<string, TrophyCheckInRecord>;
+  visitorStats: VisitorStatsRecord;
   evalMeta: Record<string, EvalMetaRecord>;
   absentRegs: Record<string, boolean>;
   recusedJudges: Record<string, Record<string, boolean>>;
@@ -323,6 +343,94 @@ interface AppStoreState {
   dharmaQuizConfigs: Record<string, DharmaQuizConfigRecord>;
   dharmaQuizSheets: Record<string, DharmaQuizSheetRecord>;
   customCriteriaByComp: Record<string, CriterionDef[]>;
+}
+
+function getBangkokDateString(now = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Bangkok',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fallback UTC+7
+  }
+  return new Date(now.getTime() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function createDefaultVisitorStats(): VisitorStatsRecord {
+  const today = getBangkokDateString();
+  return {
+    totalVisits: 0,
+    todayVisits: 0,
+    todayDate: today,
+    dailyCounts: {},
+    updatedAt: '',
+  };
+}
+
+function mergeVisitorStats(raw: unknown): VisitorStatsRecord {
+  const def = createDefaultVisitorStats();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  const obj = raw as Record<string, unknown>;
+  const today = getBangkokDateString();
+  const dailyCounts: Record<string, number> = {};
+  if (obj.dailyCounts && typeof obj.dailyCounts === 'object' && !Array.isArray(obj.dailyCounts)) {
+    Object.entries(obj.dailyCounts as Record<string, unknown>)
+      .filter(([k]) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-60)
+      .forEach(([k, v]) => {
+        const n = Number(v);
+        if (Number.isFinite(n) && n >= 0) {
+          dailyCounts[k] = Math.floor(n);
+        }
+      });
+  }
+  const rawTotal = Number(obj.totalVisits);
+  const totalVisits = Number.isFinite(rawTotal) && rawTotal >= 0 ? Math.floor(rawTotal) : 0;
+  const rawTodayDate = typeof obj.todayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.todayDate)
+    ? obj.todayDate
+    : today;
+  const rawTodayVisits = Number(obj.todayVisits);
+  const todayVisits = rawTodayDate === today
+    ? (Number.isFinite(rawTodayVisits) && rawTodayVisits >= 0 ? Math.floor(rawTodayVisits) : (dailyCounts[today] || 0))
+    : (dailyCounts[today] || 0);
+  return {
+    totalVisits,
+    todayVisits,
+    todayDate: today,
+    dailyCounts,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+  };
+}
+
+function mergeTrophyCheckIns(raw: unknown): Record<string, TrophyCheckInRecord> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, TrophyCheckInRecord> = {};
+  Object.entries(raw as Record<string, unknown>).forEach(([regId, val]) => {
+    const cleanId = String(regId || '').trim();
+    if (!cleanId || !val || typeof val !== 'object' || Array.isArray(val)) return;
+    const item = val as Record<string, unknown>;
+    const status: 'registered' | 'received' = item.status === 'received' ? 'received' : 'registered';
+    out[cleanId] = {
+      status,
+      checkedIn: item.checkedIn !== false,
+      checkedInAt: typeof item.checkedInAt === 'string' ? item.checkedInAt : undefined,
+      receivedAt: typeof item.receivedAt === 'string' ? item.receivedAt : undefined,
+      updatedBy: typeof item.updatedBy === 'string' ? item.updatedBy.slice(0, 120) : undefined,
+      recipientName: typeof item.recipientName === 'string' ? item.recipientName.slice(0, 120) : undefined,
+      note: typeof item.note === 'string' ? item.note.slice(0, 250) : undefined,
+    };
+  });
+  return out;
 }
 
 const COOKIE_NAME = 'mb_app_session';
@@ -1013,6 +1121,8 @@ function createInitialAppStore(): AppStoreState {
     roundScores: {},
     roundScoreCriteriaDetails: {},
     checkIns: {},
+    trophyCheckIns: {},
+    visitorStats: createDefaultVisitorStats(),
     evalMeta: {
       'comp-1__ประถมศึกษาตอนปลาย (ป.4-ป.6)': { status: 'completed', approved: true },
       'comp-3__มัธยมศึกษาตอนต้น (ม.1-ม.3)': { status: 'judging', approved: false },
@@ -1098,6 +1208,7 @@ export function createAppStoreRouter(options: {
       menuPermissions: state.menuPermissions,
       backgrounds: state.backgrounds,
       documents: state.documents,
+      visitorStats: state.visitorStats,
     });
     writeAtomicJson(storeFiles.schools, state.schools);
     writeAtomicJson(storeFiles.judges, state.judges);
@@ -1111,6 +1222,7 @@ export function createAppStoreRouter(options: {
       roundScores: state.roundScores,
       roundScoreCriteriaDetails: state.roundScoreCriteriaDetails,
       checkIns: state.checkIns,
+      trophyCheckIns: state.trophyCheckIns,
       evalMeta: state.evalMeta,
       absentRegs: state.absentRegs,
       recusedJudges: state.recusedJudges,
@@ -1173,6 +1285,8 @@ export function createAppStoreRouter(options: {
       roundScores: scoreBundle.roundScores || {},
       roundScoreCriteriaDetails: scoreBundle.roundScoreCriteriaDetails || {},
       checkIns: scoreBundle.checkIns || {},
+      trophyCheckIns: mergeTrophyCheckIns((scoreBundle as any).trophyCheckIns),
+      visitorStats: mergeVisitorStats((sys as any).visitorStats),
       evalMeta: scoreBundle.evalMeta || {},
       absentRegs: scoreBundle.absentRegs || {},
       recusedJudges: scoreBundle.recusedJudges || {},
@@ -1188,6 +1302,35 @@ export function createAppStoreRouter(options: {
   }
 
   let appState: AppStoreState = loadStore();
+
+  const VISITOR_ACTIVE_TTL_MS = 5 * 60 * 1000;
+  const activeVisitors = new Map<string, number>();
+  let countedVisitDay = getBangkokDateString();
+  const countedVisitIds = new Set<string>();
+
+  function pruneActiveVisitors(): number {
+    const now = Date.now();
+    activeVisitors.forEach((lastSeen, vid) => {
+      if (now - lastSeen > VISITOR_ACTIVE_TTL_MS) {
+        activeVisitors.delete(vid);
+      }
+    });
+    return activeVisitors.size;
+  }
+
+  function getClientVisitorStats() {
+    const today = getBangkokDateString();
+    const vs = appState.visitorStats || createDefaultVisitorStats();
+    const isSameDay = vs.todayDate === today;
+    return {
+      totalVisits: vs.totalVisits || 0,
+      todayVisits: isSameDay ? (vs.todayVisits || 0) : (vs.dailyCounts?.[today] || 0),
+      todayDate: today,
+      onlineCount: pruneActiveVisitors(),
+      dailyCounts: vs.dailyCounts || {},
+      updatedAt: vs.updatedAt || '',
+    };
+  }
 
   const JUDGE_PIN_MAX_ATTEMPTS = 5;
   const JUDGE_PIN_LOCK_MS = 5 * 60 * 1000;
@@ -1690,6 +1833,8 @@ export function createAppStoreRouter(options: {
       roundScores: appState.roundScores,
       roundScoreCriteriaDetails: appState.roundScoreCriteriaDetails,
       checkIns: appState.checkIns,
+      trophyCheckIns: appState.trophyCheckIns,
+      visitorStats: getClientVisitorStats(),
       evalMeta: appState.evalMeta,
       absentRegs: appState.absentRegs,
       recusedJudges: appState.recusedJudges,
@@ -1920,6 +2065,117 @@ export function createAppStoreRouter(options: {
       pendingCount,
       missingFinalCount,
     };
+  }
+
+  function getRankedEntryForRegistration(regId: string): { reg: AppRegistration; rankNum: number; score: number } | null {
+    const targetReg = appState.registrations.find((r) => r.id === regId);
+    if (!targetReg || appState.absentRegs[targetReg.id]) return null;
+    const compId = targetReg.competitionId;
+    const normalizedLevel = String(targetReg.level || '').trim();
+    const levelRegs = appState.registrations.filter(
+      (r) => r.competitionId === compId && String(r.level || '').trim() === normalizedLevel
+    );
+    const judgeById = new Map(appState.judges.map((j) => [j.id, j]));
+    const isTwoRound = isTwoRoundCompetition(compId);
+    const isDharmaQuiz = compId === 'comp-7';
+
+    if (!isTwoRound) {
+      const items = levelRegs
+        .map((reg, idx) => {
+          if (appState.absentRegs[reg.id]) return null;
+          const excludedForReg = buildExcludedJudgesForReg(reg, judgeById);
+          const rawScores = appState.scores[reg.id] || {};
+          const filtered: Record<string, number> = {};
+          Object.entries(rawScores).forEach(([jid, val]) => {
+            if (excludedForReg?.[jid]) return;
+            filtered[jid] = val;
+          });
+          if (isDharmaQuiz) {
+            const vals = Object.values(filtered).filter((v) => typeof v === 'number' && !Number.isNaN(v));
+            const sheetScore = appState.dharmaQuizSheets[reg.id]?.score;
+            const resolvedScore =
+              vals.length > 0
+                ? Number(vals[0].toFixed(2))
+                : typeof sheetScore === 'number' && !Number.isNaN(sheetScore)
+                ? Number(sheetScore.toFixed(2))
+                : null;
+            if (resolvedScore === null) return null;
+            return { reg, idx, score: resolvedScore };
+          }
+          const calc = calcNormalizedAvg100(filtered, excludedForReg);
+          if (calc.judgeCount === 0) return null;
+          return { reg, idx, score: calc.average100 };
+        })
+        .filter((x): x is { reg: AppRegistration; idx: number; score: number } => Boolean(x))
+        .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+
+      const foundIdx = items.findIndex((it) => it.reg.id === regId);
+      if (foundIdx === -1) return null;
+      return { reg: items[foundIdx].reg, rankNum: foundIdx + 1, score: items[foundIdx].score };
+    }
+
+    const baseItems = levelRegs.map((reg, idx) => {
+      const isAbsent = Boolean(appState.absentRegs[reg.id]);
+      const excludedForReg = buildExcludedJudgesForReg(reg, judgeById);
+      const rs = appState.roundScores[reg.id] || {};
+      const finalScores = isAbsent ? {} : rs.final || {};
+      const hasRoundStore = Boolean(appState.roundScores[reg.id]);
+      const qualScores = isAbsent
+        ? {}
+        : rs.qualifying || (!hasRoundStore || Object.keys(finalScores).length === 0 ? appState.scores[reg.id] || {} : {});
+      const qualCalc = calcNormalizedAvg100(qualScores, excludedForReg);
+      const finalCalc = calcNormalizedAvg100(finalScores, excludedForReg);
+      return { reg, idx, isAbsent, qualCalc, finalCalc };
+    });
+
+    const qualifyingRanked = baseItems
+      .filter((it) => !it.isAbsent && it.qualCalc.judgeCount > 0)
+      .sort((a, b) =>
+        b.qualCalc.average100 !== a.qualCalc.average100
+          ? b.qualCalc.average100 - a.qualCalc.average100
+          : a.idx - b.idx
+      );
+    const qRankMap: Record<string, number> = {};
+    qualifyingRanked.forEach((it, qIdx) => {
+      qRankMap[it.reg.id] = qIdx + 1;
+    });
+    const hasAnyQual = qualifyingRanked.length > 0;
+
+    const finalTop10: Array<{ reg: AppRegistration; idx: number; score: number; qualAvg: number; hasFinal: number }> = [];
+    const qualRest: Array<{ reg: AppRegistration; idx: number; score: number }> = [];
+
+    baseItems.forEach((it) => {
+      if (it.isAbsent) return;
+      const hasQual = it.qualCalc.judgeCount > 0;
+      const hasFinal = it.finalCalc.judgeCount > 0;
+      if (!hasQual && !hasFinal) return;
+      const qRank = qRankMap[it.reg.id] ?? null;
+      const isTop10 = (qRank !== null && qRank <= 10) || (!hasAnyQual && hasFinal);
+      if (isTop10) {
+        finalTop10.push({
+          reg: it.reg,
+          idx: it.idx,
+          score: hasFinal ? it.finalCalc.average100 : it.qualCalc.average100,
+          qualAvg: it.qualCalc.average100,
+          hasFinal: hasFinal ? 1 : 0,
+        });
+      } else {
+        qualRest.push({ reg: it.reg, idx: it.idx, score: it.qualCalc.average100 });
+      }
+    });
+
+    finalTop10.sort((a, b) => {
+      if (b.hasFinal !== a.hasFinal) return b.hasFinal - a.hasFinal;
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.qualAvg !== a.qualAvg) return b.qualAvg - a.qualAvg;
+      return a.idx - b.idx;
+    });
+    qualRest.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
+
+    const combined = [...finalTop10, ...qualRest];
+    const foundIdx = combined.findIndex((it) => it.reg.id === regId);
+    if (foundIdx === -1) return null;
+    return { reg: combined[foundIdx].reg, rankNum: foundIdx + 1, score: combined[foundIdx].score };
   }
 
   function collectRegImages(reg: AppRegistration): string[] {
@@ -2760,6 +3016,7 @@ export function createAppStoreRouter(options: {
     delete appState.roundScores[id];
     delete appState.roundScoreCriteriaDetails[id];
     delete appState.checkIns[id];
+    delete appState.trophyCheckIns[id];
     delete appState.dharmaQuizSheets[id];
     saveStore(appState);
     removedImages.forEach(deleteUploadIfUnused);
@@ -2837,6 +3094,7 @@ export function createAppStoreRouter(options: {
         delete appState.roundScores[reg.id];
         delete appState.roundScoreCriteriaDetails[reg.id];
         delete appState.checkIns[reg.id];
+        delete appState.trophyCheckIns[reg.id];
         delete appState.dharmaQuizSheets[reg.id];
       } else if (status === 'checked_in') {
         delete appState.absentRegs[reg.id];
@@ -2868,6 +3126,128 @@ export function createAppStoreRouter(options: {
         ? `ยกเลิกการลงทะเบียนรายงานตัวทั้งโรงเรียนเรียบร้อยแล้ว (${targetRegs.length} ทีม)`
         : 'ยกเลิกการลงทะเบียนรายงานตัวเรียบร้อยแล้ว';
     res.json({ ok: true, message: msg, state: buildClientState(user) });
+  });
+
+  router.post('/trophy/checkin', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager' && user.role !== 'registrar') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบ ผู้จัดการแข่งขัน หรือเจ้าหน้าที่ลงทะเบียนเท่านั้น' });
+      return;
+    }
+    const regId = String(req.body?.registrationId || '').trim();
+    const status = String(req.body?.status || '').trim();
+    if (!regId) {
+      res.status(400).json({ ok: false, error: 'กรุณาระบุรหัสทีม' });
+      return;
+    }
+    if (!['registered', 'received', 'pending'].includes(status)) {
+      res.status(400).json({ ok: false, error: 'สถานะการลงทะเบียนเข้ารับโล่ไม่ถูกต้อง' });
+      return;
+    }
+    const reg = appState.registrations.find((r) => r.id === regId);
+    if (!reg) {
+      res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลทีมในระบบ' });
+      return;
+    }
+    if (appState.absentRegs[regId]) {
+      res.status(400).json({ ok: false, error: 'ทีมนี้แจ้งไม่เข้าร่วมแข่งขัน ไม่สามารถลงทะเบียนเข้ารับโล่ได้' });
+      return;
+    }
+
+    if (status === 'pending') {
+      delete appState.trophyCheckIns[regId];
+      saveStore(appState);
+      res.json({
+        ok: true,
+        message: 'ยกเลิกการลงทะเบียนเข้ารับโล่รางวัลเรียบร้อยแล้ว',
+        state: buildClientState(user),
+      });
+      return;
+    }
+
+    const ranked = getRankedEntryForRegistration(regId);
+    if (!ranked || ranked.rankNum < 1 || ranked.rankNum > 5) {
+      res.status(400).json({
+        ok: false,
+        error: 'ทีมนี้ยังไม่มีผลคะแนนติดลำดับที่ 1–5 ในกิจกรรมและระดับชั้นนี้ ไม่สามารถลงทะเบียนเข้ารับโล่รางวัลได้',
+      });
+      return;
+    }
+
+    const recipientName = String(req.body?.recipientName || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const note = String(req.body?.note || '').replace(/\s+/g, ' ').trim().slice(0, 250);
+    const nowIso = new Date().toISOString();
+    const prev = appState.trophyCheckIns[regId];
+
+    appState.trophyCheckIns[regId] = {
+      status: status as 'registered' | 'received',
+      checkedIn: true,
+      checkedInAt: prev?.checkedInAt || nowIso,
+      receivedAt: status === 'received' ? (prev?.receivedAt || nowIso) : undefined,
+      updatedBy: user.displayName,
+      recipientName: recipientName || prev?.recipientName || undefined,
+      note: note || prev?.note || undefined,
+    };
+    saveStore(appState);
+
+    res.json({
+      ok: true,
+      message:
+        status === 'received'
+          ? 'บันทึกการมอบโล่รางวัลเรียบร้อยแล้ว'
+          : 'ลงทะเบียนเข้ารับโล่รางวัลเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/visitors/track', (req: Request, res: Response) => {
+    const visitorId = String(req.body?.visitorId || '').trim();
+    if (!/^[A-Za-z0-9_-]{8,80}$/.test(visitorId)) {
+      res.status(400).json({ ok: false, error: 'รหัสผู้เยี่ยมชมไม่ถูกต้อง' });
+      return;
+    }
+    const countVisit = Boolean(req.body?.countVisit);
+    const today = getBangkokDateString();
+    if (countedVisitDay !== today) {
+      countedVisitDay = today;
+      countedVisitIds.clear();
+    }
+
+    activeVisitors.set(visitorId, Date.now());
+    let statsChanged = false;
+    const prev = mergeVisitorStats(appState.visitorStats);
+    if (prev.todayDate !== today) {
+      prev.todayDate = today;
+      prev.todayVisits = prev.dailyCounts[today] || 0;
+      statsChanged = true;
+    }
+
+    if (countVisit && !countedVisitIds.has(visitorId)) {
+      countedVisitIds.add(visitorId);
+      prev.totalVisits += 1;
+      prev.todayVisits += 1;
+      prev.dailyCounts[today] = prev.todayVisits;
+      const prunedDaily: Record<string, number> = {};
+      Object.entries(prev.dailyCounts)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .slice(-60)
+        .forEach(([k, v]) => {
+          prunedDaily[k] = v;
+        });
+      prev.dailyCounts = prunedDaily;
+      prev.updatedAt = new Date().toISOString();
+      statsChanged = true;
+    }
+
+    if (statsChanged) {
+      appState.visitorStats = prev;
+      saveStore(appState);
+    }
+
+    res.json({
+      ok: true,
+      visitorStats: getClientVisitorStats(),
+    });
   });
 
   router.post('/schedules/save', (req: Request, res: Response) => {
@@ -4409,6 +4789,7 @@ export function createAppStoreRouter(options: {
       delete appState.roundScores[regId];
       delete appState.roundScoreCriteriaDetails[regId];
       delete appState.checkIns[regId];
+      delete appState.trophyCheckIns[regId];
       delete appState.recusedJudges[regId];
       delete appState.tieBreakNotes[regId];
       delete appState.dharmaQuizSheets[regId];
@@ -4790,6 +5171,10 @@ export function createAppStoreRouter(options: {
       roundScores: asPlainObj(rawBackup.roundScores, {}),
       roundScoreCriteriaDetails: asPlainObj(rawBackup.roundScoreCriteriaDetails, {}),
       checkIns: asPlainObj(rawBackup.checkIns, {}),
+      trophyCheckIns: mergeTrophyCheckIns((rawBackup as any).trophyCheckIns),
+      visitorStats: (rawBackup as any).visitorStats
+        ? mergeVisitorStats((rawBackup as any).visitorStats)
+        : appState.visitorStats,
       evalMeta: asPlainObj(rawBackup.evalMeta, {}),
       absentRegs: asPlainObj(rawBackup.absentRegs, {}),
       recusedJudges: asPlainObj(rawBackup.recusedJudges, {}),

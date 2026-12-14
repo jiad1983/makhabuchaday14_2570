@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Award,
   Camera,
   CheckCircle2,
   Clock,
@@ -70,6 +72,16 @@ export interface QrScannerCheckInRecord {
   updatedBy?: string;
 }
 
+export interface QrScannerTrophyCheckInRecord {
+  status: 'registered' | 'received';
+  checkedIn: boolean;
+  checkedInAt?: string;
+  receivedAt?: string;
+  updatedBy?: string;
+  recipientName?: string;
+  note?: string;
+}
+
 interface RecentScanEntry {
   regId: string;
   schoolName: string;
@@ -81,6 +93,7 @@ interface RecentScanEntry {
 interface QrCheckinScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
+  mode?: 'competition' | 'trophy';
   registrations: QrScannerRegistration[];
   schools: QrScannerSchool[];
   competitions: QrScannerCompetition[];
@@ -88,9 +101,17 @@ interface QrCheckinScannerModalProps {
   checkIns: Record<string, QrScannerCheckInRecord>;
   absentRegs: Record<string, boolean>;
   evalMeta: Record<string, { status?: string; approved?: boolean }>;
+  trophyCheckIns?: Record<string, QrScannerTrophyCheckInRecord>;
+  trophyScheduleLookup?: Record<string, number>;
+  rankedEntryByRegId?: Record<string, { rankNum: number | null; score: number; hasScore: boolean }>;
   onCheckinAction: (
     reg: QrScannerRegistration,
     status: 'checked_in' | 'pending' | 'absent'
+  ) => Promise<boolean>;
+  onTrophyAction?: (
+    reg: QrScannerRegistration,
+    status: 'registered' | 'received' | 'pending',
+    recipientName?: string
   ) => Promise<boolean>;
   onEditRegistration: (reg: QrScannerRegistration) => void;
 }
@@ -98,6 +119,7 @@ interface QrCheckinScannerModalProps {
 export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
   isOpen,
   onClose,
+  mode = 'competition',
   registrations,
   schools,
   competitions,
@@ -105,9 +127,14 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
   checkIns,
   absentRegs,
   evalMeta,
+  trophyCheckIns = {},
+  trophyScheduleLookup = {},
+  rankedEntryByRegId = {},
   onCheckinAction,
+  onTrophyAction,
   onEditRegistration
 }) => {
+  const isTrophyMode = mode === 'trophy';
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const workCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -122,7 +149,10 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
   const [manualInput, setManualInput] = useState('');
   const [scanNotice, setScanNotice] = useState('');
   const [matchedRegId, setMatchedRegId] = useState<string | null>(null);
-  const [submittingStatus, setSubmittingStatus] = useState<'checked_in' | 'pending' | 'absent' | null>(null);
+  const [submittingStatus, setSubmittingStatus] = useState<
+    'checked_in' | 'pending' | 'absent' | 'registered' | 'received' | null
+  >(null);
+  const [recipientNameInput, setRecipientNameInput] = useState('');
   const [recentScans, setRecentScans] = useState<RecentScanEntry[]>([]);
 
   const matchedReg = matchedRegId
@@ -282,6 +312,7 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
       setMatchedRegId(null);
       setScanNotice('');
       setManualInput('');
+      setRecipientNameInput('');
       return;
     }
     if (!matchedRegId) {
@@ -293,6 +324,14 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
       stopCamera();
     };
   }, [isOpen, matchedRegId, startCamera, stopCamera]);
+
+  useEffect(() => {
+    if (!isTrophyMode || !matchedRegId) {
+      setRecipientNameInput('');
+      return;
+    }
+    setRecipientNameInput(trophyCheckIns[matchedRegId]?.recipientName || '');
+  }, [isTrophyMode, matchedRegId, trophyCheckIns]);
 
   const handleToggleTorch = async () => {
     const track = streamRef.current?.getVideoTracks()[0];
@@ -342,6 +381,16 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
     }
   };
 
+  const handleConfirmTrophyAction = async (status: 'registered' | 'received' | 'pending') => {
+    if (!matchedReg || !onTrophyAction) return;
+    setSubmittingStatus(status);
+    try {
+      await onTrophyAction(matchedReg, status, recipientNameInput.trim());
+    } finally {
+      setSubmittingStatus(null);
+    }
+  };
+
   if (!isOpen) return null;
 
   const matchedSchool = matchedReg ? schools.find((s) => s.id === matchedReg.schoolId) : null;
@@ -358,6 +407,27 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
   const metaApproved = matchedReg
     ? Boolean(evalMeta[`${matchedReg.competitionId}__${matchedReg.level}`]?.approved)
     : false;
+  const rankedInfo = matchedReg ? rankedEntryByRegId[matchedReg.id] : undefined;
+  const isTop5Eligible = Boolean(
+    !isAbsent && rankedInfo?.hasScore && rankedInfo.rankNum && rankedInfo.rankNum >= 1 && rankedInfo.rankNum <= 5
+  );
+  const trophyOrderNum =
+    matchedReg && isTop5Eligible && rankedInfo?.rankNum
+      ? trophyScheduleLookup[`${matchedReg.competitionId}__${matchedReg.level.trim()}__${rankedInfo.rankNum}`]
+      : undefined;
+  const trophyRecord = matchedReg ? trophyCheckIns[matchedReg.id] : undefined;
+  const isTrophyReceived = Boolean(trophyRecord && trophyRecord.status === 'received');
+  const isTrophyRegistered = Boolean(
+    trophyRecord && (trophyRecord.status === 'registered' || trophyRecord.status === 'received' || trophyRecord.checkedIn)
+  );
+  const getTrophyAwardLabel = (rankNum?: number | null) => {
+    if (rankNum === 1) return 'รางวัลชนะเลิศ (ลำดับที่ 1)';
+    if (rankNum === 2) return 'รองชนะเลิศอันดับ 1 (ลำดับที่ 2)';
+    if (rankNum === 3) return 'รองชนะเลิศอันดับ 2 (ลำดับที่ 3)';
+    if (rankNum === 4) return 'รางวัลชมเชยอันดับ 1 (ลำดับที่ 4)';
+    if (rankNum === 5) return 'รางวัลชมเชยอันดับ 2 (ลำดับที่ 5)';
+    return 'ยังไม่มีลำดับรับโล่';
+  };
 
   return (
     <div
@@ -368,17 +438,27 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
         className="w-full max-w-2xl rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[94vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-5 py-4 bg-gradient-to-r from-indigo-700 via-indigo-600 to-sky-600 text-white flex items-center justify-between gap-3 shrink-0">
+        <div
+          className={`px-5 py-4 text-white flex items-center justify-between gap-3 shrink-0 bg-gradient-to-r ${
+            isTrophyMode
+              ? 'from-amber-600 via-orange-600 to-amber-500'
+              : 'from-indigo-700 via-indigo-600 to-sky-600'
+          }`}
+        >
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-10 h-10 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
-              <QrCode className="w-6 h-6" />
+              {isTrophyMode ? <Award className="w-6 h-6" /> : <QrCode className="w-6 h-6" />}
             </div>
             <div className="min-w-0">
               <h3 className="font-extrabold text-base sm:text-lg truncate">
-                สแกน QR Code ลงทะเบียนเข้าร่วมแข่งขัน
+                {isTrophyMode
+                  ? 'สแกน QR Code ลงทะเบียนเข้ารับโล่รางวัล'
+                  : 'สแกน QR Code ลงทะเบียนเข้าร่วมแข่งขัน'}
               </h3>
-              <p className="text-xs text-indigo-100 truncate">
-                สแกนบัตรประจำตัวผู้เข้าแข่งขัน บัตรครู หรือเอกสารใบสมัครของทีม
+              <p className={`text-xs truncate ${isTrophyMode ? 'text-amber-50' : 'text-indigo-100'}`}>
+                {isTrophyMode
+                  ? 'สแกน QR รหัสทีมจากบัตรประจำตัวหรือใบสมัคร เพื่อตรวจสิทธิ์และลำดับรับโล่'
+                  : 'สแกนบัตรประจำตัวผู้เข้าแข่งขัน บัตรครู หรือเอกสารใบสมัครของทีม'}
               </p>
             </div>
           </div>
@@ -525,7 +605,15 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
             <div className="space-y-4">
               <div
                 className={`rounded-2xl border p-4 sm:p-5 space-y-4 ${
-                  isCheckedIn
+                  isTrophyMode
+                    ? isTrophyReceived
+                      ? 'bg-emerald-50/70 border-emerald-200'
+                      : isTrophyRegistered
+                      ? 'bg-sky-50/70 border-sky-200'
+                      : !isTop5Eligible
+                      ? 'bg-rose-50/70 border-rose-200'
+                      : 'bg-amber-50/70 border-amber-200'
+                    : isCheckedIn
                     ? 'bg-emerald-50/70 border-emerald-200'
                     : isAbsent
                     ? 'bg-rose-50/70 border-rose-200'
@@ -546,7 +634,29 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
                     </div>
                   </div>
 
-                  {isAbsent ? (
+                  {isTrophyMode ? (
+                    !isTop5Eligible ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-3 py-1 text-xs font-bold">
+                        <AlertTriangle className="w-4 h-4" />
+                        <span>ไม่เข้าเกณฑ์รับโล่ 1–5</span>
+                      </span>
+                    ) : isTrophyReceived ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 px-3 py-1 text-xs font-bold">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>มอบโล่รางวัลเรียบร้อย</span>
+                      </span>
+                    ) : isTrophyRegistered ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-100 text-sky-800 border border-sky-300 px-3 py-1 text-xs font-bold">
+                        <UserCheck className="w-4 h-4" />
+                        <span>ลงทะเบียนรับโล่แล้ว</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300 px-3 py-1 text-xs font-bold">
+                        <Clock className="w-4 h-4" />
+                        <span>รอลงทะเบียนรับโล่</span>
+                      </span>
+                    )
+                  ) : isAbsent ? (
                     <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 px-3 py-1 text-xs font-bold">
                       <UserX className="w-4 h-4" />
                       <span>ไม่เข้าร่วมแข่งขัน</span>
@@ -563,6 +673,43 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
                     </span>
                   )}
                 </div>
+
+                {isTrophyMode && (
+                  <div className="rounded-xl bg-white border border-amber-200 p-3.5 space-y-2">
+                    {isTop5Eligible ? (
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-bold text-amber-800">
+                            {getTrophyAwardLabel(rankedInfo?.rankNum)}
+                          </div>
+                          <div className="text-xs text-slate-600">
+                            คะแนนรวม: <strong className="text-slate-900 tabular-nums">{rankedInfo?.score.toFixed(2)}</strong>
+                            {trophyOrderNum ? (
+                              <span className="ml-2 text-slate-500">
+                                · {trophyOrderNum <= 15 ? 'ช่วงที่ 1 (ชนะเลิศ 5 กิจกรรมหลัก)' : 'ช่วงที่ 2 (ลำดับที่เหลือ)'}
+                              </span>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="rounded-xl bg-amber-100 border border-amber-300 px-3.5 py-2 text-center shrink-0">
+                          <div className="text-[10px] font-bold text-amber-800">คิวเข้ารับโล่บนเวที</div>
+                          <div className="text-xl font-extrabold text-amber-950 tabular-nums">
+                            {trophyOrderNum ? `#${trophyOrderNum}` : '-'}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-start gap-2.5 text-xs sm:text-sm text-rose-800 font-semibold">
+                        <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>
+                          {isAbsent
+                            ? 'ทีมนี้ถูกบันทึกสถานะไม่เข้าร่วมแข่งขัน จึงไม่มีสิทธิ์ลงทะเบียนรับโล่รางวัล'
+                            : 'ทีมนี้ยังไม่ติดอันดับที่ 1–5 หรือยังไม่มีผลคะแนน กรุณาตรวจสอบผลคะแนนก่อนลงทะเบียนรับโล่'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="rounded-xl bg-white border border-slate-200/80 p-3.5 space-y-2 text-xs sm:text-sm">
                   <div className="font-bold text-indigo-800">
@@ -617,88 +764,190 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
                     </div>
                   )}
 
-                  {isCheckedIn && checkedRecord?.updatedBy && (
+                  {isTrophyMode && isTrophyRegistered && trophyRecord?.updatedBy && (
+                    <div className="text-[11px] text-emerald-700 font-semibold">
+                      บันทึกล่าสุดโดย: {trophyRecord.updatedBy}
+                      {trophyRecord.recipientName ? ` · ผู้รับโล่: ${trophyRecord.recipientName}` : ''}
+                    </div>
+                  )}
+
+                  {!isTrophyMode && isCheckedIn && checkedRecord?.updatedBy && (
                     <div className="text-[11px] text-emerald-700 font-semibold">
                       บันทึกเช็กอินล่าสุดโดย: {checkedRecord.updatedBy}
                     </div>
                   )}
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <button
-                    type="button"
-                    disabled={submittingStatus !== null}
-                    onClick={() => void handleConfirmAction('checked_in')}
-                    className={`flex-1 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-extrabold shadow-sm transition cursor-pointer ${
-                      isCheckedIn
-                        ? 'bg-emerald-700 text-white'
-                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                    }`}
-                  >
-                    <UserCheck className="w-5 h-5" />
-                    <span>
-                      {submittingStatus === 'checked_in'
-                        ? 'กำลังบันทึก...'
-                        : isCheckedIn
-                        ? 'ลงทะเบียนเข้าร่วมแล้ว (กดซ้ำเพื่ออัปเดต)'
-                        : 'ยืนยันลงทะเบียนเข้าร่วมแข่งขัน (เช็กอิน)'}
-                    </span>
-                  </button>
+                {isTrophyMode ? (
+                  <>
+                    {isTop5Eligible && (
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-slate-700">
+                          ชื่อผู้มารับโล่ / ผู้แทนรับมอบ (ไม่บังคับ)
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          value={recipientNameInput}
+                          onChange={(e) => setRecipientNameInput(e.target.value)}
+                          placeholder="เช่น ชื่อนักเรียน / ครูผู้ฝึกสอน / ผู้อำนวยการ"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs sm:text-sm outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    )}
 
-                  {(isCheckedIn || isAbsent) && (
-                    <button
-                      type="button"
-                      disabled={submittingStatus !== null}
-                      onClick={() => void handleConfirmAction('pending')}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-4 py-3 text-xs sm:text-sm font-bold cursor-pointer"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      <span>ยกเลิกการเช็กอิน</span>
-                    </button>
-                  )}
-                </div>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <button
+                        type="button"
+                        disabled={!isTop5Eligible || submittingStatus !== null}
+                        onClick={() => void handleConfirmTrophyAction('registered')}
+                        className={`flex-1 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-extrabold shadow-sm transition ${
+                          !isTop5Eligible
+                            ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                            : isTrophyRegistered && !isTrophyReceived
+                            ? 'bg-sky-700 text-white cursor-pointer'
+                            : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
+                        }`}
+                      >
+                        <UserCheck className="w-5 h-5" />
+                        <span>
+                          {submittingStatus === 'registered'
+                            ? 'กำลังบันทึก...'
+                            : isTrophyRegistered && !isTrophyReceived
+                            ? 'ลงทะเบียนรับโล่แล้ว (อัปเดต)'
+                            : 'ยืนยันลงทะเบียนเข้ารับโล่'}
+                        </span>
+                      </button>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={metaApproved || submittingStatus !== null}
-                      onClick={() => void handleConfirmAction('absent')}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border ${
-                        metaApproved
-                          ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                          : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 cursor-pointer'
-                      }`}
-                    >
-                      <UserX className="w-3.5 h-3.5" />
-                      <span>ไม่เข้าร่วมแข่งขัน</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const target = matchedReg;
-                        onClose();
-                        onEditRegistration(target);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 px-3 py-2 text-xs font-bold cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      <span>แก้ไขข้อมูลทีม</span>
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        disabled={!isTop5Eligible || submittingStatus !== null}
+                        onClick={() => void handleConfirmTrophyAction('received')}
+                        className={`flex-1 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-extrabold shadow-sm transition ${
+                          !isTop5Eligible
+                            ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                            : isTrophyReceived
+                            ? 'bg-emerald-700 text-white cursor-pointer'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                        }`}
+                      >
+                        <Award className="w-5 h-5" />
+                        <span>
+                          {submittingStatus === 'received'
+                            ? 'กำลังบันทึก...'
+                            : isTrophyReceived
+                            ? 'มอบโล่รางวัลแล้ว (อัปเดต)'
+                            : 'บันทึกมอบโล่เรียบร้อย'}
+                        </span>
+                      </button>
+                    </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMatchedRegId(null);
-                      setScanNotice('');
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-xs cursor-pointer"
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                    <span>สแกนทีมถัดไป</span>
-                  </button>
-                </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div>
+                        {isTrophyRegistered && (
+                          <button
+                            type="button"
+                            disabled={submittingStatus !== null}
+                            onClick={() => void handleConfirmTrophyAction('pending')}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-3.5 py-2 text-xs font-bold cursor-pointer"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>ยกเลิกการลงทะเบียนรับโล่</span>
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMatchedRegId(null);
+                          setScanNotice('');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-xs cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>สแกนทีมถัดไป</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <button
+                        type="button"
+                        disabled={submittingStatus !== null}
+                        onClick={() => void handleConfirmAction('checked_in')}
+                        className={`flex-1 inline-flex items-center justify-center gap-2 rounded-2xl px-4 py-3 text-sm font-extrabold shadow-sm transition cursor-pointer ${
+                          isCheckedIn
+                            ? 'bg-emerald-700 text-white'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                        }`}
+                      >
+                        <UserCheck className="w-5 h-5" />
+                        <span>
+                          {submittingStatus === 'checked_in'
+                            ? 'กำลังบันทึก...'
+                            : isCheckedIn
+                            ? 'ลงทะเบียนเข้าร่วมแล้ว (กดซ้ำเพื่ออัปเดต)'
+                            : 'ยืนยันลงทะเบียนเข้าร่วมแข่งขัน (เช็กอิน)'}
+                        </span>
+                      </button>
+
+                      {(isCheckedIn || isAbsent) && (
+                        <button
+                          type="button"
+                          disabled={submittingStatus !== null}
+                          onClick={() => void handleConfirmAction('pending')}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-4 py-3 text-xs sm:text-sm font-bold cursor-pointer"
+                        >
+                          <XCircle className="w-4 h-4" />
+                          <span>ยกเลิกการเช็กอิน</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={metaApproved || submittingStatus !== null}
+                          onClick={() => void handleConfirmAction('absent')}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold border ${
+                            metaApproved
+                              ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                              : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-200 cursor-pointer'
+                          }`}
+                        >
+                          <UserX className="w-3.5 h-3.5" />
+                          <span>ไม่เข้าร่วมแข่งขัน</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = matchedReg;
+                            onClose();
+                            onEditRegistration(target);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 px-3 py-2 text-xs font-bold cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>แก้ไขข้อมูลทีม</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMatchedRegId(null);
+                          setScanNotice('');
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-xs cursor-pointer"
+                      >
+                        <RotateCcw className="w-4 h-4" />
+                        <span>สแกนทีมถัดไป</span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -712,6 +961,17 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
                 {recentScans.map((entry) => {
                   const done =
                     !absentRegs[entry.regId] && Boolean(checkIns[entry.regId]?.checkedIn);
+                  const tRec = trophyCheckIns[entry.regId];
+                  const tReceived = Boolean(tRec && tRec.status === 'received');
+                  const tRegistered = Boolean(
+                    tRec && (tRec.status === 'registered' || tRec.status === 'received' || tRec.checkedIn)
+                  );
+                  const tEligible = Boolean(
+                    !absentRegs[entry.regId] &&
+                      rankedEntryByRegId[entry.regId]?.hasScore &&
+                      rankedEntryByRegId[entry.regId]?.rankNum &&
+                      (rankedEntryByRegId[entry.regId]?.rankNum || 99) <= 5
+                  );
                   return (
                     <button
                       key={entry.regId}
@@ -727,17 +987,39 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
                           {entry.compName} ({entry.level}) • {entry.scannedAt}
                         </div>
                       </div>
-                      <span
-                        className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          done
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : absentRegs[entry.regId]
-                            ? 'bg-rose-100 text-rose-800'
-                            : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {done ? 'เช็กอินแล้ว' : absentRegs[entry.regId] ? 'ไม่เข้าร่วม' : 'รอเช็กอิน'}
-                      </span>
+                      {isTrophyMode ? (
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            !tEligible
+                              ? 'bg-rose-100 text-rose-800'
+                              : tReceived
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : tRegistered
+                              ? 'bg-sky-100 text-sky-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {!tEligible
+                            ? 'ไม่ติด 1–5'
+                            : tReceived
+                            ? 'มอบโล่แล้ว'
+                            : tRegistered
+                            ? 'ลงทะเบียนแล้ว'
+                            : 'รอรับโล่'}
+                        </span>
+                      ) : (
+                        <span
+                          className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            done
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : absentRegs[entry.regId]
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {done ? 'เช็กอินแล้ว' : absentRegs[entry.regId] ? 'ไม่เข้าร่วม' : 'รอเช็กอิน'}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

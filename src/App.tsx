@@ -66,7 +66,10 @@ import {
   Maximize2,
   QrCode,
   Copy,
-  RefreshCw
+  RefreshCw,
+  Camera,
+  ScanLine,
+  BarChart3
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
@@ -79,6 +82,8 @@ import {
 } from './utils/qrCheckin';
 import { QrCheckinScannerModal } from './components/QrCheckinScannerModal';
 import { JudgeQrLoginModal, type JudgeQrLookupProfile } from './components/JudgeQrLoginModal';
+import { buildDharmaOmrPrintableHtml } from './utils/dharmaOmr';
+import { DharmaOmrScannerModal } from './components/DharmaOmrScannerModal';
 
 // ============================================================================
 // 1. MASTER DATA, TYPES & CONSTANTS (รายการแข่งขัน 10 รายการ & ระดับชั้น)
@@ -183,6 +188,25 @@ interface CheckInRecord {
 }
 type CheckInsMap = Record<string, CheckInRecord>;
 
+interface TrophyCheckInRecord {
+  status: 'registered' | 'received';
+  checkedIn: boolean;
+  checkedInAt?: string;
+  receivedAt?: string;
+  updatedBy?: string;
+  recipientName?: string;
+  note?: string;
+}
+type TrophyCheckInsMap = Record<string, TrophyCheckInRecord>;
+
+interface VisitorStatsState {
+  totalVisits: number;
+  todayVisits: number;
+  todayDate: string;
+  onlineCount: number;
+  updatedAt?: string;
+}
+
 const MANAGER_ALLOWED_MENUS = [
   'home',
   'register',
@@ -193,6 +217,7 @@ const MANAGER_ALLOWED_MENUS = [
   'judge-card',
   'judge-cert',
   'competition-checkin',
+  'trophy-checkin',
   'score-entry',
   'admin-competition-manage'
 ];
@@ -202,7 +227,8 @@ const REGISTRAR_ALLOWED_MENUS = [
   'competitions',
   'schedule',
   'documents',
-  'competition-checkin'
+  'competition-checkin',
+  'trophy-checkin'
 ];
 
 interface CriterionItem {
@@ -2030,29 +2056,28 @@ function formatCertificateNumber(
 }
 
 /**
- * จัดเรียงบัตรเป็นชุดละ 4 ใบในแนวตั้ง (4 ต่อ 1) หรือแยกใบเดี่ยว (1 ต่อ 1)
+ * จัดเรียงบัตรเป็นชุดละ 4 ใบต่อ 1 แผ่น A4 แนวตั้ง (2x2 ขนาด 10.5x14.85 ซม.) หรือแยกใบเดี่ยว (1 ต่อ 1)
  */
 function buildCardSheetsHtml(cardsArray: string[], layoutMode = '4-up') {
   if (layoutMode === '1-up') {
     return cardsArray
-      .map((cardHtml) => `<div class="page-break" style="display:flex;justify-content:center;align-items:center;">${cardHtml}</div>`)
+      .map(
+        (cardHtml) =>
+          `<div class="page-break" style="display:flex;justify-content:center;align-items:center;width:105mm;height:148.5mm;background:#fff;">${cardHtml}</div>`
+      )
       .join('');
   }
 
   const sheets: string[] = [];
   for (let i = 0; i < cardsArray.length; i += 4) {
     const chunk = cardsArray.slice(i, i + 4);
-    const cells = chunk
-      .map(
-        (cardHtml) =>
-          `<div class="card-slot-4up" style="width:100%;height:100%;min-width:0;min-height:0;display:flex;justify-content:center;align-items:center;">${cardHtml}</div>`
-      )
+    const wrappedChunk = chunk
+      .map((cardHtml) => `<div class="card-slot-4up">${cardHtml}</div>`)
       .join('');
-
     sheets.push(`
-      <div class="page-break a4-4up-sheet portrait-4up">
-        <div class="grid-4up portrait-grid-4up">
-          ${cells}
+      <div class="page-break a4-4up-sheet">
+        <div class="grid-4up">
+          ${wrappedChunk}
         </div>
       </div>
     `);
@@ -2063,8 +2088,8 @@ function buildCardSheetsHtml(cardsArray: string[], layoutMode = '4-up') {
 /**
  * สร้างเอกสาร HTML พร้อมพิมพ์/บันทึกเป็น PDF ด้วยขนาดกระดาษที่กำหนดอย่างแม่นยำ
  * รองรับ:
- * - บัตรผู้เข้าแข่งขัน / บัตรครูผู้ฝึกสอน / บัตรกรรมการ ขนาด 100mm x 140mm (10 x 14 ซม.) แนวตั้ง
- *   ทั้งแบบ 4 ต่อ 1 (ลงกระดาษ A4 แนวตั้ง แผ่นละ 4 ใบ) และแบบ 1 ต่อ 1
+ * - บัตรผู้เข้าแข่งขัน / บัตรครูผู้ฝึกสอน / บัตรกรรมการ ขนาด 105mm x 148.5mm (10.5 x 14.85 ซม.) แนวตั้ง
+ *   ทั้งแบบ 4 ต่อ 1 (ลงกระดาษ A4 แนวตั้ง แผ่นละ 4 ใบ 2x2) และแบบ 1 ต่อ 1 (105mm x 148.5mm)
  * - เกียรติบัตร ขนาด A4 แนวนอน (297mm x 210mm)
  * - รายงานผลการแข่งขัน ขนาด A4 แนวตั้ง
  */
@@ -2144,53 +2169,50 @@ function buildPrintableHtmlDoc(
             box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
           }
           .a4-4up-sheet {
-            width: 297mm;
-            height: 210mm;
+            width: 210mm;
+            height: 296.4mm;
             background: #ffffff;
-            padding: 6mm;
+            padding: 15mm;
             display: flex;
             align-items: center;
             justify-content: center;
             overflow: hidden;
             box-shadow: 0 6px 20px rgba(15, 23, 42, 0.12);
           }
-          .a4-4up-sheet.portrait-4up {
-            width: 210mm;
-            height: 297mm;
-            padding: 4mm 2.5mm;
-            overflow: hidden;
-          }
           .grid-4up {
-            width: 100%;
-            height: 100%;
+            width: 180mm;
+            height: 266.4mm;
             display: grid;
-            grid-template-columns: repeat(4, minmax(0, 1fr));
-            gap: 3mm;
+            grid-template-columns: repeat(2, 86.1mm);
+            grid-template-rows: repeat(2, 121.8mm);
+            column-gap: 7.8mm;
+            row-gap: 10mm;
+            align-content: center;
+            justify-content: center;
             align-items: center;
             justify-items: center;
           }
-          .grid-4up.portrait-grid-4up {
-            grid-template-columns: repeat(2, minmax(0, 1fr));
-            grid-template-rows: repeat(2, minmax(0, 1fr));
-            gap: 3mm;
-          }
-          .card-slot-4up {
-            width: 100%;
-            height: 100%;
+          .grid-4up .card-slot-4up {
+            width: 86.1mm;
+            height: 121.8mm;
             min-width: 0;
             min-height: 0;
             display: flex;
             align-items: center;
             justify-content: center;
+            overflow: visible;
           }
           .grid-4up .card-item {
+            width: 105mm !important;
+            height: 148.5mm !important;
+            min-width: 105mm !important;
+            max-width: 105mm !important;
+            min-height: 148.5mm !important;
+            max-height: 148.5mm !important;
+            border-radius: 12px !important;
+            box-shadow: 0 0 0 0.3mm rgba(148, 163, 184, 0.55) !important;
             flex-shrink: 0;
-            transform: scale(0.66);
-            transform-origin: center center;
-          }
-          .grid-4up.portrait-grid-4up .card-item {
-            flex-shrink: 0;
-            transform: none;
+            transform: scale(0.82);
             transform-origin: center center;
           }
           ${extraStyleCss}
@@ -2437,12 +2459,13 @@ export default function App() {
     () => readStoredActiveMenu() === 'admin-manage'
   );
   const COMP_MANAGE_SUBMENUS: {
-    id: 'sheets' | 'summary' | 'criteria' | 'cert-registry';
+    id: 'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr';
     label: string;
     subtitle?: string;
     icon: typeof FileText;
   }[] = [
     { id: 'sheets', label: 'จัดเอกสารการแข่งขัน', subtitle: 'ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม', icon: FileText },
+    { id: 'dharma-omr', label: 'กระดาษคำตอบและเฉลยข้อสอบ', subtitle: 'ตอบปัญหาธรรมะ • ตั้งค่า เฉลย & พิมพ์ทุกชนิด', icon: ClipboardCheck },
     { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: ListChecks },
     { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: SlidersHorizontal },
     { id: 'cert-registry', label: 'ทะเบียนเลขที่เกียรติบัตร', subtitle: 'รันเลขแยกตามประเภท & ส่งออกรายงาน', icon: Award }
@@ -2556,52 +2579,49 @@ export default function App() {
           break-after: auto;
         }
         #${rootId} .a4-4up-sheet {
-          width: 297mm;
-          height: 210mm;
+          width: 210mm;
+          height: 296.4mm;
           background: #ffffff;
-          padding: 6mm;
+          padding: 15mm;
           display: flex;
           align-items: center;
           justify-content: center;
           overflow: hidden;
         }
-        #${rootId} .a4-4up-sheet.portrait-4up {
-          width: 210mm;
-          height: 297mm;
-          padding: 4mm 2.5mm;
-          overflow: hidden;
-        }
         #${rootId} .grid-4up {
-          width: 100%;
-          height: 100%;
+          width: 180mm;
+          height: 266.4mm;
           display: grid;
-          grid-template-columns: repeat(4, minmax(0, 1fr));
-          gap: 3mm;
+          grid-template-columns: repeat(2, 86.1mm);
+          grid-template-rows: repeat(2, 121.8mm);
+          column-gap: 7.8mm;
+          row-gap: 10mm;
+          align-content: center;
+          justify-content: center;
           align-items: center;
           justify-items: center;
         }
-        #${rootId} .grid-4up.portrait-grid-4up {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          grid-template-rows: repeat(2, minmax(0, 1fr));
-          gap: 3mm;
-        }
-        #${rootId} .card-slot-4up {
-          width: 100%;
-          height: 100%;
+        #${rootId} .grid-4up .card-slot-4up {
+          width: 86.1mm;
+          height: 121.8mm;
           min-width: 0;
           min-height: 0;
           display: flex;
           align-items: center;
           justify-content: center;
+          overflow: visible;
         }
         #${rootId} .grid-4up .card-item {
+          width: 105mm !important;
+          height: 148.5mm !important;
+          min-width: 105mm !important;
+          max-width: 105mm !important;
+          min-height: 148.5mm !important;
+          max-height: 148.5mm !important;
+          border-radius: 12px !important;
+          box-shadow: 0 0 0 0.3mm rgba(148, 163, 184, 0.55) !important;
           flex-shrink: 0;
-          transform: scale(0.66);
-          transform-origin: center center;
-        }
-        #${rootId} .grid-4up.portrait-grid-4up .card-item {
-          flex-shrink: 0;
-          transform: none;
+          transform: scale(0.82);
           transform-origin: center center;
         }
         ${doc.extraStyleCss || ''}
@@ -2672,10 +2692,10 @@ export default function App() {
     let host: HTMLDivElement | null = null;
     try {
       const isLandscape = doc.pageSizeCss.includes('landscape');
-      const isCard1Up = doc.pageSizeCss.includes('100mm');
+      const isCard1Up = doc.pageSizeCss.includes('105mm');
       const orientation: 'portrait' | 'landscape' = isLandscape ? 'landscape' : 'portrait';
-      const pageW = isLandscape ? 297 : isCard1Up ? 100 : 210;
-      const pageH = isLandscape ? 210 : isCard1Up ? 140 : 297;
+      const pageW = isLandscape ? 297 : isCard1Up ? 105 : 210;
+      const pageH = isLandscape ? 210 : isCard1Up ? 148.5 : 297;
 
       host = document.createElement('div');
       host.style.cssText =
@@ -2688,53 +2708,50 @@ export default function App() {
           font-family: 'Sarabun', 'Noto Sans Thai', 'TH Sarabun New', 'Tahoma', sans-serif !important;
         }
         .pdf-host-wrap .a4-4up-sheet {
-          width: 297mm;
-          height: 210mm;
+          width: 210mm;
+          height: 296.4mm;
           background: #ffffff;
-          padding: 6mm;
+          padding: 15mm;
           display: flex;
           align-items: center;
           justify-content: center;
           overflow: hidden;
           box-shadow: none !important;
         }
-        .pdf-host-wrap .a4-4up-sheet.portrait-4up {
-          width: 210mm;
-          height: 297mm;
-          padding: 4mm 2.5mm;
-          overflow: hidden;
-        }
         .pdf-host-wrap .grid-4up {
-          width: 100%;
-          height: 100%;
+          width: 180mm;
+          height: 266.4mm;
           display: grid;
-          grid-template-columns: repeat(4, minmax(0, 1fr));
-          gap: 3mm;
+          grid-template-columns: repeat(2, 86.1mm);
+          grid-template-rows: repeat(2, 121.8mm);
+          column-gap: 7.8mm;
+          row-gap: 10mm;
+          align-content: center;
+          justify-content: center;
           align-items: center;
           justify-items: center;
         }
-        .pdf-host-wrap .grid-4up.portrait-grid-4up {
-          grid-template-columns: repeat(2, minmax(0, 1fr));
-          grid-template-rows: repeat(2, minmax(0, 1fr));
-          gap: 3mm;
-        }
-        .pdf-host-wrap .card-slot-4up {
-          width: 100%;
-          height: 100%;
+        .pdf-host-wrap .grid-4up .card-slot-4up {
+          width: 86.1mm;
+          height: 121.8mm;
           min-width: 0;
           min-height: 0;
           display: flex;
           align-items: center;
           justify-content: center;
+          overflow: visible;
         }
         .pdf-host-wrap .grid-4up .card-item {
+          width: 105mm !important;
+          height: 148.5mm !important;
+          min-width: 105mm !important;
+          max-width: 105mm !important;
+          min-height: 148.5mm !important;
+          max-height: 148.5mm !important;
+          border-radius: 12px !important;
+          box-shadow: 0 0 0 0.3mm rgba(148, 163, 184, 0.55) !important;
           flex-shrink: 0;
-          transform: scale(0.66);
-          transform-origin: center center;
-        }
-        .pdf-host-wrap .grid-4up.portrait-grid-4up .card-item {
-          flex-shrink: 0;
-          transform: none;
+          transform: scale(0.82);
           transform-origin: center center;
         }
         ${doc.extraStyleCss || ''}
@@ -3098,6 +3115,13 @@ export default function App() {
   const [roundScores, setRoundScores] = useState<RoundScoresMap>({});
   const [roundScoreCriteriaDetails, setRoundScoreCriteriaDetails] = useState<RoundScoreCriteriaDetailsMap>({});
   const [checkIns, setCheckIns] = useState<CheckInsMap>({});
+  const [trophyCheckIns, setTrophyCheckIns] = useState<TrophyCheckInsMap>({});
+  const [visitorStats, setVisitorStats] = useState<VisitorStatsState>({
+    totalVisits: 0,
+    todayVisits: 0,
+    todayDate: '',
+    onlineCount: 0
+  });
   const [evalMeta, setEvalMeta] = useState<EvalMetaMap>(INITIAL_EVAL_META);
   const [absentRegs, setAbsentRegs] = useState<Record<string, boolean>>({});
   const [recusedJudges, setRecusedJudges] = useState<Record<string, Record<string, boolean>>>({});
@@ -3121,6 +3145,10 @@ export default function App() {
   const [dharmaModeByReg, setDharmaModeByReg] = useState<Record<string, 'sheet' | 'manual'>>({});
   const [dharmaAdminGradeRegId, setDharmaAdminGradeRegId] = useState<string | null>(null);
   const [isSavingDharmaGradeId, setIsSavingDharmaGradeId] = useState<string | null>(null);
+  const [dharmaOmrScannerOpen, setDharmaOmrScannerOpen] = useState<{
+    level: string;
+    targetRegId?: string | null;
+  } | null>(null);
 
   // ---------------- UI Filters & Modals ----------------
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -3165,7 +3193,10 @@ export default function App() {
   const [selectedSchoolFilter, setSelectedSchoolFilter] = useState<string>('all');
   const [adminCompManageId, setAdminCompManageId] = useState<string>(COMPETITIONS[0].id);
   const [adminCompManageLevel, setAdminCompManageLevel] = useState<string>('ทั้งหมด');
-  const [adminCompManageTab, setAdminCompManageTab] = useState<'sheets' | 'summary' | 'criteria' | 'cert-registry'>('sheets');
+  const [adminCompManageTab, setAdminCompManageTab] = useState<'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr'>('sheets');
+  const [dharmaManageLevel, setDharmaManageLevel] = useState<string>(
+    () => COMPETITIONS.find((c) => c.id === 'comp-7')?.levels[0] || ''
+  );
   const [regSummaryViewMode, setRegSummaryViewMode] = useState<'activity' | 'level'>('activity');
   const [regSummaryLevelFilter, setRegSummaryLevelFilter] = useState<string>('ทั้งหมด');
   const [regSummaryStatusFilter, setRegSummaryStatusFilter] = useState<'all' | 'has_pending' | 'complete' | 'empty'>('all');
@@ -3175,6 +3206,16 @@ export default function App() {
   const [compManageCheckinFilter, setCompManageCheckinFilter] = useState<'all' | 'checked_in' | 'pending' | 'absent'>('all');
   const [compManageCheckinSearch, setCompManageCheckinSearch] = useState<string>('');
   const [showQrCheckinModal, setShowQrCheckinModal] = useState<boolean>(false);
+  const [qrScannerMode, setQrScannerMode] = useState<'competition' | 'trophy'>('competition');
+  const [trophyFilterPeriod, setTrophyFilterPeriod] = useState<'all' | '1' | '2'>('all');
+  const [trophyFilterStatus, setTrophyFilterStatus] = useState<'all' | 'pending' | 'registered' | 'received'>('all');
+  const [trophyFilterComp, setTrophyFilterComp] = useState<string>('all');
+  const [trophySearch, setTrophySearch] = useState<string>('');
+  const [trophyShowUnscoredSlots, setTrophyShowUnscoredSlots] = useState<boolean>(false);
+  const [trophyUpdatingRegId, setTrophyUpdatingRegId] = useState<string | null>(null);
+  const [dharmaPrintMenuOpen, setDharmaPrintMenuOpen] = useState<boolean>(false);
+  const [dharmaScoreFilter, setDharmaScoreFilter] = useState<'all' | 'pending' | 'graded'>('all');
+  const dharmaPrintMenuRef = useRef<HTMLDivElement | null>(null);
   const [showJudgeQrLoginModal, setShowJudgeQrLoginModal] = useState<boolean>(false);
   const [pendingJudgeQrToken, setPendingJudgeQrToken] = useState<string | null>(null);
   const [adminJudgeQrViewId, setAdminJudgeQrViewId] = useState<string | null>(null);
@@ -3688,6 +3729,15 @@ export default function App() {
     }
     if (srv.checkIns && typeof srv.checkIns === 'object') {
       setCheckIns(srv.checkIns);
+    }
+    if (srv.trophyCheckIns && typeof srv.trophyCheckIns === 'object') {
+      setTrophyCheckIns(srv.trophyCheckIns as TrophyCheckInsMap);
+    }
+    if (srv.visitorStats && typeof srv.visitorStats === 'object') {
+      setVisitorStats((prev) => ({
+        ...prev,
+        ...(srv.visitorStats as Partial<VisitorStatsState>)
+      }));
     }
     if (srv.evalMeta && typeof srv.evalMeta === 'object') {
       setEvalMeta(srv.evalMeta);
@@ -4354,6 +4404,114 @@ export default function App() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!dharmaPrintMenuOpen) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (dharmaPrintMenuRef.current && !dharmaPrintMenuRef.current.contains(ev.target as Node)) {
+        setDharmaPrintMenuOpen(false);
+      }
+    };
+    const handleEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setDharmaPrintMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [dharmaPrintMenuOpen]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const getBangkokToday = () => {
+      try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'Asia/Bangkok',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        }).formatToParts(new Date());
+        const y = parts.find((p) => p.type === 'year')?.value || '';
+        const m = parts.find((p) => p.type === 'month')?.value || '';
+        const d = parts.find((p) => p.type === 'day')?.value || '';
+        if (y && m && d) return `${y}-${m}-${d}`;
+      } catch {
+        // fallback below
+      }
+      return new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    };
+    const getOrCreateVisitorId = () => {
+      const storageKey = 'mb_visitor_uid';
+      try {
+        const existing = localStorage.getItem(storageKey) || '';
+        if (/^[A-Za-z0-9_-]{12,80}$/.test(existing)) return existing;
+      } catch {
+        // ignore storage restrictions
+      }
+      const generated = `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      try {
+        localStorage.setItem(storageKey, generated);
+      } catch {
+        // ignore storage restrictions
+      }
+      return generated;
+    };
+    const visitorId = getOrCreateVisitorId();
+    const syncVisitor = async (shouldCheckDailyCount: boolean) => {
+      if (cancelled) return;
+      const todayStr = getBangkokToday();
+      let countVisit = false;
+      if (shouldCheckDailyCount) {
+        try {
+          const seenDate = sessionStorage.getItem('mb_visit_counted_date');
+          if (seenDate !== todayStr) {
+            countVisit = true;
+          }
+        } catch {
+          countVisit = true;
+        }
+      }
+      try {
+        const res = await appApiCall<{ visitorStats?: VisitorStatsState }>('/visitors/track', {
+          visitorId,
+          countVisit
+        });
+        if (!cancelled && res?.visitorStats) {
+          setVisitorStats(res.visitorStats);
+        }
+        if (countVisit) {
+          try {
+            sessionStorage.setItem('mb_visit_counted_date', todayStr);
+          } catch {
+            // ignore
+          }
+        }
+      } catch {
+        // ignore transient errors for background visitor stats
+      }
+    };
+    void syncVisitor(true);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncVisitor(false);
+      }
+    }, 120000);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void syncVisitor(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+
   React.useEffect(() => {
     if (!activeMenu || activeMenu.startsWith('login')) return;
     try {
@@ -4475,6 +4633,78 @@ export default function App() {
       allActiveCompleted: activeWithTeams > 0 && completedOrApprovedWithTeams >= activeWithTeams
     };
   }, [evalMeta, registrations]);
+
+  const globalTrophySchedule = useMemo(() => buildTop5TrophySchedule(COMPETITIONS), []);
+
+  const rankedEntryByRegId = useMemo(() => {
+    const map: Record<
+      string,
+      {
+        rankNum: number | null;
+        score: number;
+        hasScore: boolean;
+        isAbsent: boolean;
+        receiveOrder?: number;
+      }
+    > = {};
+    COMPETITIONS.forEach((comp) => {
+      comp.levels.forEach((lvl) => {
+        const list = buildCompetitionRankedList(
+          comp.id,
+          lvl,
+          registrations,
+          scores,
+          roundScores,
+          absentRegs,
+          recusedJudges,
+          judges
+        );
+        const normLvl = lvl.trim();
+        list.forEach((entry) => {
+          const ord =
+            entry.hasScore && entry.rankNum && entry.rankNum >= 1 && entry.rankNum <= 5
+              ? globalTrophySchedule.lookupByKey[`${comp.id}__${normLvl}__${entry.rankNum}`]
+              : undefined;
+          map[entry.reg.id] = {
+            rankNum: entry.rankNum,
+            score: entry.score,
+            hasScore: entry.hasScore,
+            isAbsent: entry.isAbsent,
+            receiveOrder: ord
+          };
+        });
+      });
+    });
+    return map;
+  }, [registrations, scores, roundScores, absentRegs, recusedJudges, judges, globalTrophySchedule]);
+
+  const handleTrophyAction = async (
+    regId: string,
+    status: 'registered' | 'received' | 'pending',
+    recipientName?: string
+  ): Promise<boolean> => {
+    setTrophyUpdatingRegId(regId);
+    try {
+      const payload: Record<string, unknown> = {
+        registrationId: regId,
+        status
+      };
+      if (recipientName !== undefined) {
+        payload.recipientName = recipientName;
+      }
+      const res = await appApiCall('/trophy/checkin', payload);
+      showToast(res.message || 'บันทึกสถานะเข้ารับโล่รางวัลเรียบร้อยแล้ว');
+      return true;
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะเข้ารับโล่รางวัลได้',
+        'error'
+      );
+      return false;
+    } finally {
+      setTrophyUpdatingRegId(null);
+    }
+  };
 
   useEffect(() => {
     if (authSession.role !== 'admin') {
@@ -4620,6 +4850,7 @@ export default function App() {
       { id: 'school-settings', baseLabel: 'ตั้งค่าข้อมูลโรงเรียน', icon: Settings, roles: ['school'] },
       { id: 'results', baseLabel: 'ประกาศผลคะแนน', icon: Trophy, roles: ['guest', 'admin', 'manager', 'judge'] },
       { id: 'competition-checkin', baseLabel: 'ลงทะเบียนเข้าร่วมแข่งขัน', icon: ClipboardCheck, roles: ['admin', 'manager', 'registrar'] },
+      { id: 'trophy-checkin', baseLabel: 'ลงทะเบียนเข้ารับโล่รางวัล', icon: Award, roles: ['admin', 'manager', 'registrar'] },
       { id: 'score-entry', baseLabel: 'บันทึกผลคะแนนการแข่งขัน', icon: Edit3, roles: ['admin', 'manager'] },
       { id: 'admin-competition-manage', baseLabel: 'การจัดการแข่งขัน', icon: FileText, roles: ['admin', 'manager'] },
       { id: 'admin-manage', baseLabel: 'จัดการระบบ (Admin)', icon: ShieldCheck, roles: ['admin'] },
@@ -5415,19 +5646,19 @@ export default function App() {
         );
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 100mm; height: 140mm; ${bgFallback} border: none; border-radius: 12px; padding: 5px 10px 5px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 3.5mm 4.5mm; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
             ${bgImgHtml}
             <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2.5px; text-align: center; padding: 1px 2px; flex-shrink: 0;">
               ${logoImgHtml}
-              <div style="font-size: 15.5px; font-weight: 800; color: #78350f; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
-              <div style="font-size: 11px; font-weight: 800; color: #b45309; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 11px; font-weight: 800; color: #92400e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 16px; font-weight: 800; color: #78350f; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
+              <div style="font-size: 11.2px; font-weight: 800; color: #b45309; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 11.2px; font-weight: 800; color: #92400e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
             <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
               <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; max-width: 100%;">
                 <div style="display: flex; justify-content: center; flex-shrink: 0;">
-                  <div style="width: 33mm; height: 40mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                  <div style="width: 34mm; height: 41mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                     ${
                       safePhoto
                         ? `<img src="${escapeHtml(safePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
@@ -5435,7 +5666,7 @@ export default function App() {
                     }
                   </div>
                 </div>
-                <div style="align-self: center; font-size: 13px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #d97706 0%, #b45309 100%); border: none; border-radius: 8px; padding: 2px 12px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #d97706 0%, #b45309 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
                   ${escapeHtml(st.name)}
                 </div>
               </div>
@@ -5452,11 +5683,11 @@ export default function App() {
             <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px; text-align: center; padding: 1px 0; flex-shrink: 0;">
               ${
                 qrDataUrl
-                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 16mm; height: 16mm; margin: 0 auto;" />`
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 16.5mm; height: 16.5mm; margin: 0 auto;" />`
                   : ''
               }
-              <div style="font-size: 10.8px; font-weight: 800; color: #78350f; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
-              <div style="font-size: 10.2px; font-weight: 800; color: #92400e; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
+              <div style="font-size: 11px; font-weight: 800; color: #78350f; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 10.4px; font-weight: 800; color: #92400e; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">กรุณาติดบัตรนี้ตลอดการแข่งขัน</div>
             </div>
           </div>
         `);
@@ -5466,15 +5697,15 @@ export default function App() {
     const isFourUp = layoutMode === '4-up';
     const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
     const res = openPrintableDocument(
-      `บัตรประจำตัวผู้เข้าแข่งขัน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.'})`,
+      `บัตรประจำตัวผู้เข้าแข่งขัน (${isFourUp ? '4 ใบ / 1 แผ่น A4 แนวตั้ง ขอบ 1.5 ซม.' : '1 ใบ / 1 หน้า 10.5×14.85 ซม.'})`,
       sheetBody,
-      isFourUp ? 'A4 portrait' : '100mm 140mm portrait'
+      isFourUp ? 'A4 portrait' : '105mm 148.5mm'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
 
   /**
-   * สร้างและพิมพ์/ดาวน์โหลด PDF บัตรประจำตัวครูผู้ฝึกสอน ขนาด 10 x 14 ซม. (100 x 140 มม.) แนวตั้ง
+   * สร้างและพิมพ์/ดาวน์โหลด PDF บัตรประจำตัวครูผู้ฝึกสอน ขนาด 10.5 x 14.85 ซม. (105 x 148.5 มม.) แนวตั้ง
    * รองรับโหมดพิมพ์ 4 ต่อ 1 บนกระดาษ A4 แนวตั้ง และโหมด 1 ต่อ 1
    */
   const handleDownloadCoachCardsPdf = (
@@ -5527,19 +5758,19 @@ export default function App() {
         );
 
         cardsHtml.push(`
-          <div class="card-item" style="width: 100mm; height: 140mm; ${bgFallback} border: none; border-radius: 12px; padding: 5px 10px 5px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
+          <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 3.5mm 4.5mm; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
             ${bgImgHtml}
             <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2.5px; text-align: center; padding: 1px 2px; flex-shrink: 0;">
               ${logoImgHtml}
-              <div style="font-size: 15.5px; font-weight: 800; color: #064e3b; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>
-              <div style="font-size: 11px; font-weight: 800; color: #047857; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 11px; font-weight: 800; color: #059669; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 16px; font-weight: 800; color: #064e3b; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>
+              <div style="font-size: 11.2px; font-weight: 800; color: #047857; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+              <div style="font-size: 11.2px; font-weight: 800; color: #059669; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
             </div>
 
             <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
               <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; max-width: 100%;">
                 <div style="display: flex; justify-content: center; flex-shrink: 0;">
-                  <div style="width: 33mm; height: 40mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                  <div style="width: 34mm; height: 41mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                     ${
                       coachPhoto
                         ? `<img src="${escapeHtml(coachPhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
@@ -5547,7 +5778,7 @@ export default function App() {
                     }
                   </div>
                 </div>
-                <div style="align-self: center; font-size: 13px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: none; border-radius: 8px; padding: 2px 12px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #059669 0%, #047857 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
                   ${escapeHtml(coachName)}
                 </div>
                 <div style="font-size: 11.2px; font-weight: 800; color: #064e3b; line-height: 1.3; text-align: center; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff; flex-shrink: 0;">
@@ -5567,10 +5798,10 @@ export default function App() {
             <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px; text-align: center; padding: 1px 0; flex-shrink: 0;">
               ${
                 qrDataUrl
-                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 16mm; height: 16mm; margin: 0 auto;" />`
+                  ? `<img src="${qrDataUrl}" alt="QR" style="display: block; width: 16.5mm; height: 16.5mm; margin: 0 auto;" />`
                   : ''
               }
-              <div style="font-size: 10.8px; font-weight: 800; color: #064e3b; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
+              <div style="font-size: 11px; font-weight: 800; color: #064e3b; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">รหัสทีม: <span data-keep-ascii="1">${escapeHtml(reg.id)}</span></div>
             </div>
           </div>
         `);
@@ -5580,9 +5811,9 @@ export default function App() {
     const isFourUp = layoutMode === '4-up';
     const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
     const res = openPrintableDocument(
-      `บัตรประจำตัวครูผู้ฝึกสอน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.'})`,
+      `บัตรประจำตัวครูผู้ฝึกสอน (${isFourUp ? '4 ใบ / 1 แผ่น A4 แนวตั้ง ขอบ 1.5 ซม.' : '1 ใบ / 1 หน้า 10.5×14.85 ซม.'})`,
       sheetBody,
-      isFourUp ? 'A4 portrait' : '100mm 140mm portrait'
+      isFourUp ? 'A4 portrait' : '105mm 148.5mm'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
@@ -5625,19 +5856,19 @@ export default function App() {
       );
 
       return `
-        <div class="card-item" style="width: 100mm; height: 140mm; ${bgFallback} border: none; border-radius: 12px; padding: 5px 10px 5px; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
+        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 3.5mm 4.5mm; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
           ${bgImgHtml}
           <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2.5px; text-align: center; padding: 1px 2px; flex-shrink: 0;">
             ${logoImgHtml}
-            <div style="font-size: 15.5px; font-weight: 800; color: #0c4a6e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>
-            <div style="font-size: 11px; font-weight: 800; color: #0369a1; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-            <div style="font-size: 11px; font-weight: 800; color: #0284c7; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+            <div style="font-size: 16px; font-weight: 800; color: #0c4a6e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>
+            <div style="font-size: 11.2px; font-weight: 800; color: #0369a1; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+            <div style="font-size: 11.2px; font-weight: 800; color: #0284c7; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
           </div>
 
           <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
             <div style="display: flex; flex-direction: column; align-items: center; gap: 2px; flex-shrink: 0; max-width: 100%;">
               <div style="display: flex; justify-content: center; flex-shrink: 0;">
-                <div style="width: 33mm; height: 40mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                <div style="width: 34mm; height: 41mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.78); display: flex; align-items: center; justify-content: center; overflow: hidden;">
                   ${
                     safeJudgePhoto
                       ? `<img src="${escapeHtml(safeJudgePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
@@ -5645,7 +5876,7 @@ export default function App() {
                   }
                 </div>
               </div>
-              <div style="align-self: center; font-size: 13px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%); border: none; border-radius: 8px; padding: 2px 12px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0284c7 0%, #1d4ed8 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
                 ${escapeHtml(jdg.name)}
               </div>
             </div>
@@ -5663,11 +5894,11 @@ export default function App() {
             qrDataUrl
               ? `<div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px; text-align: center; padding: 1px 0; flex-shrink: 0;">
                   <div style="background: rgba(255,255,255,0.96); border-radius: 6px; padding: 2px; box-shadow: 0 1px 4px rgba(15,23,42,0.12);">
-                    <img src="${qrDataUrl}" alt="QR เข้าสู่ระบบกรรมการ" style="display: block; width: 15.5mm; height: 15.5mm; margin: 0 auto;" />
+                    <img src="${qrDataUrl}" alt="QR เข้าสู่ระบบกรรมการ" style="display: block; width: 16mm; height: 16mm; margin: 0 auto;" />
                   </div>
-                  <div style="font-size: 9.6px; font-weight: 800; color: #0c4a6e; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)</div>
+                  <div style="font-size: 9.8px; font-weight: 800; color: #0c4a6e; line-height: 1.38; margin-top: 1px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">สแกน QR เข้าระบบกรรมการ (ใส่ PIN ยืนยัน)</div>
                 </div>`
-              : `<div style="position: relative; z-index: 1; text-align: center; font-size: 9.5px; font-weight: 700; color: #0369a1; line-height: 1.38; padding-top: 2px; text-shadow: 0 0 4px rgba(255,255,255,0.95); flex-shrink: 0;">คณะกรรมการตัดสินการแข่งขัน</div>`
+              : `<div style="position: relative; z-index: 1; text-align: center; font-size: 9.8px; font-weight: 700; color: #0369a1; line-height: 1.38; padding-top: 2px; text-shadow: 0 0 4px rgba(255,255,255,0.95); flex-shrink: 0;">คณะกรรมการตัดสินการแข่งขัน</div>`
           }
         </div>
       `;
@@ -5676,9 +5907,9 @@ export default function App() {
     const isFourUp = layoutMode === '4-up';
     const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
     const res = openPrintableDocument(
-      `บัตรประจำตัวกรรมการตัดสิน (${isFourUp ? 'พิมพ์ 4 ต่อ 1 แนวตั้ง (A4)' : '10 x 14 ซม.'})`,
+      `บัตรประจำตัวกรรมการตัดสิน (${isFourUp ? '4 ใบ / 1 แผ่น A4 แนวตั้ง ขอบ 1.5 ซม.' : '1 ใบ / 1 หน้า 10.5×14.85 ซม.'})`,
       sheetBody,
-      isFourUp ? 'A4 portrait' : '100mm 140mm portrait'
+      isFourUp ? 'A4 portrait' : '105mm 148.5mm'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
@@ -8185,53 +8416,71 @@ export default function App() {
 
   const handlePrintBlankDharmaAnswerSheet = (lvl: string, regItem?: RegistrationItem) => {
     const cfg = getResolvedDharmaConfig(lvl);
-    const labels = getDharmaChoiceLabels(cfg.choiceStyle);
-    const cols = cfg.questionCount <= 50 ? 2 : 4;
-    const rowsPerCol = Math.ceil(cfg.questionCount / cols);
     const sch = regItem ? schools.find((s) => s.id === regItem.schoolId) : null;
-    const studentsLine = regItem ? regItem.students.map((s) => escapeHtml(s.name)).join(', ') : '';
+    const studentsLine = regItem ? regItem.students.map((s) => s.name).filter(Boolean).join(', ') : '';
+    const html = buildDharmaOmrPrintableHtml({
+      questionCount: cfg.questionCount,
+      pointsPerQuestion: cfg.pointsPerQuestion,
+      choiceStyle: cfg.choiceStyle,
+      level: lvl,
+      eventTitle: EVENT_TITLE_TH,
+      schoolName: sch?.name,
+      studentsLine,
+      teamQrDataUrl: regItem ? getTeamQrDataUrl(regItem.id, 180) : undefined
+    });
+    const res = openPrintableDocument(`กระดาษคำตอบ OMR ${cfg.questionCount} ข้อ - ${lvl}`, html, 'A4 portrait');
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
 
-    const colTables = Array.from({ length: cols }, (_, cIdx) => {
-      const startQ = cIdx * rowsPerCol;
-      const endQ = Math.min(cfg.questionCount, startQ + rowsPerCol);
-      const trs: string[] = [];
-      for (let q = startQ; q < endQ; q += 1) {
-        const bubbleHtml = (['A', 'B', 'C', 'D'] as const)
-          .map(
-            (code) =>
-              `<span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:9999px;border:1.2px solid #334155;font-size:10.5px;font-weight:700;margin:0 2px;">${escapeHtml(labels[code])}</span>`
-          )
-          .join('');
-        trs.push(
-          `<tr><td style="padding:3px 4px;border:1px solid #cbd5e1;text-align:center;font-weight:700;width:28px;font-size:11px;background:#f8fafc;">${q + 1}</td><td style="padding:3px 4px;border:1px solid #cbd5e1;text-align:center;white-space:nowrap;">${bubbleHtml}</td></tr>`
+  const handlePrintAllDharmaTeamAnswerSheets = (targetLevel = 'ทั้งหมด') => {
+    const dharmaComp = COMPETITIONS.find((c) => c.id === 'comp-7');
+    if (!dharmaComp) return;
+    const levelsToPrint =
+      targetLevel === 'ทั้งหมด'
+        ? dharmaComp.levels
+        : dharmaComp.levels.filter((l) => l === targetLevel);
+
+    const sheetChunks: string[] = [];
+    levelsToPrint.forEach((lvl) => {
+      const cfg = getResolvedDharmaConfig(lvl);
+      const lvlRegs = registrations
+        .filter((r) => r.competitionId === 'comp-7' && r.level === lvl)
+        .slice()
+        .sort((a, b) => {
+          const sa = schools.find((s) => s.id === a.schoolId)?.name || '';
+          const sb = schools.find((s) => s.id === b.schoolId)?.name || '';
+          return sa.localeCompare(sb, 'th');
+        });
+
+      lvlRegs.forEach((reg) => {
+        const sch = schools.find((s) => s.id === reg.schoolId);
+        const studentsLine = reg.students.map((s) => s.name).filter(Boolean).join(', ');
+        sheetChunks.push(
+          buildDharmaOmrPrintableHtml({
+            questionCount: cfg.questionCount,
+            pointsPerQuestion: cfg.pointsPerQuestion,
+            choiceStyle: cfg.choiceStyle,
+            level: lvl,
+            eventTitle: EVENT_TITLE_TH,
+            schoolName: sch?.name,
+            studentsLine,
+            teamQrDataUrl: getTeamQrDataUrl(reg.id, 180)
+          })
         );
-      }
-      return `<table style="border-collapse:collapse;width:100%;"><thead><tr style="background:#e2e8f0;"><th style="padding:4px;border:1px solid #94a3b8;font-size:10.5px;">ข้อ</th><th style="padding:4px;border:1px solid #94a3b8;font-size:10.5px;">ตัวเลือก (${escapeHtml(labels.A)}-${escapeHtml(labels.D)})</th></tr></thead><tbody>${trs.join('')}</tbody></table>`;
+      });
     });
 
-    const html = `
-      <div style="width:210mm;min-height:297mm;padding:12mm 14mm;background:#fff;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;">
-        <div>
-          <div style="text-align:center;border-bottom:2px solid #0284c7;padding-bottom:8px;margin-bottom:10px;">
-            <div style="font-size:16px;font-weight:800;color:#0f172a;">กระดาษคำตอบ กิจกรรมตอบปัญหาธรรมะ (${cfg.questionCount} ข้อ)</div>
-            <div style="font-size:12.5px;font-weight:700;color:#334155;margin-top:2px;">${escapeHtml(EVENT_TITLE_TH)}</div>
-            <div style="font-size:11.5px;color:#475569;margin-top:2px;">ระดับชั้น: <strong>${escapeHtml(lvl)}</strong> • ข้อละ <strong>${cfg.pointsPerQuestion}</strong> คะแนน (เต็ม ${(cfg.questionCount * cfg.pointsPerQuestion).toFixed(2)} คะแนน)</div>
-          </div>
-          <div style="border:1px solid #94a3b8;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:11.5px;line-height:1.7;">
-            <div><strong>โรงเรียน:</strong> ${sch ? escapeHtml(sch.name) : '........................................................................................................................'}</div>
-            <div><strong>ผู้เข้าแข่งขัน:</strong> ${studentsLine || '......................................................................................................................'}</div>
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(${cols},minmax(0,1fr));gap:8px;align-items:start;">
-            ${colTables.join('')}
-          </div>
-        </div>
-        <div style="margin-top:14px;border-top:1px dashed #cbd5e1;padding-top:10px;display:flex;justify-content:space-between;font-size:11.5px;">
-          <div>คะแนนที่ได้: .................... / ${(cfg.questionCount * cfg.pointsPerQuestion).toFixed(2)} คะแนน</div>
-          <div>ลงชื่อผู้ตรวจ: ....................................................</div>
-        </div>
-      </div>
-    `;
-    const res = openPrintableDocument(`กระดาษคำตอบ ${cfg.questionCount} ข้อ - ${lvl}`, html, 'A4 portrait');
+    if (sheetChunks.length === 0) {
+      showToast('ไม่พบทีมผู้เข้าแข่งขันกิจกรรมตอบปัญหาธรรมะที่สมัครเข้าร่วมตามเงื่อนไขที่เลือก', 'error');
+      return;
+    }
+
+    const scopeLabel = targetLevel === 'ทั้งหมด' ? 'ทุกระดับชั้น' : targetLevel;
+    const res = openPrintableDocument(
+      `กระดาษคำตอบ OMR ทุกทีม (${scopeLabel} • ${sheetChunks.length} ทีม)`,
+      sheetChunks.join(''),
+      'A4 portrait'
+    );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
 
@@ -8593,6 +8842,42 @@ export default function App() {
             <div className="mt-4 pt-3 border-t border-slate-100 flex items-center gap-1.5 text-xs font-medium text-slate-600">
               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${registrationOpen ? 'bg-violet-500' : 'bg-rose-500'}`} />
               <span>ประกาศผลคะแนนแล้ว <strong className="text-slate-800">{approvedCount}</strong> กิจกรรม</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Website Visitor Statistics Bar */}
+        <div className="rounded-2xl bg-white border border-slate-200 px-5 py-3.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-slate-700">
+            <span className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+              <BarChart3 className="w-4 h-4" />
+            </span>
+            <div>
+              <div className="text-xs font-bold text-slate-800">สถิติผู้เข้าใช้งานเว็บไซต์</div>
+              <div className="text-[11px] text-slate-500">อัปเดตข้อมูลผู้เข้าชมระบบการแข่งขันแบบต่อเนื่อง</div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs sm:text-sm">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-slate-500 text-xs">เข้าชมสะสม:</span>
+              <span className="font-extrabold text-slate-900 tabular-nums">
+                {Number(visitorStats.totalVisits || 0).toLocaleString()}
+              </span>
+              <span className="text-xs text-slate-500">ครั้ง</span>
+            </div>
+            <div className="flex items-baseline gap-1.5 sm:pl-6 sm:border-l sm:border-slate-200">
+              <span className="text-slate-500 text-xs">เข้าชมวันนี้:</span>
+              <span className="font-extrabold text-amber-700 tabular-nums">
+                {Number(visitorStats.todayVisits || 0).toLocaleString()}
+              </span>
+              <span className="text-xs text-slate-500">ครั้ง</span>
+            </div>
+            <div className="flex items-baseline gap-1.5 sm:pl-6 sm:border-l sm:border-slate-200">
+              <span className="text-slate-500 text-xs">กำลังใช้งานขณะนี้:</span>
+              <span className="font-extrabold text-emerald-700 tabular-nums">
+                {Number(visitorStats.onlineCount || 0).toLocaleString()}
+              </span>
+              <span className="text-xs text-slate-500">คน</span>
             </div>
           </div>
         </div>
@@ -10690,7 +10975,7 @@ export default function App() {
             <div>
               <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
                 <IdCard className="w-6 h-6 text-orange-500" />
-                <span>พิมพ์บัตรผู้เข้าแข่งขัน (ขนาด 10 x 14 ซม. แนวตั้ง)</span>
+                <span>พิมพ์บัตรผู้เข้าแข่งขัน (ขนาด 10.5 × 14.85 ซม. แนวตั้ง)</span>
               </h2>
               <p className="text-sm text-slate-500 mt-1">
                 แสดงข้อมูลรายละเอียดผู้แข่งขัน กิจกรรม ระดับชั้น สถานที่ และเวลา {isSchool ? '(เฉพาะโรงเรียนตนเอง)' : ''}
@@ -10740,13 +11025,13 @@ export default function App() {
               onChange={(e) => setCardPrintLayout(e.target.value as '4-up' | '1-up')}
               className="rounded-xl border border-amber-300 px-3.5 py-2 text-sm bg-amber-50/70 font-semibold text-amber-900 outline-none"
             >
-              <option value="4-up">รูปแบบพิมพ์: 4 ต่อ 1 แนวตั้ง (A4 แนวตั้ง แผ่นละ 4 ใบ)</option>
-              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (ขนาด 10×14 ซม.)</option>
+              <option value="4-up">รูปแบบพิมพ์: 4 ใบ / 1 แผ่น A4 แนวตั้ง (ขอบ 1.5 ซม.)</option>
+              <option value="1-up">รูปแบบพิมพ์: 1 ใบ / 1 หน้า (ขนาดบัตร 10.5×14.85 ซม.)</option>
             </select>
           </div>
         </div>
 
-        {/* Preview of Portrait Student Cards (100mm x 140mm) */}
+        {/* Preview of Portrait Student Cards (105mm x 148.5mm) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 justify-items-center">
           {filteredRegs.flatMap((reg) => {
             const sch = schools.find((s) => s.id === reg.schoolId);
@@ -10763,7 +11048,7 @@ export default function App() {
               return (
               <div
                 key={`${reg.id}-${sIdx}`}
-                className="relative overflow-hidden w-[280px] min-h-[392px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-2.5 flex flex-col gap-1.5 shadow-md"
+                className="relative overflow-hidden w-[280px] min-h-[396px] rounded-2xl bg-gradient-to-b from-amber-50 via-white to-orange-50 p-2.5 flex flex-col gap-1.5 shadow-md"
               >
                 {safeStuBg && (
                   <img
@@ -10889,8 +11174,8 @@ export default function App() {
   };
 
   /**
-   * หน้าพิมพ์บัตรครูผู้ฝึกสอน ขนาด 10 x 14 ซม. (100 x 140 มม.) แนวตั้ง
-   * รองรับการกรองตามกิจกรรมและโรงเรียน การอัปโหลดรูปภาพนักเรียน การพิมพ์ 4 ต่อ 1 และดาวน์โหลด PDF
+   * หน้าพิมพ์บัตรครูผู้ฝึกสอน ขนาด 10.5 x 14.85 ซม. (105 x 148.5 มม.) แนวตั้ง
+   * รองรับการกรองตามกิจกรรมและโรงเรียน การอัปโหลดรูปภาพนักเรียน การพิมพ์ 4 ต่อ 1 บน A4 แนวตั้ง และดาวน์โหลด PDF
    */
   const renderCoachCardPage = () => {
     const isAdmin = authSession.role === 'admin';
@@ -10926,7 +11211,7 @@ export default function App() {
             <div>
               <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
                 <IdCard className="w-6 h-6 text-emerald-600" />
-                <span>พิมพ์บัตรครูผู้ฝึกสอน (ขนาด 10 x 14 ซม. แนวตั้ง)</span>
+                <span>พิมพ์บัตรครูผู้ฝึกสอน (ขนาด 10.5 × 14.85 ซม. แนวตั้ง)</span>
               </h2>
               <p className="text-sm text-slate-500 mt-1">
                 แสดงข้อมูลผู้แข่งขัน กิจกรรม ระดับชั้น สถานที่ และเวลา {isSchool ? '(เห็นข้อมูลเฉพาะโรงเรียนตนเองเท่านั้น)' : ''}
@@ -10982,13 +11267,13 @@ export default function App() {
               onChange={(e) => setCardPrintLayout(e.target.value as '4-up' | '1-up')}
               className="rounded-xl border border-emerald-300 px-3.5 py-2 text-sm bg-emerald-50/70 font-semibold text-emerald-900 outline-none"
             >
-              <option value="4-up">รูปแบบพิมพ์: 4 ต่อ 1 แนวตั้ง (A4 แนวตั้ง แผ่นละ 4 ใบ)</option>
-              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (ขนาด 10×14 ซม.)</option>
+              <option value="4-up">รูปแบบพิมพ์: 4 ใบ / 1 แผ่น A4 แนวตั้ง (ขอบ 1.5 ซม.)</option>
+              <option value="1-up">รูปแบบพิมพ์: 1 ใบ / 1 หน้า (ขนาดบัตร 10.5×14.85 ซม.)</option>
             </select>
           </div>
         </div>
 
-        {/* Preview of Portrait Coach Cards (100mm x 140mm) */}
+        {/* Preview of Portrait Coach Cards (105mm x 148.5mm) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 justify-items-center">
           {filteredRegs.flatMap((reg) => {
             const sch = schools.find((s) => s.id === reg.schoolId);
@@ -11007,7 +11292,7 @@ export default function App() {
               return (
                 <div
                   key={`${reg.id}-coach-${cIdx}`}
-                  className="relative overflow-hidden w-[280px] min-h-[392px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-2.5 flex flex-col gap-1.5 shadow-md"
+                  className="relative overflow-hidden w-[280px] min-h-[396px] rounded-2xl bg-gradient-to-b from-emerald-50 via-white to-teal-50 p-2.5 flex flex-col gap-1.5 shadow-md"
                 >
                   {safeCoachBg && (
                     <img
@@ -11165,7 +11450,7 @@ export default function App() {
           <div>
             <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2">
               <IdCard className="w-6 h-6 text-sky-600" />
-              <span>พิมพ์บัตรกรรมการตัดสิน (10 x 14 ซม. แนวตั้ง)</span>
+              <span>พิมพ์บัตรกรรมการตัดสิน (ขนาด 10.5 × 14.85 ซม. แนวตั้ง)</span>
             </h2>
             <p className="text-sm text-slate-500 mt-1">
               แยกเป็นกิจกรรม และสามารถดาวน์โหลดเป็นไฟล์ PDF ได้ทันที
@@ -11191,8 +11476,8 @@ export default function App() {
               onChange={(e) => setCardPrintLayout(e.target.value as '4-up' | '1-up')}
               className="rounded-xl border border-sky-300 px-3 py-2 text-sm bg-sky-50/70 font-semibold text-sky-900 outline-none"
             >
-              <option value="4-up">รูปแบบพิมพ์: 4 ต่อ 1 แนวตั้ง (A4 แนวตั้ง แผ่นละ 4 ใบ)</option>
-              <option value="1-up">รูปแบบพิมพ์: 1 ต่อ 1 (10×14 ซม.)</option>
+              <option value="4-up">รูปแบบพิมพ์: 4 ใบ / 1 แผ่น A4 แนวตั้ง (ขอบ 1.5 ซม.)</option>
+              <option value="1-up">รูปแบบพิมพ์: 1 ใบ / 1 หน้า (ขนาดบัตร 10.5×14.85 ซม.)</option>
             </select>
             <button
               onClick={() => handleDownloadJudgeCardsPdf(visibleJudges, cardPrintLayout)}
@@ -11219,7 +11504,7 @@ export default function App() {
             return (
               <div
                 key={jdg.id}
-                className="relative overflow-hidden w-[280px] min-h-[392px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-2.5 flex flex-col gap-1.5 shadow-md"
+                className="relative overflow-hidden w-[280px] min-h-[396px] rounded-2xl bg-gradient-to-b from-sky-50 via-white to-indigo-50 p-2.5 flex flex-col gap-1.5 shadow-md"
               >
                 {safeJudgeBg && (
                   <img
@@ -13852,17 +14137,37 @@ export default function App() {
                     )}
                   </td>
                   <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                    {isCatApproved ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>อนุมัติผลแล้ว</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
-                        <Clock className="w-3 h-3" />
-                        <span>จองลำดับเข้ารับแล้ว</span>
-                      </span>
-                    )}
+                    {(() => {
+                      const tRec = winner ? trophyCheckIns[winner.reg.id] : undefined;
+                      const isRec = Boolean(tRec && tRec.status === 'received');
+                      const isReg = Boolean(tRec && (tRec.status === 'registered' || isRec || tRec.checkedIn));
+                      return (
+                        <div className="inline-flex flex-col items-center gap-1">
+                          {isCatApproved ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>อนุมัติผลแล้ว</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                              <Clock className="w-3 h-3" />
+                              <span>จองลำดับเข้ารับแล้ว</span>
+                            </span>
+                          )}
+                          {winner && (isRec || isReg) && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                                isRec
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  : 'bg-sky-100 text-sky-800 border-sky-300'
+                              }`}
+                            >
+                              {isRec ? 'มอบโล่แล้ว' : 'ลงทะเบียนรับโล่แล้ว'}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </td>
                 </tr>
               );
@@ -13884,14 +14189,27 @@ export default function App() {
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {isAdminOrManager && (
-                      <button
-                        type="button"
-                        onClick={handlePrintTop5TrophyReport}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-xs cursor-pointer"
-                      >
-                        <Printer className="w-4 h-4" />
-                        <span>พิมพ์ใบประกาศผลลำดับ 1–5</span>
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrophyOrderModalOpen(false);
+                            handleSelectMenu('trophy-checkin');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-white hover:bg-amber-50 text-amber-800 px-3.5 py-2 text-xs font-bold cursor-pointer"
+                        >
+                          <QrCode className="w-4 h-4" />
+                          <span>เปิดระบบลงทะเบียนรับโล่</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handlePrintTop5TrophyReport}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-3.5 py-2 text-xs font-bold shadow-xs cursor-pointer"
+                        >
+                          <Printer className="w-4 h-4" />
+                          <span>พิมพ์ใบประกาศผลลำดับ 1–5</span>
+                        </button>
+                      </>
                     )}
                     <button
                       type="button"
@@ -14318,7 +14636,10 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowQrCheckinModal(true)}
+                onClick={() => {
+                  setQrScannerMode('competition');
+                  setShowQrCheckinModal(true);
+                }}
                 className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:opacity-95 text-white px-4 py-2.5 text-xs sm:text-sm font-bold shadow-md transition cursor-pointer"
               >
                 <QrCode className="w-4 h-4" />
@@ -15115,6 +15436,406 @@ export default function App() {
                               <span>ถอนทีม</span>
                             </button>
                           </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderTrophyCheckinPage = () => {
+    if (
+      authSession.role !== 'admin' &&
+      authSession.role !== 'manager' &&
+      authSession.role !== 'registrar'
+    ) {
+      return (
+        <div className="rounded-2xl bg-white p-8 text-center border border-slate-100 space-y-3">
+          <ShieldCheck className="w-8 h-8 text-rose-500 mx-auto" />
+          <div className="font-bold text-slate-800">
+            เมนูนี้สำหรับผู้ดูแลระบบ ผู้จัดการแข่งขัน หรือเจ้าหน้าที่ลงทะเบียนเท่านั้น
+          </div>
+        </div>
+      );
+    }
+
+    const rankedByCatAndRank: Record<
+      string,
+      ReturnType<typeof buildCompetitionRankedList>[number] | undefined
+    > = {};
+    COMPETITIONS.forEach((comp) => {
+      comp.levels.forEach((lvl) => {
+        const list = buildCompetitionRankedList(
+          comp.id,
+          lvl,
+          registrations,
+          scores,
+          roundScores,
+          absentRegs,
+          recusedJudges,
+          judges
+        );
+        const normLvl = lvl.trim();
+        list.forEach((entry) => {
+          if (!entry.isAbsent && entry.hasScore && entry.rankNum && entry.rankNum >= 1 && entry.rankNum <= 5) {
+            rankedByCatAndRank[`${comp.id}__${normLvl}__${entry.rankNum}`] = entry;
+          }
+        });
+      });
+    });
+
+    const slotRows = globalTrophySchedule.slots.map((slot) => {
+      const winner =
+        rankedByCatAndRank[`${slot.comp.id}__${slot.level.trim()}__${slot.rankNum}`] || null;
+      const reg = winner?.reg || null;
+      const sch = reg ? schools.find((s) => s.id === reg.schoolId) : null;
+      const schoolName = sch?.name || '-';
+      const studentNames = reg
+        ? reg.students.map((s) => s.name).filter(Boolean).join(', ') || '-'
+        : '-';
+      const tRec = reg ? trophyCheckIns[reg.id] : undefined;
+      const status: 'pending' | 'registered' | 'received' = !reg || !tRec
+        ? 'pending'
+        : tRec.status === 'received'
+        ? 'received'
+        : 'registered';
+      const isCatApproved = Boolean(
+        evalMeta[`${slot.comp.id}__${slot.level.trim()}`]?.approved ||
+          evalMeta[`${slot.comp.id}__${slot.level}`]?.approved
+      );
+      return {
+        slot,
+        winner,
+        reg,
+        schoolName,
+        studentNames,
+        tRec,
+        status,
+        isCatApproved,
+        awardLabel: getRankAwardLabel(slot.rankNum, false, true, 'ลำดับที่')
+      };
+    });
+
+    const qualifiedRows = slotRows.filter((item) => Boolean(item.reg));
+    const registeredOrReceivedCount = qualifiedRows.filter(
+      (item) => item.status === 'registered' || item.status === 'received'
+    ).length;
+    const receivedCount = qualifiedRows.filter((item) => item.status === 'received').length;
+    const registeredOnlyCount = qualifiedRows.filter((item) => item.status === 'registered').length;
+    const pendingCount = Math.max(0, qualifiedRows.length - registeredOrReceivedCount);
+
+    const searchQ = trophySearch.trim().toLowerCase();
+    const filteredRows = slotRows.filter((item) => {
+      if (!trophyShowUnscoredSlots && !item.reg) return false;
+      if (trophyFilterPeriod !== 'all' && String(item.slot.period) !== trophyFilterPeriod) {
+        return false;
+      }
+      if (trophyFilterComp !== 'all' && item.slot.comp.id !== trophyFilterComp) {
+        return false;
+      }
+      if (trophyFilterStatus !== 'all') {
+        if (!item.reg) return false;
+        if (trophyFilterStatus === 'registered') {
+          if (item.status !== 'registered' && item.status !== 'received') return false;
+        } else if (item.status !== trophyFilterStatus) {
+          return false;
+        }
+      }
+      if (searchQ) {
+        const hay = [
+          String(item.slot.receiveOrder),
+          item.slot.comp.name,
+          item.slot.level,
+          item.awardLabel,
+          item.reg?.id || '',
+          item.reg ? item.schoolName : '',
+          item.reg ? item.studentNames : '',
+          item.tRec?.recipientName || ''
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(searchQ)) return false;
+      }
+      return true;
+    });
+
+    return (
+      <div className="space-y-5">
+        {/* Page Header */}
+        <div className="rounded-2xl bg-white p-5 sm:p-6 border border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2.5">
+              <Award className="w-6 h-6 text-amber-600 shrink-0" />
+              <span>ลงทะเบียนเข้ารับโล่รางวัลออนไลน์ (สแกน QR รหัสทีม)</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500">
+              สแกน QR Code จากบัตรประจำตัวหรือเอกสารทีมเพื่อตรวจสิทธิ์อันดับที่ 1–5 ตรวจสอบคิวเข้ารับโล่บนเวที และบันทึกสถานะการรับมอบ
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setQrScannerMode('trophy');
+                setShowQrCheckinModal(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2.5 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+            >
+              <QrCode className="w-4 h-4" />
+              <span>สแกน QR รหัสทีมเข้ารับโล่</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Summary KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="rounded-2xl bg-white border border-slate-200 p-4">
+            <div className="text-xs font-semibold text-slate-500">ทีมที่ติดอันดับ 1–5 ทั้งหมด</div>
+            <div className="mt-1.5 text-2xl font-extrabold text-slate-900 tabular-nums">
+              {qualifiedRows.length}
+              <span className="ml-1.5 text-xs font-medium text-slate-400">
+                / {globalTrophySchedule.totalReservedCount} ลำดับ
+              </span>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white border border-slate-200 p-4">
+            <div className="text-xs font-semibold text-slate-500">รอลงทะเบียนรับโล่</div>
+            <div className="mt-1.5 text-2xl font-extrabold text-amber-700 tabular-nums">
+              {pendingCount}
+              <span className="ml-1.5 text-xs font-medium text-slate-500">ทีม</span>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white border border-slate-200 p-4">
+            <div className="text-xs font-semibold text-slate-500">ลงทะเบียนรายงานตัวแล้ว</div>
+            <div className="mt-1.5 text-2xl font-extrabold text-sky-700 tabular-nums">
+              {registeredOrReceivedCount}
+              <span className="ml-1.5 text-xs font-medium text-slate-500">
+                ทีม {registeredOnlyCount > 0 ? `(รอรับบนเวที ${registeredOnlyCount})` : ''}
+              </span>
+            </div>
+          </div>
+          <div className="rounded-2xl bg-white border border-slate-200 p-4">
+            <div className="text-xs font-semibold text-slate-500">มอบโล่รางวัลเรียบร้อย</div>
+            <div className="mt-1.5 text-2xl font-extrabold text-emerald-700 tabular-nums">
+              {receivedCount}
+              <span className="ml-1.5 text-xs font-medium text-slate-500">ทีม</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Filter & Table Card */}
+        <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
+          <div className="p-4 sm:p-5 border-b border-slate-100 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={trophySearch}
+                  onChange={(e) => setTrophySearch(e.target.value)}
+                  placeholder="ค้นหารหัสทีม / โรงเรียน / นักเรียน / ลำดับคิว..."
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white pl-9 pr-3 py-2 text-xs sm:text-sm outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <select
+                value={trophyFilterComp}
+                onChange={(e) => setTrophyFilterComp(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs sm:text-sm outline-none focus:border-amber-500 cursor-pointer"
+              >
+                <option value="all">กิจกรรม: ทั้งหมด (10 กิจกรรม)</option>
+                {COMPETITIONS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={trophyFilterPeriod}
+                onChange={(e) => setTrophyFilterPeriod(e.target.value as 'all' | '1' | '2')}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs sm:text-sm outline-none focus:border-amber-500 cursor-pointer"
+              >
+                <option value="all">ช่วงพิธีรับโล่: ทั้งหมด</option>
+                <option value="1">ช่วงที่ 1 : ชนะเลิศ 5 กิจกรรมหลัก (1–15)</option>
+                <option value="2">ช่วงที่ 2 : ลำดับที่เหลือ (16–{globalTrophySchedule.totalReservedCount})</option>
+              </select>
+
+              <select
+                value={trophyFilterStatus}
+                onChange={(e) =>
+                  setTrophyFilterStatus(e.target.value as 'all' | 'pending' | 'registered' | 'received')
+                }
+                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs sm:text-sm outline-none focus:border-amber-500 cursor-pointer"
+              >
+                <option value="all">สถานะรับโล่: ทั้งหมด</option>
+                <option value="pending">รอลงทะเบียนรับโล่</option>
+                <option value="registered">ลงทะเบียนรับโล่แล้ว (รวมมอบแล้ว)</option>
+                <option value="received">มอบโล่รางวัลเรียบร้อย</option>
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={trophyShowUnscoredSlots}
+                  onChange={(e) => setTrophyShowUnscoredSlots(e.target.checked)}
+                  className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                />
+                <span>แสดงช่องลำดับที่ยังรอผลคะแนน (สำรองล่วงหน้าทั้งหมด {globalTrophySchedule.totalReservedCount} ลำดับ)</span>
+              </label>
+              <span className="tabular-nums text-slate-500">
+                แสดงผล <strong>{filteredRows.length}</strong> รายการ
+              </span>
+            </div>
+          </div>
+
+          {filteredRows.length === 0 ? (
+            <div className="p-10 text-center text-sm text-slate-400">
+              ไม่พบรายการผู้มีสิทธิ์เข้ารับโล่ตามเงื่อนไขที่เลือก
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-700 border-b border-slate-200 text-[11px] uppercase tracking-wide">
+                    <th className="py-3 px-3 text-center whitespace-nowrap">คิวรับโล่</th>
+                    <th className="py-3 px-3 min-w-[200px]">กิจกรรม / ระดับชั้น</th>
+                    <th className="py-3 px-3 whitespace-nowrap">รางวัล</th>
+                    <th className="py-3 px-3 min-w-[220px]">โรงเรียน / ผู้เข้าแข่งขัน</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">คะแนน</th>
+                    <th className="py-3 px-3 text-center whitespace-nowrap">สถานะรับโล่</th>
+                    <th className="py-3 px-3 text-right whitespace-nowrap">จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRows.map(({ slot, winner, reg, schoolName, studentNames, tRec, status, isCatApproved, awardLabel }) => {
+                    const isUpdating = Boolean(reg && trophyUpdatingRegId === reg.id);
+                    return (
+                      <tr
+                        key={slot.receiveOrder}
+                        className={
+                          status === 'received'
+                            ? 'bg-emerald-50/30 hover:bg-emerald-50/50'
+                            : status === 'registered'
+                            ? 'bg-sky-50/30 hover:bg-sky-50/50'
+                            : 'hover:bg-slate-50/80'
+                        }
+                      >
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
+                          <div className="font-extrabold text-amber-800 tabular-nums text-sm">
+                            #{slot.receiveOrder}
+                          </div>
+                          <div className="text-[10px] text-slate-400">ช่วงที่ {slot.period}</div>
+                        </td>
+                        <td className="py-3 px-3">
+                          <div className="font-bold text-slate-800 text-xs sm:text-sm">{slot.comp.name}</div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {slot.level}
+                            {!isCatApproved && reg ? ' · รออนุมัติผล' : ''}
+                          </div>
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                              slot.rankNum === 1
+                                ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                : slot.rankNum <= 3
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-slate-50 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {awardLabel}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3">
+                          {reg && winner ? (
+                            <div className="space-y-0.5">
+                              <div className="font-bold text-slate-900 text-xs sm:text-sm">
+                                {schoolName}
+                              </div>
+                              <div className="text-[11px] text-slate-600">
+                                {studentNames || '-'}
+                                <span className="ml-1.5 text-slate-400 tabular-nums">({reg.id})</span>
+                              </div>
+                              {tRec?.recipientName && (
+                                <div className="text-[11px] font-semibold text-sky-700">
+                                  ผู้รับมอบ: {tRec.recipientName}
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-xs text-slate-400 italic">ยังไม่มีผลคะแนนในอันดับนี้</span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right font-bold tabular-nums whitespace-nowrap text-slate-800">
+                          {winner ? winner.score.toFixed(2) : '-'}
+                        </td>
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
+                          {!reg ? (
+                            <span className="text-[11px] text-slate-400">-</span>
+                          ) : status === 'received' ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>มอบโล่แล้ว</span>
+                            </span>
+                          ) : status === 'registered' ? (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 text-sky-800 border border-sky-200 px-2.5 py-0.5 text-[11px] font-bold">
+                              <UserCheck className="w-3 h-3" />
+                              <span>ลงทะเบียนแล้ว</span>
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold">
+                              <Clock className="w-3 h-3" />
+                              <span>รอลงทะเบียน</span>
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                          {reg ? (
+                            <div className="inline-flex flex-wrap justify-end gap-1.5">
+                              {status === 'pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => void handleTrophyAction(reg.id, 'registered')}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
+                                >
+                                  <UserCheck className="w-3.5 h-3.5" />
+                                  <span>ลงทะเบียน</span>
+                                </button>
+                              )}
+                              {status !== 'received' && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => void handleTrophyAction(reg.id, 'received')}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
+                                >
+                                  <Award className="w-3.5 h-3.5" />
+                                  <span>มอบโล่แล้ว</span>
+                                </button>
+                              )}
+                              {status !== 'pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isUpdating}
+                                  onClick={() => void handleTrophyAction(reg.id, 'pending')}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 px-2.5 py-1.5 text-[11px] font-bold cursor-pointer"
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>ยกเลิก</span>
+                                </button>
+                              )}
+                            </div>
+                          ) : null}
                         </td>
                       </tr>
                     );
@@ -17022,6 +17743,335 @@ export default function App() {
             </div>
           );
         })()}
+
+        {/* Sub-menu: กระดาษคำตอบและเฉลยข้อสอบ (กิจกรรมตอบปัญหาธรรมะ) */}
+        {adminCompManageTab === 'dharma-omr' && (() => {
+          const dharmaComp = COMPETITIONS.find((c) => c.id === 'comp-7');
+          if (!dharmaComp) return null;
+          const resolvedDharmaLevel = dharmaComp.levels.includes(dharmaManageLevel)
+            ? dharmaManageLevel
+            : dharmaComp.levels[0];
+          const dharmaCfg = getResolvedDharmaConfig(resolvedDharmaLevel);
+          const dharmaKeyCount = dharmaCfg.answerKey.filter(Boolean).length;
+          const dharmaMeta = evalMeta[`comp-7__${resolvedDharmaLevel}`] || { status: 'pending', approved: false };
+          const isDharmaApproved = Boolean(dharmaMeta.approved);
+          const lvlRegs = registrations.filter(
+            (r) => r.competitionId === 'comp-7' && String(r.level || '').trim() === resolvedDharmaLevel.trim()
+          );
+          const activeLvlRegs = lvlRegs.filter((r) => !absentRegs[r.id]);
+          const absentLvlCount = lvlRegs.length - activeLvlRegs.length;
+          const gradedLvlCount = activeLvlRegs.filter((r) => {
+            const hasSheet = Boolean(dharmaQuizSheets[r.id]);
+            const hasDirect = Object.values(scores[r.id] || {}).some(
+              (v) => typeof v === 'number' && !Number.isNaN(v)
+            );
+            return hasSheet || hasDirect;
+          }).length;
+          const visibleDharmaRegs = activeLvlRegs.filter((r) => {
+            const hasSheet = Boolean(dharmaQuizSheets[r.id]);
+            const hasDirect = Object.values(scores[r.id] || {}).some(
+              (v) => typeof v === 'number' && !Number.isNaN(v)
+            );
+            const isGraded = hasSheet || hasDirect;
+            if (dharmaScoreFilter === 'pending') return !isGraded;
+            if (dharmaScoreFilter === 'graded') return isGraded;
+            return true;
+          });
+
+          return (
+            <div className="space-y-5">
+              {/* Control & Toolbar Card */}
+              <div className="rounded-2xl bg-white border border-slate-200 p-4 sm:p-5 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+                  <div className="flex flex-wrap items-center gap-3 min-w-0">
+                    <div className="min-w-[210px]">
+                      <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                        เลือกระดับชั้น ({dharmaComp.name})
+                      </label>
+                      <select
+                        value={resolvedDharmaLevel}
+                        onChange={(e) => {
+                          setDharmaManageLevel(e.target.value);
+                          setDharmaPrintMenuOpen(false);
+                        }}
+                        className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs sm:text-sm font-semibold bg-slate-50 outline-none focus:border-amber-500 cursor-pointer"
+                      >
+                        {dharmaComp.levels.map((lvl) => (
+                          <option key={lvl} value={lvl}>
+                            {lvl}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isDharmaApproved}
+                      onClick={() => openDharmaConfigModal(resolvedDharmaLevel)}
+                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition whitespace-nowrap ${
+                        isDharmaApproved
+                          ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed'
+                          : 'bg-white border-slate-200 hover:bg-slate-50 text-slate-800 cursor-pointer'
+                      }`}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-sky-600" />
+                      <span>ตั้งค่าและเฉลย ({dharmaCfg.questionCount} ข้อ)</span>
+                    </button>
+
+                    <div ref={dharmaPrintMenuRef} className="relative">
+                      <button
+                        type="button"
+                        aria-expanded={dharmaPrintMenuOpen}
+                        onClick={() => setDharmaPrintMenuOpen((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 px-3.5 py-2 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-amber-600" />
+                        <span>พิมพ์กระดาษคำตอบ</span>
+                        <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${dharmaPrintMenuOpen ? 'rotate-180' : ''}`} />
+                      </button>
+                      {dharmaPrintMenuOpen && (
+                        <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-white border border-slate-200 shadow-lg py-1.5 z-30">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDharmaPrintMenuOpen(false);
+                              handlePrintAllDharmaTeamAnswerSheets(resolvedDharmaLevel);
+                            }}
+                            className="w-full text-left px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span>พิมพ์ทุกทีมในระดับนี้</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDharmaPrintMenuOpen(false);
+                              handlePrintAllDharmaTeamAnswerSheets('ทั้งหมด');
+                            }}
+                            className="w-full text-left px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Printer className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span>พิมพ์ทุกทีม (ทุกระดับชั้น)</span>
+                          </button>
+                          <div className="my-1 border-t border-slate-100" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDharmaPrintMenuOpen(false);
+                              handlePrintBlankDharmaAnswerSheet(resolvedDharmaLevel);
+                            }}
+                            className="w-full text-left px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                            <span>พิมพ์กระดาษคำตอบเปล่า</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {!isDharmaApproved && (
+                      <button
+                        type="button"
+                        onClick={() => setDharmaOmrScannerOpen({ level: resolvedDharmaLevel, targetRegId: null })}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold shadow-2xs transition cursor-pointer whitespace-nowrap"
+                      >
+                        <ScanLine className="w-3.5 h-3.5" />
+                        <span>สแกนตรวจ OMR</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Single-line clean metrics strip */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-500">รูปแบบกระดาษคำตอบ</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-slate-900 tabular-nums">
+                      {dharmaCfg.questionCount} ข้อ · {dharmaCfg.pointsPerQuestion} คะแนน/ข้อ
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-500">เฉลยคำตอบที่บันทึกแล้ว</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-sky-700 tabular-nums">
+                      {dharmaKeyCount} / {dharmaCfg.questionCount} ข้อ
+                      <span className="ml-1.5 text-xs font-medium text-slate-400">
+                        ({dharmaCfg.choiceStyle === 'num' ? '1–4' : 'ก–ง'})
+                      </span>
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-500">ความคืบหน้าตรวจข้อสอบ</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-emerald-700 tabular-nums">
+                      {gradedLvlCount} / {activeLvlRegs.length} ทีม
+                      {absentLvlCount > 0 && (
+                        <span className="ml-1.5 text-xs font-medium text-rose-600">
+                          (ไม่เข้าร่วม {absentLvlCount})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-500">สถานะระดับชั้นนี้</div>
+                    <div className="mt-0.5 text-sm font-extrabold text-slate-800">
+                      {isDharmaApproved ? (
+                        <span className="text-emerald-700">อนุมัติผลแล้ว (ล็อก)</span>
+                      ) : (
+                        <span className="text-amber-700">เปิดแก้ไขและตรวจข้อสอบ</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Team Answer Sheets & Online Grading List */}
+              <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
+                <div className="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs sm:text-sm font-bold text-slate-800">
+                    รายชื่อทีมผู้เข้าแข่งขัน — {resolvedDharmaLevel}
+                  </div>
+                  {activeLvlRegs.length > 0 && (
+                    <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setDharmaScoreFilter('all')}
+                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                          dharmaScoreFilter === 'all'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        ทั้งหมด ({activeLvlRegs.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDharmaScoreFilter('pending')}
+                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                          dharmaScoreFilter === 'pending'
+                            ? 'bg-white text-amber-800 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        รอตรวจ ({Math.max(0, activeLvlRegs.length - gradedLvlCount)})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDharmaScoreFilter('graded')}
+                        className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                          dharmaScoreFilter === 'graded'
+                            ? 'bg-white text-emerald-800 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        ตรวจแล้ว ({gradedLvlCount})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {activeLvlRegs.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-slate-400">
+                    ยังไม่มีทีมผู้เข้าแข่งขันระดับชั้นนี้
+                  </div>
+                ) : visibleDharmaRegs.length === 0 ? (
+                  <div className="p-8 text-center text-sm text-slate-400">
+                    ไม่พบทีมในสถานะที่เลือก
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                          <th className="py-2.5 px-3 w-12 text-center">ที่</th>
+                          <th className="py-2.5 px-3 min-w-[200px]">โรงเรียน / ผู้เข้าแข่งขัน</th>
+                          <th className="py-2.5 px-3 min-w-[170px]">สถานะตรวจข้อสอบ</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">คะแนน</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">พิมพ์ / ตรวจกระดาษคำตอบ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {visibleDharmaRegs.map((reg, idx) => {
+                          const sch = schools.find((s) => s.id === reg.schoolId);
+                          const dharmaSheet = dharmaQuizSheets[reg.id];
+                          const directEntries = Object.entries(scores[reg.id] || {}).filter(
+                            ([, val]) => typeof val === 'number' && !Number.isNaN(val)
+                          );
+                          const directScoreVal = directEntries.length > 0 ? Number(directEntries[0][1]) : null;
+                          const directJudgeName =
+                            directEntries.length > 0
+                              ? judges.find((j) => j.id === directEntries[0][0])?.name ||
+                                (directEntries[0][0] === 'admin' || directEntries[0][0] === '__direct__'
+                                  ? 'ผู้ดูแลระบบ'
+                                  : directEntries[0][0])
+                              : '';
+                          const scoreVal = dharmaSheet ? dharmaSheet.score : directScoreVal;
+
+                          return (
+                            <tr key={reg.id} className="hover:bg-slate-50/70">
+                              <td className="py-3 px-3 text-center font-bold text-slate-600 tabular-nums">
+                                {idx + 1}
+                              </td>
+                              <td className="py-3 px-3">
+                                <div className="font-bold text-slate-900">{sch?.name || '-'}</div>
+                                <div className="text-xs text-slate-600 mt-0.5">
+                                  {reg.students.map((s) => s.name).join(', ') || '-'}
+                                  <span className="ml-1.5 text-slate-400 tabular-nums">({reg.id})</span>
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 text-xs">
+                                {dharmaSheet ? (
+                                  <div className="space-y-0.5">
+                                    <div className="font-bold text-emerald-700 tabular-nums">
+                                      ตรวจกระดาษคำตอบ · {dharmaSheet.correctCount}/{dharmaSheet.totalQuestions} ข้อ
+                                    </div>
+                                    <div className="text-[11px] text-slate-500">
+                                      โดย {dharmaSheet.gradedByName}
+                                    </div>
+                                  </div>
+                                ) : directScoreVal !== null ? (
+                                  <div className="space-y-0.5">
+                                    <div className="font-bold text-sky-700">กรอกคะแนนปกติ</div>
+                                    <div className="text-[11px] text-slate-500">โดย {directJudgeName}</div>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">รอตรวจ / กรอกคะแนน</span>
+                                )}
+                              </td>
+                              <td className="py-3 px-3 text-right font-extrabold text-emerald-700 tabular-nums">
+                                {scoreVal !== null && !Number.isNaN(scoreVal) ? scoreVal.toFixed(2) : '-'}
+                              </td>
+                              <td className="py-3 px-3 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintBlankDharmaAnswerSheet(resolvedDharmaLevel, reg)}
+                                    className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                    <span>พิมพ์กระดาษทีมนี้</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDharmaAdminGradeRegId(reg.id)}
+                                    className="inline-flex items-center gap-1 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                                  >
+                                    <ClipboardCheck className="w-3.5 h-3.5" />
+                                    <span>{dharmaSheet ? 'ดูกระดาษ' : 'ตรวจกระดาษ'}</span>
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -17063,6 +18113,27 @@ export default function App() {
     );
     const activeRegs = levelRegs.filter((r) => !absentRegs[r.id]);
     const absentCount = levelRegs.length - activeRegs.length;
+    const dharmaGradedCount = isDharmaQuiz
+      ? activeRegs.filter((r) => {
+          const hasSheet = Boolean(dharmaQuizSheets[r.id]);
+          const hasDirect = Object.values(scores[r.id] || {}).some(
+            (v) => typeof v === 'number' && !Number.isNaN(v)
+          );
+          return hasSheet || hasDirect;
+        }).length
+      : 0;
+    const filteredScoreEntryRegs = isDharmaQuiz
+      ? activeRegs.filter((r) => {
+          const hasSheet = Boolean(dharmaQuizSheets[r.id]);
+          const hasDirect = Object.values(scores[r.id] || {}).some(
+            (v) => typeof v === 'number' && !Number.isNaN(v)
+          );
+          const isGraded = hasSheet || hasDirect;
+          if (dharmaScoreFilter === 'pending') return !isGraded;
+          if (dharmaScoreFilter === 'graded') return isGraded;
+          return true;
+        })
+      : activeRegs;
 
     const rankedList = buildCompetitionRankedList(
       selectedComp.id,
@@ -17281,6 +18352,7 @@ export default function App() {
                   setScoreEntryLevel(nextComp.levels[0]);
                   setScoreEntryRound('qualifying');
                   setScoreEntryDraft({});
+                  setDharmaPrintMenuOpen(false);
                 }}
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-slate-50 outline-none focus:border-emerald-500"
               >
@@ -17362,39 +18434,40 @@ export default function App() {
             </div>
           )}
           {isDharmaQuiz && dharmaConfig && (
-            <div className="rounded-xl bg-sky-50 border border-sky-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="space-y-1 text-xs sm:text-sm text-sky-950">
-                <div className="font-bold flex items-center gap-2">
-                  <ClipboardCheck className="w-4 h-4 text-sky-700 shrink-0" />
-                  <span>กระดาษคำตอบและระบบตรวจข้อสอบออนไลน์ (ตอบปัญหาธรรมะ)</span>
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="min-w-0 space-y-0.5">
+                <div className="text-sm font-bold text-slate-900">
+                  ตรวจข้อสอบตอบปัญหาธรรมะ
                 </div>
-                <p className="text-xs text-sky-800">
-                  ตั้งค่าปัจจุบัน: <strong>{dharmaConfig.questionCount} ข้อ</strong> • ข้อละ{' '}
-                  <strong>{dharmaConfig.pointsPerQuestion}</strong> คะแนน • เฉลยแล้ว{' '}
-                  <strong>{dharmaKeyCount}/{dharmaConfig.questionCount}</strong> ข้อ — กรรมการทุกคนในระดับชั้นนี้ช่วยกันตรวจได้ และยังกรอกคะแนนปกติได้เช่นกัน
-                </p>
+                <div className="text-xs text-slate-500 tabular-nums">
+                  {dharmaConfig.questionCount} ข้อ · ข้อละ {dharmaConfig.pointsPerQuestion} คะแนน · เฉลยแล้ว {dharmaKeyCount}/{dharmaConfig.questionCount} ข้อ · ตรวจแล้ว {dharmaGradedCount}/{activeRegs.length} ทีม
+                </div>
               </div>
+
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!isApproved && (
+                  <button
+                    type="button"
+                    onClick={() => setDharmaOmrScannerOpen({ level: resolvedLevel, targetRegId: null })}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
+                  >
+                    <ScanLine className="w-3.5 h-3.5" />
+                    <span>สแกนตรวจ OMR</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  disabled={isApproved}
-                  onClick={() => openDharmaConfigModal(resolvedLevel)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold shadow-xs ${
-                    isApproved
-                      ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                      : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
-                  }`}
+                  onClick={() => {
+                    setDharmaManageLevel(resolvedLevel);
+                    setAdminCompManageTab('dharma-omr');
+                    setCompManageMenuExpanded(true);
+                    handleSelectMenu('admin-competition-manage');
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3.5 py-2 text-xs font-bold transition cursor-pointer"
                 >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>ตั้งค่ากระดาษคำตอบ &amp; เฉลย ({dharmaConfig.questionCount} ข้อ)</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePrintBlankDharmaAnswerSheet(resolvedLevel)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white hover:bg-sky-100 text-sky-800 px-3.5 py-2 text-xs font-bold cursor-pointer"
-                >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span>พิมพ์กระดาษคำตอบเปล่า</span>
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-amber-600" />
+                  <span>ตั้งค่า/เฉลย/พิมพ์กระดาษคำตอบ</span>
                 </button>
               </div>
             </div>
@@ -17432,10 +18505,49 @@ export default function App() {
 
         <div className="rounded-2xl bg-white p-5 shadow-sm border border-slate-100 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <div>
-              ทีมที่เข้าร่วมบันทึกคะแนน: <strong>{activeRegs.length}</strong> ทีม
-              {absentCount > 0 && (
-                <span className="ml-2 text-rose-600 font-semibold">(งดคิดคะแนน/ไม่เข้าร่วม {absentCount} ทีม)</span>
+            <div className="flex flex-wrap items-center gap-3">
+              <div>
+                ทีมที่เข้าร่วมบันทึกคะแนน: <strong className="tabular-nums">{activeRegs.length}</strong> ทีม
+                {absentCount > 0 && (
+                  <span className="ml-2 text-rose-600 font-semibold">(งดคิดคะแนน/ไม่เข้าร่วม {absentCount} ทีม)</span>
+                )}
+              </div>
+              {isDharmaQuiz && activeRegs.length > 0 && (
+                <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setDharmaScoreFilter('all')}
+                    className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                      dharmaScoreFilter === 'all'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ทั้งหมด ({activeRegs.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDharmaScoreFilter('pending')}
+                    className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                      dharmaScoreFilter === 'pending'
+                        ? 'bg-white text-amber-800 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    รอตรวจ ({Math.max(0, activeRegs.length - dharmaGradedCount)})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDharmaScoreFilter('graded')}
+                    className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                      dharmaScoreFilter === 'graded'
+                        ? 'bg-white text-emerald-800 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ตรวจแล้ว ({dharmaGradedCount})
+                  </button>
+                </div>
               )}
             </div>
             <div>
@@ -17458,6 +18570,10 @@ export default function App() {
           ) : activeRegs.length === 0 ? (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-6 text-center text-sm text-slate-500">
               ยังไม่มีทีมผู้เข้าแข่งขัน (หรือถูกแจ้งไม่เข้าร่วมทั้งหมด) ในกิจกรรมและระดับชั้นนี้
+            </div>
+          ) : filteredScoreEntryRegs.length === 0 ? (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-6 text-center text-sm text-slate-500">
+              ไม่พบทีมในสถานะที่เลือก
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -17488,7 +18604,7 @@ export default function App() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {activeRegs.map((reg, idx) => {
+                  {filteredScoreEntryRegs.map((reg, idx) => {
                     const sch = schools.find((s) => s.id === reg.schoolId);
                     const isCheckedIn = Boolean(checkIns[reg.id]?.checkedIn);
                     const qRank = qualRankByRegId[reg.id];
@@ -17595,17 +18711,15 @@ export default function App() {
                             <td className="py-3 px-3 text-xs">
                               {dharmaSheet ? (
                                 <div className="space-y-0.5">
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[11px] font-bold">
-                                    ตรวจกระดาษคำตอบ ({dharmaSheet.correctCount}/{dharmaSheet.totalQuestions} ข้อ)
-                                  </span>
-                                  <div className="text-[11px] text-slate-600">โดย: {dharmaSheet.gradedByName}</div>
+                                  <div className="font-bold text-emerald-700 tabular-nums">
+                                    ตรวจกระดาษคำตอบ · {dharmaSheet.correctCount}/{dharmaSheet.totalQuestions} ข้อ
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">โดย {dharmaSheet.gradedByName}</div>
                                 </div>
                               ) : dharmaDirectEntry ? (
                                 <div className="space-y-0.5">
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 text-sky-800 px-2 py-0.5 text-[11px] font-bold">
-                                    กรอกคะแนนปกติ
-                                  </span>
-                                  <div className="text-[11px] text-slate-600">โดย: {dharmaDirectJudgeName}</div>
+                                  <div className="font-bold text-sky-700">กรอกคะแนนปกติ</div>
+                                  <div className="text-[11px] text-slate-500">โดย {dharmaDirectJudgeName}</div>
                                 </div>
                               ) : (
                                 <span className="text-[11px] text-slate-400">รอตรวจ / กรอกคะแนน</span>
@@ -20606,6 +21720,16 @@ export default function App() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!isApprovedByAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setDharmaOmrScannerOpen({ level: currentJudge.level, targetRegId: null })}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold cursor-pointer shadow-xs"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>สแกนตรวจจากกล้อง / ภาพ</span>
+                </button>
+              )}
               {isChairman && (
                 <button
                   type="button"
@@ -21242,14 +22366,32 @@ export default function App() {
                               กรอกคะแนนจากการตรวจปกติ
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handlePrintBlankDharmaAnswerSheet(currentJudge.level, r)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
-                          >
-                            <Printer className="w-3.5 h-3.5" />
-                            <span>พิมพ์กระดาษคำตอบทีมนี้</span>
-                          </button>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!isInputDisabled && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isCheckedIn) {
+                                    openUncheckedCheckinModal(r);
+                                    return;
+                                  }
+                                  setDharmaOmrScannerOpen({ level: currentJudge.level, targetRegId: r.id });
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 text-xs font-bold cursor-pointer shadow-xs"
+                              >
+                                <Camera className="w-3.5 h-3.5" />
+                                <span>สแกนตรวจด้วยกล้อง</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handlePrintBlankDharmaAnswerSheet(currentJudge.level, r)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>พิมพ์กระดาษคำตอบทีมนี้</span>
+                            </button>
+                          </div>
                         </div>
 
                         {activeDharmaMode === 'sheet' ? (
@@ -23501,6 +24643,8 @@ export default function App() {
         return renderResultsPage();
       case 'competition-checkin':
         return renderCompetitionCheckinPage();
+      case 'trophy-checkin':
+        return renderTrophyCheckinPage();
       case 'score-entry':
         return renderScoreEntryPage();
       case 'admin-competition-manage':
@@ -24127,6 +25271,7 @@ export default function App() {
       <QrCheckinScannerModal
         isOpen={showQrCheckinModal}
         onClose={() => setShowQrCheckinModal(false)}
+        mode={qrScannerMode}
         registrations={registrations}
         schools={schools}
         competitions={COMPETITIONS}
@@ -24134,6 +25279,9 @@ export default function App() {
         checkIns={checkIns}
         absentRegs={absentRegs}
         evalMeta={evalMeta}
+        trophyCheckIns={trophyCheckIns}
+        trophyScheduleLookup={globalTrophySchedule.lookupByKey}
+        rankedEntryByRegId={rankedEntryByRegId}
         onCheckinAction={async (reg, status) => {
           try {
             const res = await appApiCall('/competition/checkin', {
@@ -24150,6 +25298,9 @@ export default function App() {
             return false;
           }
         }}
+        onTrophyAction={(reg, status, recipientName) =>
+          handleTrophyAction(reg.id, status, recipientName)
+        }
         onEditRegistration={(reg) => {
           const fullReg = registrations.find((item) => item.id === reg.id);
           if (fullReg) {
@@ -25684,15 +26835,7 @@ export default function App() {
                 }
               })}
 
-              <div className="flex flex-wrap justify-between items-center gap-3 pt-3 border-t border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => handlePrintBlankDharmaAnswerSheet(dharmaConfigTargetLevel)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold px-4 py-2 text-xs sm:text-sm cursor-pointer"
-                >
-                  <Printer className="w-4 h-4" />
-                  <span>พิมพ์กระดาษคำตอบเปล่า</span>
-                </button>
+              <div className="flex flex-wrap justify-end items-center gap-2 pt-3 border-t border-slate-200">
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
@@ -25771,9 +26914,21 @@ export default function App() {
                       <div className="text-xs text-slate-500">บันทึกล่าสุดโดย: {savedSheet.gradedByName}</div>
                     )}
                   </div>
-                  <div className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-right">
-                    <div className="text-[10px] font-semibold text-emerald-100">คะแนนสุทธิ</div>
-                    <div className="text-lg font-extrabold tabular-nums">{preview.score.toFixed(2)} คะแนน</div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="rounded-xl bg-emerald-600 text-white px-4 py-2 text-right">
+                      <div className="text-[10px] font-semibold text-emerald-100">คะแนนสุทธิ</div>
+                      <div className="text-lg font-extrabold tabular-nums">{preview.score.toFixed(2)} คะแนน</div>
+                    </div>
+                    {!isMetaApproved && (
+                      <button
+                        type="button"
+                        onClick={() => setDharmaOmrScannerOpen({ level: regItem.level, targetRegId: regItem.id })}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-3.5 py-2.5 text-xs font-bold cursor-pointer shadow-xs"
+                      >
+                        <Camera className="w-4 h-4" />
+                        <span>สแกนกระดาษด้วยกล้อง</span>
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-1.5">
@@ -25852,6 +27007,56 @@ export default function App() {
               </div>
             </div>
           </div>
+        );
+      })()}
+
+      {/* Dhamma Quiz 4-Corner OMR Scanner Modal */}
+      {dharmaOmrScannerOpen && (() => {
+        const cfg = getResolvedDharmaConfig(dharmaOmrScannerOpen.level);
+        const dharmaLevelRegs = registrations.filter(
+          (r) => r.competitionId === 'comp-7' && r.level === dharmaOmrScannerOpen.level
+        );
+        return (
+          <DharmaOmrScannerModal
+            isOpen
+            onClose={() => setDharmaOmrScannerOpen(null)}
+            level={dharmaOmrScannerOpen.level}
+            questionCount={cfg.questionCount}
+            pointsPerQuestion={cfg.pointsPerQuestion}
+            choiceStyle={cfg.choiceStyle}
+            answerKey={cfg.answerKey}
+            registrations={dharmaLevelRegs}
+            schools={schools}
+            initialTargetRegId={dharmaOmrScannerOpen.targetRegId}
+            onApplyAnswers={(targetRegId, scannedAnswers, autoSubmit) => {
+              const targetReg = dharmaLevelRegs.find((r) => r.id === targetRegId);
+              if (!targetReg) return;
+              if (authSession.role === 'judge' && !checkIns[targetReg.id]?.checkedIn) {
+                const teamSchool = schools.find((s) => s.id === targetReg.schoolId);
+                setJudgeUncheckedModal({
+                  schoolName: teamSchool?.name || '-',
+                  studentNames: targetReg.students.map((s) => s.name).join(', ') || '-'
+                });
+                return;
+              }
+              const padded = Array.from(
+                { length: cfg.questionCount },
+                (_, i) => normalizeDharmaChoice(scannedAnswers[i])
+              );
+              setDharmaModeByReg((p) => ({ ...p, [targetReg.id]: 'sheet' }));
+              setDharmaSheetDrafts((p) => ({ ...p, [targetReg.id]: padded }));
+              setDharmaBulkInputByReg((p) => ({
+                ...p,
+                [targetReg.id]: answersToBulkString(padded, cfg.choiceStyle, cfg.questionCount)
+              }));
+              setUnlockedScoreCards((p) => ({ ...p, [targetReg.id]: true }));
+              if (autoSubmit) {
+                void handleSubmitDharmaSheetGrade(targetReg, padded);
+              } else {
+                showToast('นำเข้าคำตอบจากการสแกน OMR ลงตารางเรียบร้อยแล้ว กรุณาตรวจสอบและกดบันทึกคะแนน');
+              }
+            }}
+          />
         );
       })()}
 
@@ -27153,8 +28358,11 @@ export default function App() {
 
       {/* Standard Application Footer */}
       <footer className="bg-white border-t border-slate-200/90 text-slate-600 mt-auto">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 text-center text-xs text-slate-500">
-          © ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <span>© ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์</span>
+          <span className="tabular-nums text-slate-500">
+            ผู้เข้าชมสะสม {Number(visitorStats.totalVisits || 0).toLocaleString()} ครั้ง · วันนี้ {Number(visitorStats.todayVisits || 0).toLocaleString()} ครั้ง · กำลังใช้งาน {Number(visitorStats.onlineCount || 0).toLocaleString()} คน
+          </span>
         </div>
       </footer>
     </div>

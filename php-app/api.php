@@ -531,6 +531,219 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
     ];
 }
 
+function getPhpRankedEntryForRegistration(array $db, string $regId): ?array
+{
+    $targetReg = null;
+    foreach (($db['registrations'] ?? []) as $r) {
+        if ((string)($r['id'] ?? '') === $regId) {
+            $targetReg = $r;
+            break;
+        }
+    }
+    if ($targetReg === null || !empty($db['absentRegs'][$regId])) {
+        return null;
+    }
+
+    $compId = (string)($targetReg['competitionId'] ?? '');
+    $normLevel = trim((string)($targetReg['level'] ?? ''));
+    $levelRegs = [];
+    foreach (($db['registrations'] ?? []) as $r) {
+        if (($r['competitionId'] ?? '') === $compId && trim((string)($r['level'] ?? '')) === $normLevel) {
+            $levelRegs[] = $r;
+        }
+    }
+
+    $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
+    $isDharmaQuiz = ($compId === 'comp-7');
+
+    if (!$isTwoRound) {
+        $items = [];
+        foreach ($levelRegs as $idx => $reg) {
+            $rId = (string)($reg['id'] ?? '');
+            if ($rId === '' || !empty($db['absentRegs'][$rId])) {
+                continue;
+            }
+            $excludedForReg = buildPhpExcludedJudgesForReg($db, $reg);
+            $rawScores = is_array($db['scores'][$rId] ?? null) ? $db['scores'][$rId] : [];
+            $filtered = [];
+            foreach ($rawScores as $jid => $val) {
+                $jidStr = (string)$jid;
+                if (!empty($excludedForReg[$jidStr])) {
+                    continue;
+                }
+                $filtered[$jidStr] = $val;
+            }
+            if ($isDharmaQuiz) {
+                $resolvedScore = null;
+                foreach ($filtered as $v) {
+                    if (is_numeric($v) && !is_nan((float)$v)) {
+                        $resolvedScore = round((float)$v, 2);
+                        break;
+                    }
+                }
+                if ($resolvedScore === null) {
+                    $sheetScore = $db['dharmaQuizSheets'][$rId]['score'] ?? null;
+                    if (is_numeric($sheetScore) && !is_nan((float)$sheetScore)) {
+                        $resolvedScore = round((float)$sheetScore, 2);
+                    }
+                }
+                if ($resolvedScore === null) {
+                    continue;
+                }
+                $items[] = ['reg' => $reg, 'idx' => $idx, 'score' => $resolvedScore];
+            } else {
+                $calc = calcPhpNormalizedAvg100($filtered, $excludedForReg);
+                if ($calc['judgeCount'] === 0) {
+                    continue;
+                }
+                $items[] = ['reg' => $reg, 'idx' => $idx, 'score' => $calc['average100']];
+            }
+        }
+        usort($items, static function ($a, $b) {
+            if ($b['score'] !== $a['score']) {
+                return ($b['score'] > $a['score']) ? 1 : -1;
+            }
+            return $a['idx'] <=> $b['idx'];
+        });
+        foreach ($items as $idx => $it) {
+            if ((string)($it['reg']['id'] ?? '') === $regId) {
+                return ['reg' => $it['reg'], 'rankNum' => $idx + 1, 'score' => $it['score']];
+            }
+        }
+        return null;
+    }
+
+    $baseItems = [];
+    foreach ($levelRegs as $idx => $reg) {
+        $rId = (string)($reg['id'] ?? '');
+        $isAbsent = !empty($db['absentRegs'][$rId]);
+        $excludedForReg = buildPhpExcludedJudgesForReg($db, $reg);
+        $rs = is_array($db['roundScores'][$rId] ?? null) ? $db['roundScores'][$rId] : [];
+        $finalScores = $isAbsent ? [] : (is_array($rs['final'] ?? null) ? $rs['final'] : []);
+        $hasRoundStore = isset($db['roundScores'][$rId]) && is_array($db['roundScores'][$rId]);
+        if ($isAbsent) {
+            $qualScores = [];
+        } elseif (isset($rs['qualifying']) && is_array($rs['qualifying'])) {
+            $qualScores = $rs['qualifying'];
+        } elseif (!$hasRoundStore || count($finalScores) === 0) {
+            $qualScores = is_array($db['scores'][$rId] ?? null) ? $db['scores'][$rId] : [];
+        } else {
+            $qualScores = [];
+        }
+        $baseItems[] = [
+            'reg' => $reg,
+            'idx' => $idx,
+            'isAbsent' => $isAbsent,
+            'qualCalc' => calcPhpNormalizedAvg100($qualScores, $excludedForReg),
+            'finalCalc' => calcPhpNormalizedAvg100($finalScores, $excludedForReg),
+        ];
+    }
+
+    $qualifyingRanked = array_values(array_filter($baseItems, static function ($it) {
+        return !$it['isAbsent'] && $it['qualCalc']['judgeCount'] > 0;
+    }));
+    usort($qualifyingRanked, static function ($a, $b) {
+        if ($b['qualCalc']['average100'] !== $a['qualCalc']['average100']) {
+            return ($b['qualCalc']['average100'] > $a['qualCalc']['average100']) ? 1 : -1;
+        }
+        return $a['idx'] <=> $b['idx'];
+    });
+    $qRankMap = [];
+    foreach ($qualifyingRanked as $qIdx => $it) {
+        $qRankMap[(string)$it['reg']['id']] = $qIdx + 1;
+    }
+    $hasAnyQual = count($qualifyingRanked) > 0;
+
+    $finalTop10 = [];
+    $qualRest = [];
+    foreach ($baseItems as $it) {
+        if ($it['isAbsent']) {
+            continue;
+        }
+        $hasQual = $it['qualCalc']['judgeCount'] > 0;
+        $hasFinal = $it['finalCalc']['judgeCount'] > 0;
+        if (!$hasQual && !$hasFinal) {
+            continue;
+        }
+        $rId = (string)$it['reg']['id'];
+        $qRank = $qRankMap[$rId] ?? null;
+        $isTop10 = ($qRank !== null && $qRank <= 10) || (!$hasAnyQual && $hasFinal);
+        if ($isTop10) {
+            $finalTop10[] = [
+                'reg' => $it['reg'],
+                'idx' => $it['idx'],
+                'score' => $hasFinal ? $it['finalCalc']['average100'] : $it['qualCalc']['average100'],
+                'qualAvg' => $it['qualCalc']['average100'],
+                'hasFinal' => $hasFinal ? 1 : 0,
+            ];
+        } else {
+            $qualRest[] = [
+                'reg' => $it['reg'],
+                'idx' => $it['idx'],
+                'score' => $it['qualCalc']['average100'],
+            ];
+        }
+    }
+    usort($finalTop10, static function ($a, $b) {
+        if ($b['hasFinal'] !== $a['hasFinal']) {
+            return $b['hasFinal'] <=> $a['hasFinal'];
+        }
+        if ($b['score'] !== $a['score']) {
+            return ($b['score'] > $a['score']) ? 1 : -1;
+        }
+        if ($b['qualAvg'] !== $a['qualAvg']) {
+            return ($b['qualAvg'] > $a['qualAvg']) ? 1 : -1;
+        }
+        return $a['idx'] <=> $b['idx'];
+    });
+    usort($qualRest, static function ($a, $b) {
+        if ($b['score'] !== $a['score']) {
+            return ($b['score'] > $a['score']) ? 1 : -1;
+        }
+        return $a['idx'] <=> $b['idx'];
+    });
+    $combined = array_merge($finalTop10, $qualRest);
+    foreach ($combined as $idx => $it) {
+        if ((string)($it['reg']['id'] ?? '') === $regId) {
+            return ['reg' => $it['reg'], 'rankNum' => $idx + 1, 'score' => $it['score']];
+        }
+    }
+    return null;
+}
+
+function recordPhpDailyVisitorIfNew(string $visitorId, string $todayStr): bool
+{
+    ensureStorageDirs();
+    $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'visitor_daily.json';
+    $fp = @fopen($filePath, 'c+');
+    if (!$fp) {
+        return true;
+    }
+    flock($fp, LOCK_EX);
+    $raw = stream_get_contents($fp);
+    $decoded = json_decode((string)$raw, true);
+    $data = is_array($decoded) ? $decoded : [];
+    $savedDate = trim((string)($data['date'] ?? ''));
+    $idsMap = ($savedDate === $todayStr && is_array($data['ids'] ?? null)) ? $data['ids'] : [];
+    if (isset($idsMap[$visitorId])) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        return false;
+    }
+    $idsMap[$visitorId] = 1;
+    if (count($idsMap) > 50000) {
+        $idsMap = array_slice($idsMap, -25000, 25000, true);
+    }
+    $next = ['date' => $todayStr, 'ids' => $idsMap];
+    rewind($fp);
+    ftruncate($fp, 0);
+    fwrite($fp, json_encode($next, JSON_UNESCAPED_UNICODE));
+    fflush($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    return true;
+}
+
 function normalizeUploadCategory(string $category): string
 {
     $clean = strtolower(trim($category));
@@ -1855,6 +2068,7 @@ switch ($action) {
             $db['roundScores'][$regId],
             $db['roundScoreCriteriaDetails'][$regId],
             $db['checkIns'][$regId],
+            $db['trophyCheckIns'][$regId],
             $db['absentRegs'][$regId],
             $db['recusedJudges'][$regId],
             $db['tieBreakNotes'][$regId],
@@ -1956,6 +2170,7 @@ switch ($action) {
                     $db['roundScores'][$id],
                     $db['roundScoreCriteriaDetails'][$id],
                     $db['checkIns'][$id],
+                    $db['trophyCheckIns'][$id],
                     $db['dharmaQuizSheets'][$id]
                 );
             } elseif ($status === 'checked_in') {
@@ -3577,6 +3792,7 @@ switch ($action) {
                 $db['roundScores'][$regId],
                 $db['roundScoreCriteriaDetails'][$regId],
                 $db['checkIns'][$regId],
+                $db['trophyCheckIns'][$regId],
                 $db['tieBreakNotes'][$regId],
                 $db['dharmaQuizSheets'][$regId]
             );
@@ -3894,12 +4110,16 @@ switch ($action) {
             'roundScores' => $asAssoc($rawBackup['roundScores'] ?? []),
             'roundScoreCriteriaDetails' => $asAssoc($rawBackup['roundScoreCriteriaDetails'] ?? []),
             'checkIns' => $asAssoc($rawBackup['checkIns'] ?? []),
+            'trophyCheckIns' => mergeTrophyCheckIns($asAssoc($rawBackup['trophyCheckIns'] ?? [])),
             'evalMeta' => $asAssoc($rawBackup['evalMeta'] ?? []),
             'absentRegs' => $asAssoc($rawBackup['absentRegs'] ?? []),
             'recusedJudges' => $asAssoc($rawBackup['recusedJudges'] ?? []),
             'tieBreakNotes' => $asAssoc($rawBackup['tieBreakNotes'] ?? []),
             'dharmaQuizConfigs' => $asAssoc($rawBackup['dharmaQuizConfigs'] ?? []),
             'dharmaQuizSheets' => $asAssoc($rawBackup['dharmaQuizSheets'] ?? []),
+            'visitorStats' => isset($rawBackup['visitorStats'])
+                ? mergeVisitorStats($rawBackup['visitorStats'])
+                : ($db['visitorStats'] ?? getDefaultVisitorStats()),
             'customCriteriaByComp' => count($asAssoc($rawBackup['customCriteriaByComp'] ?? [])) > 0
                 ? array_merge($defaults['customCriteriaByComp'], $asAssoc($rawBackup['customCriteriaByComp'] ?? []))
                 : $defaults['customCriteriaByComp'],
@@ -3946,6 +4166,124 @@ switch ($action) {
                 ? 'ล้างไฟล์รูปภาพที่ไม่ได้ใช้งานจำนวน ' . $removedCount . ' ไฟล์เรียบร้อยแล้ว'
                 : 'ไม่พบไฟล์รูปภาพค้างที่ไม่ได้ใช้งานในระบบ',
             'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'save_trophy_checkin': {
+        requireRoles(['admin', 'manager', 'registrar']);
+        $regId = trim((string)($body['registrationId'] ?? ''));
+        $status = trim((string)($body['status'] ?? ''));
+        if ($regId === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณาระบุรหัสทีม']);
+        }
+        if (!in_array($status, ['registered', 'received', 'pending'], true)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'สถานะการลงทะเบียนเข้ารับโล่ไม่ถูกต้อง']);
+        }
+        $targetReg = null;
+        foreach (($db['registrations'] ?? []) as $r) {
+            if ((string)($r['id'] ?? '') === $regId) {
+                $targetReg = $r;
+                break;
+            }
+        }
+        if ($targetReg === null) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลทีมในระบบ']);
+        }
+        if (!empty($db['absentRegs'][$regId])) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ทีมนี้แจ้งไม่เข้าร่วมแข่งขัน ไม่สามารถลงทะเบียนเข้ารับโล่ได้']);
+        }
+
+        if ($status === 'pending') {
+            unset($db['trophyCheckIns'][$regId]);
+            persistDbOrFail($db);
+            jsonResponse(200, [
+                'ok' => true,
+                'message' => 'ยกเลิกการลงทะเบียนเข้ารับโล่รางวัลเรียบร้อยแล้ว',
+                'state' => buildClientPayload($db, $_SESSION['auth']),
+            ]);
+        }
+
+        $ranked = getPhpRankedEntryForRegistration($db, $regId);
+        if ($ranked === null || (int)$ranked['rankNum'] < 1 || (int)$ranked['rankNum'] > 5) {
+            jsonResponse(400, [
+                'ok' => false,
+                'error' => 'ทีมนี้ยังไม่มีผลคะแนนติดลำดับที่ 1–5 ในกิจกรรมและระดับชั้นนี้ ไม่สามารถลงทะเบียนเข้ารับโล่รางวัลได้',
+            ]);
+        }
+
+        $cleanText = static function ($rawVal, int $maxLen): string {
+            $collapsed = trim((string)preg_replace('/\s+/u', ' ', (string)$rawVal));
+            if (function_exists('mb_substr')) {
+                return mb_substr($collapsed, 0, $maxLen, 'UTF-8');
+            }
+            return substr($collapsed, 0, $maxLen);
+        };
+        $recipientName = $cleanText($body['recipientName'] ?? '', 120);
+        $note = $cleanText($body['note'] ?? '', 250);
+        $nowIso = gmdate('c');
+        $prev = is_array($db['trophyCheckIns'][$regId] ?? null) ? $db['trophyCheckIns'][$regId] : [];
+        $updatedBy = (string)($_SESSION['auth']['displayName'] ?? '');
+
+        $db['trophyCheckIns'][$regId] = [
+            'status' => $status,
+            'checkedIn' => true,
+            'checkedInAt' => !empty($prev['checkedInAt']) ? (string)$prev['checkedInAt'] : $nowIso,
+            'receivedAt' => $status === 'received' ? (!empty($prev['receivedAt']) ? (string)$prev['receivedAt'] : $nowIso) : '',
+            'updatedBy' => $updatedBy,
+            'recipientName' => $recipientName !== '' ? $recipientName : (string)($prev['recipientName'] ?? ''),
+            'note' => $note !== '' ? $note : (string)($prev['note'] ?? ''),
+        ];
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => $status === 'received'
+                ? 'บันทึกการมอบโล่รางวัลเรียบร้อยแล้ว'
+                : 'ลงทะเบียนเข้ารับโล่รางวัลเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'track_visitor': {
+        $visitorId = trim((string)($body['visitorId'] ?? ''));
+        if (!preg_match('/^[A-Za-z0-9_-]{8,80}$/', $visitorId)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'รหัสผู้เยี่ยมชมไม่ถูกต้อง']);
+        }
+        $countVisit = !empty($body['countVisit']);
+        $today = getPhpBangkokDateString();
+        $onlineCount = syncPhpVisitorHeartbeat($visitorId);
+
+        $statsChanged = false;
+        $prev = mergeVisitorStats($db['visitorStats'] ?? null);
+        if (($prev['todayDate'] ?? '') !== $today) {
+            $prev['todayDate'] = $today;
+            $prev['todayVisits'] = (int)($prev['dailyCounts'][$today] ?? 0);
+            $statsChanged = true;
+        }
+        if ($countVisit && recordPhpDailyVisitorIfNew($visitorId, $today)) {
+            $prev['totalVisits'] = (int)$prev['totalVisits'] + 1;
+            $prev['todayVisits'] = (int)$prev['todayVisits'] + 1;
+            $prev['dailyCounts'][$today] = $prev['todayVisits'];
+            ksort($prev['dailyCounts']);
+            if (count($prev['dailyCounts']) > 60) {
+                $prev['dailyCounts'] = array_slice($prev['dailyCounts'], -60, 60, true);
+            }
+            $prev['updatedAt'] = gmdate('c');
+            $statsChanged = true;
+        }
+        if ($statsChanged) {
+            $db['visitorStats'] = $prev;
+            persistDbOrFail($db);
+        }
+
+        jsonResponse(200, [
+            'ok' => true,
+            'visitorStats' => [
+                'totalVisits' => (int)$prev['totalVisits'],
+                'todayVisits' => (int)$prev['todayVisits'],
+                'todayDate' => (string)$prev['todayDate'],
+                'onlineCount' => $onlineCount,
+                'updatedAt' => (string)($prev['updatedAt'] ?? ''),
+            ],
         ]);
     }
 

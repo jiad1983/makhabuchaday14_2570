@@ -131,7 +131,8 @@ if ($bootstrapJson === false) {
       <!-- Footer -->
       <footer class="app-footer">
         <div class="footer-inner">
-          © ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์
+          <div>© ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์</div>
+          <div id="footerVisitorStats" class="footer-visitor-line tabular-nums"></div>
         </div>
       </footer>
     </div>
@@ -146,6 +147,7 @@ if ($bootstrapJson === false) {
     <script src="assets/js/vendor/qrcode.min.js"></script>
     <script src="assets/js/vendor/jsQR.js"></script>
     <script src="assets/js/print.js"></script>
+    <script src="assets/js/dharma-omr.js"></script>
     <script src="assets/js/app.js"></script>
   </body>
 </html>

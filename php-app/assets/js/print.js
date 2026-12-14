@@ -151,19 +151,17 @@
     if (layoutMode === '1-up') {
       return cardsArray
         .map(function (cardHtml) {
-          return '<div class="page-break" style="display:flex;justify-content:center;align-items:center;">' + cardHtml + '</div>';
+          return '<div class="page-break" style="display:flex;justify-content:center;align-items:center;width:105mm;height:148.5mm;background:#fff;">' + cardHtml + '</div>';
         })
         .join('');
     }
     const sheets = [];
     for (let i = 0; i < cardsArray.length; i += 4) {
       const chunk = cardsArray.slice(i, i + 4);
-      const cells = chunk
-        .map(function (cardHtml) {
-          return '<div class="card-slot-4up" style="width:100%;height:100%;min-width:0;min-height:0;display:flex;justify-content:center;align-items:center;">' + cardHtml + '</div>';
-        })
-        .join('');
-      sheets.push('<div class="page-break a4-4up-sheet portrait-4up"><div class="grid-4up portrait-grid-4up">' + cells + '</div></div>');
+      const wrappedChunk = chunk.map(function (cardHtml) {
+        return '<div class="card-slot-4up">' + cardHtml + '</div>';
+      }).join('');
+      sheets.push('<div class="page-break a4-4up-sheet"><div class="grid-4up">' + wrappedChunk + '</div></div>');
     }
     return sheets.join('');
   }
@@ -184,13 +182,10 @@
       'body { margin: 0; padding: 16px; background: #e2e8f0; color: #0f172a; }' +
       '.sheet-wrap { display: flex; flex-direction: column; align-items: center; gap: 20px; padding-bottom: 16px; }' +
       '.sheet-wrap > .page-break { box-shadow: 0 6px 20px rgba(15,23,42,0.14); }' +
-      '.a4-4up-sheet { width: 297mm; height: 210mm; background: #fff; padding: 6mm; display: flex; align-items: center; justify-content: center; overflow: hidden; box-shadow: 0 6px 20px rgba(15,23,42,0.12); }' +
-      '.a4-4up-sheet.portrait-4up { width: 210mm; height: 297mm; padding: 4mm 2.5mm; overflow: hidden; }' +
-      '.grid-4up { width: 100%; height: 100%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3mm; align-items: center; justify-items: center; }' +
-      '.grid-4up.portrait-grid-4up { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 3mm; }' +
-      '.card-slot-4up { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; }' +
-      '.grid-4up .card-item { flex-shrink: 0; transform: scale(0.66); transform-origin: center center; }' +
-      '.grid-4up.portrait-grid-4up .card-item { flex-shrink: 0; transform: none; transform-origin: center center; }' +
+      '.a4-4up-sheet { width: 210mm; height: 296.4mm; background: #fff; padding: 15mm; display: flex; align-items: center; justify-content: center; overflow: hidden; box-shadow: 0 6px 20px rgba(15,23,42,0.12); }' +
+      '.grid-4up { width: 180mm; height: 266.4mm; display: grid; grid-template-columns: repeat(2, 86.1mm); grid-template-rows: repeat(2, 121.8mm); column-gap: 7.8mm; row-gap: 10mm; align-content: center; justify-content: center; align-items: center; justify-items: center; }' +
+      '.grid-4up .card-slot-4up { width: 86.1mm; height: 121.8mm; min-width: 0; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: visible; }' +
+      '.grid-4up .card-item { width: 105mm !important; height: 148.5mm !important; min-width: 105mm !important; max-width: 105mm !important; min-height: 148.5mm !important; max-height: 148.5mm !important; border-radius: 12px !important; box-shadow: 0 0 0 0.3mm rgba(148,163,184,0.55) !important; flex-shrink: 0; transform: scale(0.82); transform-origin: center center; }' +
       (extraStyleCss || '') +
       '@media print { body { background: #fff; padding: 0; } .sheet-wrap { display: block; gap: 0; padding-bottom: 0; } .sheet-wrap > .page-break, .a4-4up-sheet { box-shadow: none !important; page-break-after: always; break-after: page; } .sheet-wrap > .page-break:last-child, .a4-4up-sheet:last-child { page-break-after: auto; break-after: auto; } .page-break { page-break-after: always; break-after: page; } .a4-4up-sheet .page-break { page-break-after: auto; break-after: auto; } }' +
       '</style></head><body><div class="sheet-wrap">' + thaiBody + '</div></body></html>';

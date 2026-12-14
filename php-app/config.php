@@ -100,6 +100,137 @@ function mergeDocumentsMap(array $rawDocs): array
     return $defaults;
 }
 
+function getPhpBangkokDateString(): string
+{
+    try {
+        return (new DateTimeImmutable('now', new DateTimeZone('Asia/Bangkok')))->format('Y-m-d');
+    } catch (Throwable $e) {
+        return gmdate('Y-m-d', time() + 7 * 3600);
+    }
+}
+
+function getDefaultVisitorStats(): array
+{
+    return [
+        'totalVisits' => 0,
+        'todayVisits' => 0,
+        'todayDate' => getPhpBangkokDateString(),
+        'dailyCounts' => [],
+        'updatedAt' => '',
+    ];
+}
+
+function mergeVisitorStats($raw): array
+{
+    $todayStr = getPhpBangkokDateString();
+    $def = getDefaultVisitorStats();
+    if (!is_array($raw)) {
+        return $def;
+    }
+    $totalVisits = max(0, (int)($raw['totalVisits'] ?? 0));
+    $rawDate = trim((string)($raw['todayDate'] ?? ''));
+    $rawDaily = is_array($raw['dailyCounts'] ?? null) ? $raw['dailyCounts'] : [];
+    $dailyCounts = [];
+    foreach ($rawDaily as $dk => $dv) {
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$dk)) {
+            $cnt = max(0, (int)$dv);
+            if ($cnt > 0) {
+                $dailyCounts[(string)$dk] = $cnt;
+            }
+        }
+    }
+    ksort($dailyCounts);
+    if (count($dailyCounts) > 90) {
+        $dailyCounts = array_slice($dailyCounts, -90, 90, true);
+    }
+    $todayVisits = ($rawDate === $todayStr)
+        ? max(0, (int)($raw['todayVisits'] ?? 0))
+        : (int)($dailyCounts[$todayStr] ?? 0);
+    if ($todayVisits > $totalVisits) {
+        $totalVisits = $todayVisits;
+    }
+    return [
+        'totalVisits' => $totalVisits,
+        'todayVisits' => $todayVisits,
+        'todayDate' => $todayStr,
+        'dailyCounts' => $dailyCounts,
+        'updatedAt' => trim((string)($raw['updatedAt'] ?? '')),
+    ];
+}
+
+function mergeTrophyCheckIns($raw): array
+{
+    if (!is_array($raw)) {
+        return [];
+    }
+    $out = [];
+    foreach ($raw as $regId => $item) {
+        $id = trim((string)$regId);
+        if ($id === '' || !is_array($item)) {
+            continue;
+        }
+        $rawStatus = trim((string)($item['status'] ?? ''));
+        $status = ($rawStatus === 'received') ? 'received' : 'registered';
+        $checkedIn = array_key_exists('checkedIn', $item) ? (bool)$item['checkedIn'] : true;
+        if (!$checkedIn && $status !== 'received') {
+            continue;
+        }
+        $out[$id] = [
+            'status' => $status,
+            'checkedIn' => true,
+            'checkedInAt' => trim((string)($item['checkedInAt'] ?? '')),
+            'receivedAt' => trim((string)($item['receivedAt'] ?? '')),
+            'updatedBy' => trim((string)($item['updatedBy'] ?? '')),
+            'recipientName' => trim((string)($item['recipientName'] ?? '')),
+            'note' => trim((string)($item['note'] ?? '')),
+        ];
+    }
+    return $out;
+}
+
+function syncPhpVisitorHeartbeat(?string $visitorId = null): int
+{
+    ensureStorageDirs();
+    $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'visitor_active.json';
+    $fp = @fopen($filePath, 'c+');
+    $now = time();
+    $ttl = 300; // 5 minutes
+    if (!$fp) {
+        return $visitorId !== null ? 1 : 0;
+    }
+    flock($fp, LOCK_EX);
+    $raw = stream_get_contents($fp);
+    $decoded = json_decode((string)$raw, true);
+    $active = is_array($decoded) ? $decoded : [];
+    foreach ($active as $vid => $ts) {
+        if (!is_numeric($ts) || ($now - (int)$ts) > $ttl) {
+            unset($active[$vid]);
+        }
+    }
+    if ($visitorId !== null && preg_match('/^[A-Za-z0-9_-]{8,80}$/', $visitorId)) {
+        $active[$visitorId] = $now;
+    }
+    rewind($fp);
+    ftruncate($fp, 0);
+    fwrite($fp, json_encode($active, JSON_UNESCAPED_UNICODE));
+    fflush($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    return count($active);
+}
+
+function getPhpVisitorClientStats(array $db): array
+{
+    $stats = mergeVisitorStats($db['visitorStats'] ?? null);
+    return [
+        'totalVisits' => $stats['totalVisits'],
+        'todayVisits' => $stats['todayVisits'],
+        'todayDate' => $stats['todayDate'],
+        'onlineCount' => syncPhpVisitorHeartbeat(null),
+        'updatedAt' => $stats['updatedAt'],
+    ];
+}
+
 function getDefaultNewsTicker(): array
 {
     return [
@@ -608,6 +739,8 @@ function getDbDefaults(): array
         'absentRegs' => [],
         'recusedJudges' => [],
         'tieBreakNotes' => [],
+        'trophyCheckIns' => [],
+        'visitorStats' => getDefaultVisitorStats(),
         'dharmaQuizConfigs' => [],
         'dharmaQuizSheets' => [],
         'customCriteriaByComp' => $criteriaMap,
@@ -857,6 +990,8 @@ function createInitialDb(): array
         'absentRegs' => new stdClass(),
         'recusedJudges' => new stdClass(),
         'tieBreakNotes' => new stdClass(),
+        'trophyCheckIns' => new stdClass(),
+        'visitorStats' => getDefaultVisitorStats(),
         'dharmaQuizConfigs' => new stdClass(),
         'dharmaQuizSheets' => new stdClass(),
         'customCriteriaByComp' => $criteriaMap,
@@ -915,6 +1050,8 @@ function hydrateDbShape(array $decoded, bool &$migrated = false): array
     $decoded['newsTicker'] = mergeNewsTicker($decoded['newsTicker'] ?? null);
     $decoded['announcementBoard'] = mergeAnnouncementBoard($decoded['announcementBoard'] ?? null);
     $decoded['certNumberConfig'] = mergeCertNumberConfig($decoded['certNumberConfig'] ?? null);
+    $decoded['visitorStats'] = mergeVisitorStats($decoded['visitorStats'] ?? null);
+    $decoded['trophyCheckIns'] = mergeTrophyCheckIns($decoded['trophyCheckIns'] ?? null);
     if (!isset($decoded['registrationOpen'])) {
         $decoded['registrationOpen'] = true;
     } else {
@@ -940,7 +1077,7 @@ function hydrateDbShape(array $decoded, bool &$migrated = false): array
         }
     }
     unset($jdg);
-    foreach (['scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'dharmaQuizConfigs', 'dharmaQuizSheets', 'customCriteriaByComp'] as $objKey) {
+    foreach (['scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'trophyCheckIns', 'dharmaQuizConfigs', 'dharmaQuizSheets', 'customCriteriaByComp'] as $objKey) {
         if (!isset($decoded[$objKey]) || !is_array($decoded[$objKey])) {
             $decoded[$objKey] = $defaults[$objKey];
         }
@@ -978,6 +1115,7 @@ function loadDb(): array
             'newsTicker' => $sys['newsTicker'] ?? null,
             'announcementBoard' => $sys['announcementBoard'] ?? null,
             'certNumberConfig' => $sys['certNumberConfig'] ?? null,
+            'visitorStats' => $sys['visitorStats'] ?? null,
             'menuPermissions' => $sys['menuPermissions'] ?? [],
             'backgrounds' => $sys['backgrounds'] ?? [],
             'documents' => $sys['documents'] ?? [],
@@ -996,6 +1134,7 @@ function loadDb(): array
             'absentRegs' => is_array($scoreBundle['absentRegs'] ?? null) ? $scoreBundle['absentRegs'] : [],
             'recusedJudges' => is_array($scoreBundle['recusedJudges'] ?? null) ? $scoreBundle['recusedJudges'] : [],
             'tieBreakNotes' => is_array($scoreBundle['tieBreakNotes'] ?? null) ? $scoreBundle['tieBreakNotes'] : [],
+            'trophyCheckIns' => is_array($scoreBundle['trophyCheckIns'] ?? null) ? $scoreBundle['trophyCheckIns'] : [],
             'dharmaQuizConfigs' => is_array($scoreBundle['dharmaQuizConfigs'] ?? null) ? $scoreBundle['dharmaQuizConfigs'] : [],
             'dharmaQuizSheets' => is_array($scoreBundle['dharmaQuizSheets'] ?? null) ? $scoreBundle['dharmaQuizSheets'] : [],
             'customCriteriaByComp' => is_array($criteria) ? $criteria : [],
@@ -1026,7 +1165,7 @@ function loadDb(): array
 
 function normalizeJsonMaps(array $db): array
 {
-    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'documents', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'dharmaQuizConfigs', 'dharmaQuizSheets', 'customCriteriaByComp'];
+    $mapKeys = ['schedules', 'menuPermissions', 'backgrounds', 'documents', 'scores', 'scoreCriteriaDetails', 'roundScores', 'roundScoreCriteriaDetails', 'checkIns', 'evalMeta', 'absentRegs', 'recusedJudges', 'tieBreakNotes', 'trophyCheckIns', 'dharmaQuizConfigs', 'dharmaQuizSheets', 'customCriteriaByComp'];
     foreach ($mapKeys as $k) {
         if (!isset($db[$k]) || (is_array($db[$k]) && count($db[$k]) === 0)) {
             $db[$k] = new stdClass();
@@ -1050,6 +1189,7 @@ function saveDb(array $db): bool
         'newsTicker' => mergeNewsTicker($normalized['newsTicker'] ?? null),
         'announcementBoard' => mergeAnnouncementBoard($normalized['announcementBoard'] ?? null),
         'certNumberConfig' => mergeCertNumberConfig($normalized['certNumberConfig'] ?? null),
+        'visitorStats' => mergeVisitorStats($normalized['visitorStats'] ?? null),
         'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
         'backgrounds' => $asObj($normalized['backgrounds'] ?? []),
         'documents' => $asObj($normalized['documents'] ?? getDefaultDocuments()),
@@ -1064,6 +1204,7 @@ function saveDb(array $db): bool
         'absentRegs' => $asObj($normalized['absentRegs'] ?? []),
         'recusedJudges' => $asObj($normalized['recusedJudges'] ?? []),
         'tieBreakNotes' => $asObj($normalized['tieBreakNotes'] ?? []),
+        'trophyCheckIns' => $asObj($normalized['trophyCheckIns'] ?? []),
         'dharmaQuizConfigs' => $asObj($normalized['dharmaQuizConfigs'] ?? []),
         'dharmaQuizSheets' => $asObj($normalized['dharmaQuizSheets'] ?? []),
     ];
@@ -1435,6 +1576,8 @@ function buildClientPayload(array $db, array $auth): array
         'roundScores' => $asObj($db['roundScores'] ?? []),
         'roundScoreCriteriaDetails' => $asObj($db['roundScoreCriteriaDetails'] ?? []),
         'checkIns' => $asObj($db['checkIns'] ?? []),
+        'trophyCheckIns' => $asObj($db['trophyCheckIns'] ?? []),
+        'visitorStats' => getPhpVisitorClientStats($db),
         'evalMeta' => $asObj($db['evalMeta'] ?? []),
         'absentRegs' => $asObj($db['absentRegs'] ?? []),
         'recusedJudges' => $asObj($db['recusedJudges'] ?? []),
