@@ -69,7 +69,9 @@ import {
   RefreshCw,
   Camera,
   ScanLine,
-  BarChart3
+  BarChart3,
+  Shuffle,
+  Globe
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
@@ -300,6 +302,16 @@ interface DharmaQuizSheetItem {
   gradedByJudgeId: string;
   gradedByName: string;
   gradedAt: string;
+}
+
+interface CompetitionDrawOrderRecord {
+  order: string[];
+  drawnAt: string;
+  drawnByJudgeId: string;
+  drawnByName: string;
+  drawCount: number;
+  round: SingingRound;
+  onlyCheckedIn: boolean;
 }
 
 interface CertificateItem {
@@ -1365,6 +1377,64 @@ function calculateNormalizedScore(
 
 function isTwoRoundCompetition(compId: string): boolean {
   return compId === 'comp-3' || compId === 'comp-4';
+}
+
+const DRAW_ELIGIBLE_COMPETITION_IDS = ['comp-1', 'comp-2', 'comp-3', 'comp-4', 'comp-8', 'comp-9'] as const;
+
+function isDrawEligibleCompetition(compId: string): boolean {
+  return (DRAW_ELIGIBLE_COMPETITION_IDS as readonly string[]).includes(compId);
+}
+
+function getCompetitionOrderKey(compId: string, level: string, round: SingingRound = 'qualifying'): string {
+  const levelTrim = String(level || '').trim();
+  return isTwoRoundCompetition(compId) && round === 'final'
+    ? `${compId}__${levelTrim}__final`
+    : `${compId}__${levelTrim}`;
+}
+
+function sortRegsByCompetitionOrder(
+  regs: RegistrationItem[],
+  compId: string,
+  level: string,
+  competitionOrdersMap: Record<string, CompetitionDrawOrderRecord>,
+  round: SingingRound = 'qualifying'
+): {
+  orderedRegs: RegistrationItem[];
+  drawRecord: CompetitionDrawOrderRecord | null;
+  drawnPositionByRegId: Record<string, number>;
+} {
+  if (!isDrawEligibleCompetition(compId)) {
+    return { orderedRegs: regs, drawRecord: null, drawnPositionByRegId: {} };
+  }
+  const orderKey = getCompetitionOrderKey(compId, level, round);
+  const drawRecord = competitionOrdersMap?.[orderKey] || null;
+  if (!drawRecord || !Array.isArray(drawRecord.order) || drawRecord.order.length === 0) {
+    return { orderedRegs: regs, drawRecord: null, drawnPositionByRegId: {} };
+  }
+  const orderIdxMap = new Map<string, number>();
+  drawRecord.order.forEach((rid, idx) => {
+    orderIdxMap.set(rid, idx);
+  });
+  const drawnPositionByRegId: Record<string, number> = {};
+  const originalIdxMap = new Map<string, number>();
+  regs.forEach((r, idx) => {
+    originalIdxMap.set(r.id, idx);
+  });
+  const orderedRegs = [...regs].sort((a, b) => {
+    const oa = orderIdxMap.get(a.id);
+    const ob = orderIdxMap.get(b.id);
+    if (oa !== undefined && ob !== undefined) return oa - ob;
+    if (oa !== undefined) return -1;
+    if (ob !== undefined) return 1;
+    return (originalIdxMap.get(a.id) ?? 0) - (originalIdxMap.get(b.id) ?? 0);
+  });
+  orderedRegs.forEach((r) => {
+    const posIdx = orderIdxMap.get(r.id);
+    if (posIdx !== undefined) {
+      drawnPositionByRegId[r.id] = posIdx + 1;
+    }
+  });
+  return { orderedRegs, drawRecord, drawnPositionByRegId };
 }
 
 function isChairmanJudgePosition(position?: string): boolean {
@@ -3130,6 +3200,13 @@ export default function App() {
   const [savingTieNoteId, setSavingTieNoteId] = useState<string | null>(null);
   const [dharmaQuizConfigs, setDharmaQuizConfigs] = useState<Record<string, DharmaQuizConfigItem>>({});
   const [dharmaQuizSheets, setDharmaQuizSheets] = useState<Record<string, DharmaQuizSheetItem>>({});
+  const [competitionOrders, setCompetitionOrders] = useState<Record<string, CompetitionDrawOrderRecord>>({});
+  const [drawOrderModalOpen, setDrawOrderModalOpen] = useState<boolean>(false);
+  const [drawOrderOnlyCheckedIn, setDrawOrderOnlyCheckedIn] = useState<boolean>(false);
+  const [drawOrderRolling, setDrawOrderRolling] = useState<boolean>(false);
+  const [drawOrderRollingTick, setDrawOrderRollingTick] = useState<number>(0);
+  const [drawOrderConfirmRedraw, setDrawOrderConfirmRedraw] = useState<boolean>(false);
+  const [drawOrderError, setDrawOrderError] = useState<string>('');
   const [dharmaConfigModalOpen, setDharmaConfigModalOpen] = useState<boolean>(false);
   const [dharmaConfigTargetLevel, setDharmaConfigTargetLevel] = useState<string>('');
   const [dharmaConfigDraft, setDharmaConfigDraft] = useState<DharmaQuizConfigItem>({
@@ -3759,6 +3836,9 @@ export default function App() {
     }
     if (srv.dharmaQuizSheets && typeof srv.dharmaQuizSheets === 'object') {
       setDharmaQuizSheets(srv.dharmaQuizSheets);
+    }
+    if (srv.competitionOrders && typeof srv.competitionOrders === 'object') {
+      setCompetitionOrders(srv.competitionOrders as Record<string, CompetitionDrawOrderRecord>);
     }
     setStorageStats(srv.storageStats && typeof srv.storageStats === 'object' ? (srv.storageStats as StorageStats) : null);
   };
@@ -7254,8 +7334,15 @@ export default function App() {
 
     const sectionsHtml = levelsToPrint
       .map((lvl) => {
-        const levelRegs = registrations.filter(
+        const rawLevelRegs = registrations.filter(
           (r) => r.competitionId === comp.id && r.level === lvl
+        );
+        const { orderedRegs: levelRegs, drawRecord, drawnPositionByRegId } = sortRegsByCompetitionOrder(
+          rawLevelRegs,
+          comp.id,
+          lvl,
+          competitionOrders,
+          'qualifying'
         );
         const sched = schedules[`${comp.id}__${lvl}`] || {
           venue: EVENT_VENUE_TH,
@@ -7272,12 +7359,16 @@ export default function App() {
             const songNote = comp.requiresSongs
               ? `<div style="font-size:11px;color:#0369a1;margin-top:4px;">คัดเลือก: ${escapeHtml(reg.qualifyingSong || '-')}<br/>ตัดสิน: ${escapeHtml(reg.finalSong || '-')}</div>`
               : '';
+            const drawnPos = drawnPositionByRegId[reg.id];
+            const drawnBadge = drawnPos
+              ? `<div style="font-size:10px;font-weight:700;color:#78350f;margin-top:2px;">จับสลาก #${drawnPos}</div>`
+              : '';
 
             const qrDataUrl = getTeamQrDataUrl(reg.id, 130);
 
             return `
               <tr>
-                <td style="padding: 8px; border: 1px solid #94a3b8; text-align: center; font-weight: 700;">${idx + 1}</td>
+                <td style="padding: 8px; border: 1px solid #94a3b8; text-align: center; font-weight: 700;">${idx + 1}${drawnBadge}</td>
                 <td style="padding: 8px; border: 1px solid #94a3b8;">${escapeHtml(sch ? sch.name : '-')}</td>
                 <td style="padding: 8px; border: 1px solid #94a3b8;">${studentLines}${songNote}</td>
                 <td style="padding: 6px; border: 1px solid #94a3b8; text-align: center; width: 18mm;">
@@ -7305,6 +7396,7 @@ export default function App() {
                 </div>
                 <div style="font-size: 12px; color: #475569; margin-top: 2px;">
                   ${escapeHtml(EVENT_DATE_TH)} • สถานที่: ${escapeHtml(sched.venue)} • เวลา: ${escapeHtml(sched.timeRange)}
+                  ${drawRecord ? ` • <strong style="color:#92400e;">เรียงลำดับตามผลจับสลาก (โดย ${escapeHtml(drawRecord.drawnByName || 'ประธานกรรมการ')})</strong>` : ''}
                 </div>
               </div>
 
@@ -7510,8 +7602,15 @@ export default function App() {
       _judgeOrdinal = 0,
       signAllJudges = false
     ) => {
-      const levelRegs = registrations.filter(
+      const rawLevelRegs = registrations.filter(
         (r) => r.competitionId === comp.id && r.level === lvl
+      );
+      const { orderedRegs: levelRegs } = sortRegsByCompetitionOrder(
+        rawLevelRegs,
+        comp.id,
+        lvl,
+        competitionOrders,
+        'qualifying'
       );
       const levelJudges = judges.filter(
         (j) => j.competitionId === comp.id && j.level === lvl
@@ -8199,8 +8298,15 @@ export default function App() {
       );
       const isDharmaQuiz = comp.id === 'comp-7';
       const scoreJudges = levelJudges;
-      const levelRegs = registrations.filter(
+      const rawLevelRegs = registrations.filter(
         (r) => r.competitionId === comp.id && String(r.level || '').trim() === lvl.trim()
+      );
+      const { orderedRegs: levelRegs, drawRecord } = sortRegsByCompetitionOrder(
+        rawLevelRegs,
+        comp.id,
+        lvl,
+        competitionOrders,
+        'qualifying'
       );
       const rankedList = buildCompetitionRankedList(
         comp.id,
@@ -8356,6 +8462,132 @@ export default function App() {
       `ใบลงคะแนนรวมกรรมการทั้งหมด - ${comp.name}`,
       htmlSections,
       'A4 landscape'
+    );
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  /**
+   * พิมพ์ใบลำดับการแข่งขันจากการจับสลากของประธานกรรมการตัดสิน
+   */
+  const handleDownloadCompetitionOrderPdf = (
+    targetCompId: string,
+    targetLevel: string,
+    round: SingingRound = 'qualifying'
+  ) => {
+    const comp = COMPETITIONS.find((c) => c.id === targetCompId);
+    if (!comp || !isDrawEligibleCompetition(comp.id)) return;
+    const orderKey = getCompetitionOrderKey(comp.id, targetLevel, round);
+    const drawRecord = competitionOrders[orderKey];
+    if (!drawRecord || !Array.isArray(drawRecord.order) || drawRecord.order.length === 0) {
+      showToast('ยังไม่มีผลการจับสลากลำดับทีมแข่งขันในระดับชั้นนี้', 'error');
+      return;
+    }
+    const rawLevelRegs = registrations.filter(
+      (r) => r.competitionId === comp.id && String(r.level || '').trim() === String(targetLevel || '').trim()
+    );
+    const regById = new Map(rawLevelRegs.map((r) => [r.id, r]));
+    const drawnRegs = drawRecord.order
+      .map((id) => regById.get(id))
+      .filter((r): r is RegistrationItem => Boolean(r && !absentRegs[r.id]));
+    const sched = schedules[`${comp.id}__${targetLevel}`] || {
+      venue: EVENT_VENUE_TH,
+      timeRange: '08.30 น. เป็นต้นไป'
+    };
+    const isTwoRound = isTwoRoundCompetition(comp.id);
+    const roundTitle = isTwoRound ? (round === 'final' ? 'รอบตัดสิน (1–10)' : 'รอบคัดเลือก') : '';
+    const drawnDateText = (() => {
+      try {
+        return new Date(drawRecord.drawnAt).toLocaleString('th-TH', {
+          dateStyle: 'medium',
+          timeStyle: 'short'
+        });
+      } catch {
+        return drawRecord.drawnAt || '-';
+      }
+    })();
+
+    const rowsHtml = drawnRegs
+      .map((reg, idx) => {
+        const sch = schools.find((s) => s.id === reg.schoolId);
+        const studentLines =
+          reg.students
+            .map((st, sIdx) => `${reg.students.length > 1 ? `${sIdx + 1}. ` : ''}${escapeHtml(st.name)}`)
+            .join('<br/>') || '-';
+        const songText = comp.requiresSongs
+          ? `<div style="font-size:11px;color:#0369a1;margin-top:3px;">เพลง: ${escapeHtml(
+              round === 'final' ? reg.finalSong || '-' : reg.qualifyingSong || '-'
+            )}</div>`
+          : '';
+        const isCheckedIn = Boolean(checkIns[reg.id]?.checkedIn);
+        return `
+          <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
+            <td style="padding: 9px 6px; border: 1px solid #94a3b8; text-align: center; font-weight: 800; font-size: 14px; color: #1e293b; width: 20mm;">
+              ลำดับที่ ${idx + 1}
+            </td>
+            <td style="padding: 8px 10px; border: 1px solid #94a3b8; font-weight: 700;">
+              ${escapeHtml(sch?.name || '-')}
+            </td>
+            <td style="padding: 8px 10px; border: 1px solid #94a3b8;">
+              ${studentLines}${songText}
+            </td>
+            <td style="padding: 8px 6px; border: 1px solid #94a3b8; text-align: center; width: 28mm; font-size: 11px;">
+              ${isCheckedIn ? '<span style="color:#047857;font-weight:700;">รายงานตัวแล้ว</span>' : '<span style="color:#64748b;">รอรายงานตัว</span>'}
+            </td>
+            <td style="padding: 8px 6px; border: 1px solid #94a3b8; width: 28mm;"></td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const htmlSection = `
+      <div class="page-break" style="width: 210mm; min-height: 297mm; background: white; padding: 20px 24px; border: 1px solid #e2e8f0; display: flex; flex-direction: column; justify-content: space-between;">
+        <div>
+          <div style="text-align: center; border-bottom: 2px solid #0284c7; padding-bottom: 10px; margin-bottom: 14px;">
+            <div style="font-size: 17px; font-weight: 800; color: #0369a1;">ใบลำดับการแข่งขัน (ผลการจับสลากสุ่มลำดับทีม)</div>
+            <div style="font-size: 14px; font-weight: 700; margin-top: 3px;">${escapeHtml(EVENT_TITLE_TH)}</div>
+            <div style="font-size: 13px; color: #334155; margin-top: 4px;">
+              กิจกรรม: <strong>${escapeHtml(comp.name)}</strong> (${escapeHtml(comp.type)}) • ระดับ: <strong>${escapeHtml(targetLevel)}</strong>
+              ${roundTitle ? ` • <strong>${escapeHtml(roundTitle)}</strong>` : ''}
+            </div>
+            <div style="font-size: 11.5px; color: #475569; margin-top: 3px;">
+              ${escapeHtml(EVENT_DATE_TH)} • สถานที่: ${escapeHtml(sched.venue)} • เวลา: ${escapeHtml(sched.timeRange)}
+            </div>
+            <div style="font-size: 11.5px; color: #0f172a; background: #e0f2fe; border: 1px solid #bae6fd; border-radius: 6px; padding: 5px 10px; margin-top: 8px; display: inline-block;">
+              ผู้กดสุ่มจับสลากต่อหน้าผู้เข้าแข่งขัน: <strong>${escapeHtml(drawRecord.drawnByName || 'ประธานกรรมการตัดสิน')}</strong> (ประธานกรรมการตัดสิน)
+              • ครั้งที่ ${drawRecord.drawCount} • เมื่อ ${escapeHtml(drawnDateText)} • จำนวน ${drawnRegs.length} ทีม
+            </div>
+          </div>
+
+          <table style="width: 100%; border-collapse: collapse; font-size: 12.5px;">
+            <thead>
+              <tr style="background: #e0f2fe; color: #0c4a6e;">
+                <th style="padding: 8px 6px; border: 1px solid #94a3b8; width: 22mm; text-align: center;">ลำดับแข่งขัน</th>
+                <th style="padding: 8px 10px; border: 1px solid #94a3b8;">โรงเรียน / สถานศึกษา</th>
+                <th style="padding: 8px 10px; border: 1px solid #94a3b8;">รายชื่อผู้เข้าแข่งขัน</th>
+                <th style="padding: 8px 6px; border: 1px solid #94a3b8; width: 28mm; text-align: center;">สถานะรายงานตัว</th>
+                <th style="padding: 8px 6px; border: 1px solid #94a3b8; width: 28mm; text-align: center;">หมายเหตุ</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml || '<tr><td colspan="5" style="padding:18px;border:1px solid #94a3b8;text-align:center;color:#64748b;">ไม่พบข้อมูลลำดับทีมแข่งขัน</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+
+        <div style="margin-top: 24px; display: flex; justify-content: flex-end; font-size: 12.5px;">
+          <div style="text-align: center; width: 85mm;">
+            <div>ลงชื่อ...........................................................ประธานกรรมการตัดสิน</div>
+            <div style="margin-top: 5px; font-weight: 700;">(${escapeHtml(drawRecord.drawnByName || '...........................................................')})</div>
+            <div style="margin-top: 3px; font-size: 11px; color: #475569;">ผู้ดำเนินการจับสลากลำดับทีมต่อหน้าผู้เข้าแข่งขัน</div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const res = openPrintableDocument(
+      `ใบลำดับการแข่งขัน (จับสลาก) - ${comp.name} - ${targetLevel}`,
+      htmlSection,
+      'A4 portrait'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
@@ -8846,41 +9078,107 @@ export default function App() {
           </div>
         </div>
 
-        {/* Website Visitor Statistics Bar */}
-        <div className="rounded-2xl bg-white border border-slate-200 px-5 py-3.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-slate-700">
-            <span className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
-              <BarChart3 className="w-4 h-4" />
-            </span>
-            <div>
-              <div className="text-xs font-bold text-slate-800">สถิติผู้เข้าใช้งานเว็บไซต์</div>
-              <div className="text-[11px] text-slate-500">อัปเดตข้อมูลผู้เข้าชมระบบการแข่งขันแบบต่อเนื่อง</div>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs sm:text-sm">
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-slate-500 text-xs">เข้าชมสะสม:</span>
-              <span className="font-extrabold text-slate-900 tabular-nums">
-                {Number(visitorStats.totalVisits || 0).toLocaleString()}
-              </span>
-              <span className="text-xs text-slate-500">ครั้ง</span>
-            </div>
-            <div className="flex items-baseline gap-1.5 sm:pl-6 sm:border-l sm:border-slate-200">
-              <span className="text-slate-500 text-xs">เข้าชมวันนี้:</span>
-              <span className="font-extrabold text-amber-700 tabular-nums">
-                {Number(visitorStats.todayVisits || 0).toLocaleString()}
-              </span>
-              <span className="text-xs text-slate-500">ครั้ง</span>
-            </div>
-            <div className="flex items-baseline gap-1.5 sm:pl-6 sm:border-l sm:border-slate-200">
-              <span className="text-slate-500 text-xs">กำลังใช้งานขณะนี้:</span>
-              <span className="font-extrabold text-emerald-700 tabular-nums">
-                {Number(visitorStats.onlineCount || 0).toLocaleString()}
-              </span>
-              <span className="text-xs text-slate-500">คน</span>
-            </div>
-          </div>
-        </div>
+        {/* Website Visitor Statistics Section */}
+        {(() => {
+          const todayLabelText = (() => {
+            const raw = String(visitorStats.todayDate || '').trim();
+            if (!raw) return 'ประจำวันนี้';
+            const parsed = new Date(`${raw}T00:00:00+07:00`);
+            if (Number.isNaN(parsed.getTime())) return 'ประจำวันนี้';
+            try {
+              return parsed.toLocaleDateString('th-TH', {
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric'
+              });
+            } catch {
+              return 'ประจำวันนี้';
+            }
+          })();
+
+          return (
+            <section
+              aria-label="สถิติผู้เข้าใช้งานเว็บไซต์"
+              className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-50/80 via-white to-sky-50/80 border border-amber-200/75 shadow-xs"
+            >
+              <div className="h-1 w-full bg-gradient-to-r from-amber-400 via-emerald-400 to-sky-500" />
+              <div className="p-5 sm:px-6 sm:py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <span className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-400 via-orange-500 to-amber-500 text-white flex items-center justify-center shadow-sm shadow-amber-500/20 shrink-0">
+                    <BarChart3 className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900">
+                      สถิติผู้เข้าใช้งานเว็บไซต์
+                    </h2>
+                    <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <span>สัปดาห์ส่งเสริมพระพุทธศาสนา วันมาฆบูชา</span>
+                      <span aria-hidden="true">·</span>
+                      <span>อัปเดตผู้เข้าชมอัตโนมัติ</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-amber-200/70 lg:min-w-[540px]">
+                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                        <Globe className="w-3.5 h-3.5" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">เข้าชมสะสมทั้งหมด</div>
+                        <div className="text-[11px] text-slate-500 sm:hidden">ตั้งแต่เปิดระบบ</div>
+                      </div>
+                    </div>
+                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-sky-700 tabular-nums">
+                        {Number(visitorStats.totalVisits || 0).toLocaleString()}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">ครั้ง</span>
+                    </div>
+                  </div>
+
+                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                        <Calendar className="w-3.5 h-3.5" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">เข้าชมวันนี้</div>
+                        <div className="text-[11px] text-slate-500 sm:hidden">{todayLabelText}</div>
+                      </div>
+                    </div>
+                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-amber-700 tabular-nums">
+                        {Number(visitorStats.todayVisits || 0).toLocaleString()}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">ครั้ง</span>
+                      <span className="hidden sm:inline text-[11px] text-slate-400">· {todayLabelText}</span>
+                    </div>
+                  </div>
+
+                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                        <Users className="w-3.5 h-3.5" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">กำลังใช้งานขณะนี้</div>
+                        <div className="text-[11px] text-slate-500 sm:hidden">ออนไลน์ปัจจุบัน</div>
+                      </div>
+                    </div>
+                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-emerald-700 tabular-nums">
+                        {Number(visitorStats.onlineCount || 0).toLocaleString()}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">คน</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          );
+        })()}
 
         {/* Announcement Board (ข่าวสารและประกาศ) - วางถัดจากสรุป */}
         {(() => {
@@ -16098,7 +16396,12 @@ export default function App() {
         {adminCompManageTab === 'sheets' && (
           <div className="space-y-5">
             {visibleLevels.map((lvl) => {
-              const levelRegs = compRegistrations.filter((r) => r.level === lvl);
+              const rawLevelRegs = compRegistrations.filter((r) => r.level === lvl);
+              const {
+                orderedRegs: levelRegs,
+                drawRecord: levelDrawRecord,
+                drawnPositionByRegId: levelDrawnPosByRegId
+              } = sortRegsByCompetitionOrder(rawLevelRegs, selectedComp.id, lvl, competitionOrders, 'qualifying');
               const levelJudges = judges.filter(
                 (j) => j.competitionId === selectedComp.id && j.level === lvl
               );
@@ -16116,10 +16419,21 @@ export default function App() {
                       </div>
                       <div className="text-xs text-white/90">
                         สถานที่: {sched.venue} • เวลา: {sched.timeRange} • ผู้เข้าแข่งขัน {levelRegs.length} ทีม/ชุด • กรรมการ {levelJudges.length} ท่าน
+                        {levelDrawRecord ? ` • จับสลากลำดับแล้ว (ครั้งที่ ${levelDrawRecord.drawCount})` : ''}
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {levelDrawRecord && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadCompetitionOrderPdf(selectedComp.id, lvl, 'qualifying')}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-sky-900/90 hover:bg-sky-950 text-white px-3 py-1.5 text-xs font-bold shadow-sm cursor-pointer"
+                        >
+                          <Shuffle className="w-3.5 h-3.5 text-sky-300" />
+                          <span>ใบลำดับจับสลาก (PDF)</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleDownloadRegistrationSheetPdf(selectedComp.id, lvl)}
@@ -16190,7 +16504,14 @@ export default function App() {
                             const displayScore = rankedEntry?.score || 0;
                             return (
                               <tr key={reg.id} className="hover:bg-slate-50/60">
-                                <td className="py-2.5 px-3 text-center font-bold text-slate-700">{idx + 1}</td>
+                                <td className="py-2.5 px-3 text-center font-bold text-slate-700">
+                                  <div>{idx + 1}</div>
+                                  {levelDrawnPosByRegId[reg.id] && (
+                                    <div className="text-[10px] font-bold text-sky-700 mt-0.5">
+                                      จับสลาก #{levelDrawnPosByRegId[reg.id]}
+                                    </div>
+                                  )}
+                                </td>
                                 <td className="py-2.5 px-3 font-semibold text-slate-800">{sch?.name || '-'}</td>
                                 <td className="py-2.5 px-3 text-slate-700">
                                   {reg.students.map((st) => st.name).join(', ') || '-'}
@@ -18111,7 +18432,19 @@ export default function App() {
         r.competitionId === selectedComp.id &&
         String(r.level || '').trim() === resolvedLevel.trim()
     );
-    const activeRegs = levelRegs.filter((r) => !absentRegs[r.id]);
+    const activeRegsRaw = levelRegs.filter((r) => !absentRegs[r.id]);
+    const activeOrderRound: SingingRound = isTwoRound && scoreEntryRound === 'final' ? 'final' : 'qualifying';
+    const {
+      orderedRegs: activeRegs,
+      drawRecord: scoreEntryDrawRecord,
+      drawnPositionByRegId: scoreEntryDrawnPosByRegId
+    } = sortRegsByCompetitionOrder(
+      activeRegsRaw,
+      selectedComp.id,
+      resolvedLevel,
+      competitionOrders,
+      activeOrderRound
+    );
     const absentCount = levelRegs.length - activeRegs.length;
     const dharmaGradedCount = isDharmaQuiz
       ? activeRegs.filter((r) => {
@@ -18511,7 +18844,22 @@ export default function App() {
                 {absentCount > 0 && (
                   <span className="ml-2 text-rose-600 font-semibold">(งดคิดคะแนน/ไม่เข้าร่วม {absentCount} ทีม)</span>
                 )}
+                {scoreEntryDrawRecord && (
+                  <span className="ml-2 inline-flex items-center gap-1 rounded-md bg-sky-50 border border-sky-200 px-2 py-0.5 text-[11px] font-bold text-sky-800">
+                    เรียงลำดับตามผลจับสลากของประธานกรรมการ
+                  </span>
+                )}
               </div>
+              {scoreEntryDrawRecord && (
+                <button
+                  type="button"
+                  onClick={() => handleDownloadCompetitionOrderPdf(selectedComp.id, resolvedLevel, activeOrderRound)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+                >
+                  <Printer className="w-3 h-3" />
+                  <span>พิมพ์ใบลำดับจับสลาก</span>
+                </button>
+              )}
               {isDharmaQuiz && activeRegs.length > 0 && (
                 <div className="inline-flex rounded-xl bg-slate-100 p-0.5 text-[11px] font-bold">
                   <button
@@ -18657,6 +19005,11 @@ export default function App() {
                         <td className="py-3 px-3">
                           <div className="font-bold text-slate-800 flex flex-wrap items-center gap-1.5">
                             <span>{sch?.name || '-'}</span>
+                            {scoreEntryDrawnPosByRegId[reg.id] && (
+                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-sky-100 text-sky-900 border border-sky-200">
+                                ลำดับแข่งขันที่ {scoreEntryDrawnPosByRegId[reg.id]}
+                              </span>
+                            )}
                             {isCheckedIn ? (
                               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">รายงานตัวแล้ว</span>
                             ) : (
@@ -21540,12 +21893,18 @@ export default function App() {
       pendingReviewTeams.length === 0 &&
       missingFinalTop10ReviewTeams.length === 0 &&
       !top5Ties.hasTop5Tie;
+    const isDrawEligible = isDrawEligibleCompetition(currentJudge.competitionId);
+    const activeDrawRound: SingingRound = isTwoRound && judgeScoringRound === 'final' ? 'final' : 'qualifying';
+    const currentOrderKey = getCompetitionOrderKey(currentJudge.competitionId, currentJudge.level, activeDrawRound);
+    const currentDrawRecord = isDrawEligible ? competitionOrders[currentOrderKey] || null : null;
+
     const twoRoundRankedEntries = isTwoRound ? allRankedForLevel : [];
     const qualRankByRegId: Record<string, number> = {};
     twoRoundRankedEntries.forEach((e) => {
       if (e.qualifyingRank !== null) qualRankByRegId[e.reg.id] = e.qualifyingRank;
     });
-    const orderedAssignedRegs =
+
+    const baseSortedAssignedRegs =
       isTwoRound && judgeScoringRound === 'final'
         ? [...assignedRegs].sort((a, b) => {
             const qa = qualRankByRegId[a.id] ?? 9999;
@@ -21553,9 +21912,91 @@ export default function App() {
             return qa - qb;
           })
         : assignedRegs;
+    const {
+      orderedRegs: orderedAssignedRegs,
+      drawnPositionByRegId
+    } = sortRegsByCompetitionOrder(
+      baseSortedAssignedRegs,
+      currentJudge.competitionId,
+      currentJudge.level,
+      competitionOrders,
+      activeDrawRound
+    );
     const finalistRegsCount = isTwoRound
       ? assignedRegs.filter((r) => qualRankByRegId[r.id] !== undefined && qualRankByRegId[r.id] <= 10).length
       : 0;
+
+    const drawCandidateRegs = assignedRegs.filter((r) => {
+      if (absentRegs[r.id]) return false;
+      if (isTwoRound && activeDrawRound === 'final') {
+        const qr = qualRankByRegId[r.id];
+        return qr !== undefined && qr <= 10;
+      }
+      return true;
+    });
+    const checkedInDrawCandidateCount = drawCandidateRegs.filter((r) => Boolean(checkIns[r.id]?.checkedIn)).length;
+    const effectiveDrawCandidateRegs =
+      drawOrderOnlyCheckedIn && checkedInDrawCandidateCount > 0
+        ? drawCandidateRegs.filter((r) => Boolean(checkIns[r.id]?.checkedIn))
+        : drawCandidateRegs;
+
+    const handleTriggerCompetitionDraw = async (mode: 'draw' | 'clear') => {
+      if (!isChairman || !isDrawEligible || isApprovedByAdmin || isJudgeCompleted || drawOrderRolling) return;
+      setDrawOrderError('');
+      if (mode === 'clear') {
+        setDrawOrderRolling(true);
+        try {
+          const res = await appApiCall('/judge/draw-order', {
+            mode: 'clear',
+            round: activeDrawRound
+          });
+          setDrawOrderConfirmRedraw(false);
+          showToast(res.message || 'ล้างผลการจับสลากลำดับทีมแข่งขันเรียบร้อยแล้ว');
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'ไม่สามารถล้างผลการจับสลากได้';
+          setDrawOrderError(msg);
+          showToast(msg, 'error');
+        } finally {
+          setDrawOrderRolling(false);
+        }
+        return;
+      }
+
+      if (effectiveDrawCandidateRegs.length === 0) {
+        const msg =
+          isTwoRound && activeDrawRound === 'final'
+            ? 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลาก'
+            : 'ไม่พบทีมผู้เข้าแข่งขันสำหรับจับสลากสุ่มลำดับในระดับชั้นนี้';
+        setDrawOrderError(msg);
+        showToast(msg, 'error');
+        return;
+      }
+
+      setDrawOrderConfirmRedraw(false);
+      setDrawOrderRolling(true);
+      let tickTimer: ReturnType<typeof setInterval> | null = null;
+      try {
+        tickTimer = setInterval(() => {
+          setDrawOrderRollingTick((t) => t + 1);
+        }, 90);
+        const [res] = await Promise.all([
+          appApiCall('/judge/draw-order', {
+            mode: 'draw',
+            round: activeDrawRound,
+            onlyCheckedIn: Boolean(drawOrderOnlyCheckedIn && checkedInDrawCandidateCount > 0)
+          }),
+          new Promise<void>((resolve) => setTimeout(resolve, 1350))
+        ]);
+        showToast(res.message || 'ประธานกรรมการตัดสินจับสลากสุ่มลำดับทีมแข่งขันเรียบร้อยแล้ว');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'ไม่สามารถจับสลากสุ่มลำดับทีมได้';
+        setDrawOrderError(msg);
+        showToast(msg, 'error');
+      } finally {
+        if (tickTimer) clearInterval(tickTimer);
+        setDrawOrderRolling(false);
+      }
+    };
 
     const regOrderIndexById: Record<string, number> = {};
     orderedAssignedRegs.forEach((r, idx) => {
@@ -21936,6 +22377,97 @@ export default function App() {
           </div>
         )}
 
+        {isDrawEligible && (
+          <div className="rounded-2xl bg-gradient-to-br from-sky-50 via-indigo-50/60 to-white border border-sky-200 p-4 sm:p-5 shadow-sm space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-sm sm:text-base font-extrabold text-sky-950">
+                    <Shuffle className="w-4 h-4 text-sky-600 shrink-0" />
+                    <span>
+                      จับสลากสุ่มลำดับทีมแข่งขัน{isTwoRound ? ` (${activeRoundLabel})` : ''}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-md text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                    เฉพาะประธานกรรมการตัดสินต่อหน้าทีมที่เข้าแข่งขันเท่านั้น
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {currentDrawRecord ? (
+                    <>
+                      จับสลากแล้ว <strong>{currentDrawRecord.order.length} ทีม</strong> (ครั้งที่ {currentDrawRecord.drawCount}) โดย{' '}
+                      <strong>{currentDrawRecord.drawnByName || 'ประธานกรรมการตัดสิน'}</strong> • ระบบเรียงลำดับทีมด้านล่างตามผลจับสลากให้อัตโนมัติ
+                    </>
+                  ) : isChairman ? (
+                    'กดเปิดหน้าต่างจับสลากเพื่อแสดงบนหน้าจอต่อหน้าผู้เข้าแข่งขัน และสุ่มลำดับคิวการแข่งขันอย่างโปร่งใส'
+                  ) : (
+                    'รอประธานกรรมการตัดสินกดจับสลากสุ่มลำดับทีมต่อหน้าผู้เข้าแข่งขัน (กรรมการท่านอื่นจะเห็นผลลำดับโดยอัตโนมัติ)'
+                  )}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {isChairman && (
+                  <button
+                    type="button"
+                    disabled={isApprovedByAdmin || isJudgeCompleted || drawCandidateRegs.length === 0}
+                    onClick={() => {
+                      setDrawOrderError('');
+                      setDrawOrderConfirmRedraw(false);
+                      setDrawOrderModalOpen(true);
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs sm:text-sm font-extrabold shadow-sm transition ${
+                      isApprovedByAdmin || isJudgeCompleted || drawCandidateRegs.length === 0
+                        ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
+                        : 'bg-gradient-to-r from-sky-600 to-indigo-600 hover:opacity-95 text-white cursor-pointer'
+                    }`}
+                  >
+                    <Shuffle className="w-4 h-4" />
+                    <span>{currentDrawRecord ? 'เปิดจอจับสลาก / สุ่มใหม่' : 'จับสลากลำดับทีมต่อหน้าผู้เข้าแข่งขัน'}</span>
+                  </button>
+                )}
+
+                {currentDrawRecord && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadCompetitionOrderPdf(currentJudge.competitionId, currentJudge.level, activeDrawRound)
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 px-3.5 py-2 text-xs font-bold shadow-2xs cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-sky-600" />
+                    <span>พิมพ์ใบลำดับการแข่งขัน</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {currentDrawRecord && (
+              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-sky-200/70">
+                {currentDrawRecord.order.slice(0, 12).map((rid, idx) => {
+                  const regObj = assignedRegs.find((x) => x.id === rid);
+                  if (!regObj || absentRegs[rid]) return null;
+                  const schName = schools.find((s) => s.id === regObj.schoolId)?.name || '-';
+                  return (
+                    <span
+                      key={rid}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-sky-200 px-2.5 py-1 text-[11px] font-semibold text-slate-800"
+                    >
+                      <span className="font-extrabold text-sky-700">#{idx + 1}</span>
+                      <span className="truncate max-w-[170px]">{schName}</span>
+                    </span>
+                  );
+                })}
+                {currentDrawRecord.order.length > 12 && (
+                  <span className="inline-flex items-center rounded-lg bg-sky-100 px-2.5 py-1 text-[11px] font-bold text-sky-800">
+                    +{currentDrawRecord.order.length - 12} ทีม
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
         {false ? null : (
           <>
         {orderedAssignedRegs.length > 0 && (
@@ -22181,7 +22713,14 @@ export default function App() {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/80 pb-3">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-bold text-sky-700">ผู้เข้าแข่งขันชุดที่ {idx + 1}</span>
+                          {drawnPositionByRegId[r.id] ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-xs font-extrabold bg-sky-600 text-white shadow-2xs">
+                              <Shuffle className="w-3 h-3" />
+                              <span>ลำดับแข่งขันที่ {drawnPositionByRegId[r.id]}</span>
+                            </span>
+                          ) : (
+                            <span className="text-xs font-bold text-sky-700">ผู้เข้าแข่งขันชุดที่ {idx + 1}</span>
+                          )}
                           {!isAbsent && (
                             <span
                               className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
@@ -23216,6 +23755,305 @@ export default function App() {
                       {chairmanCompleteSubmitting
                         ? 'กำลังส่งแจ้งอนุมัติผล...'
                         : 'ยืนยันแจ้งอนุมัติผลไปยังผู้ดูแลระบบ'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {isDrawEligible && isChairman && drawOrderModalOpen && (
+          <div
+            onClick={() => {
+              if (!drawOrderRolling) {
+                setDrawOrderModalOpen(false);
+                setDrawOrderConfirmRedraw(false);
+              }
+            }}
+            className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-fadeIn"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden"
+            >
+              <div className="px-5 py-4 bg-gradient-to-r from-sky-700 via-indigo-700 to-sky-800 text-white flex items-start justify-between gap-3 shrink-0">
+                <div className="space-y-1 min-w-0">
+                  <div className="inline-flex items-center gap-1.5 rounded-md bg-amber-400/20 border border-amber-300/40 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span>ดำเนินการโดยประธานกรรมการตัดสินต่อหน้าทีมผู้เข้าแข่งขัน</span>
+                  </div>
+                  <h3 className="text-base sm:text-xl font-extrabold leading-snug">
+                    จับสลากสุ่มลำดับการแข่งขัน — {assignedComp?.name}
+                  </h3>
+                  <div className="text-xs text-sky-100 flex flex-wrap items-center gap-2">
+                    <span>ระดับ: <strong>{currentJudge.level}</strong></span>
+                    {isTwoRound && <span>• รอบ: <strong>{activeRoundLabel}</strong></span>}
+                    <span>• ประธานกรรมการ: <strong>{currentJudge.name}</strong></span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={drawOrderRolling}
+                  onClick={() => {
+                    setDrawOrderModalOpen(false);
+                    setDrawOrderConfirmRedraw(false);
+                  }}
+                  aria-label="ปิดหน้าต่างจับสลาก"
+                  className="rounded-xl bg-white/15 hover:bg-white/25 p-2 text-white transition cursor-pointer shrink-0 disabled:opacity-50"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1 bg-slate-50/70">
+                <div className="rounded-2xl bg-white border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1 text-xs sm:text-sm text-slate-700">
+                    <div>
+                      ทีมที่มีสิทธิ์จับสลากในรอบนี้:{' '}
+                      <strong className="text-sky-800 text-base">{effectiveDrawCandidateRegs.length} ทีม</strong>
+                      <span className="text-xs text-slate-500 ml-2">
+                        (รายงานตัวแล้ว {checkedInDrawCandidateCount}/{drawCandidateRegs.length} ทีม)
+                      </span>
+                    </div>
+                    {checkedInDrawCandidateCount > 0 && (
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          disabled={drawOrderRolling || isApprovedByAdmin || isJudgeCompleted}
+                          checked={drawOrderOnlyCheckedIn}
+                          onChange={(e) => setDrawOrderOnlyCheckedIn(e.target.checked)}
+                          className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                        />
+                        <span>สุ่มเฉพาะทีมที่ลงทะเบียนรายงานตัวแล้ว ({checkedInDrawCandidateCount} ทีม)</span>
+                      </label>
+                    )}
+                  </div>
+
+                  {currentDrawRecord && (
+                    <div className="text-xs text-right text-slate-600 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2 shrink-0">
+                      <div className="font-bold text-sky-900">จับสลากล่าสุดครั้งที่ {currentDrawRecord.drawCount}</div>
+                      <div>
+                        {(() => {
+                          try {
+                            return new Date(currentDrawRecord.drawnAt).toLocaleString('th-TH', {
+                              dateStyle: 'short',
+                              timeStyle: 'short'
+                            });
+                          } catch {
+                            return currentDrawRecord.drawnAt;
+                          }
+                        })()}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {drawOrderError && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-xs sm:text-sm font-bold text-rose-800 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>{drawOrderError}</span>
+                  </div>
+                )}
+
+                {drawOrderRolling ? (
+                  <div className="rounded-3xl bg-gradient-to-br from-sky-900 via-indigo-900 to-slate-900 text-white p-8 text-center space-y-5 shadow-lg">
+                    <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-md bg-amber-400/20 border border-amber-300/40 text-amber-200 text-xs font-bold">
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>กำลังจับสลากสุ่มลำดับทีมเข้าแข่งขันต่อหน้าผู้เข้าแข่งขัน...</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-2xl mx-auto">
+                      {Array.from({ length: Math.min(4, Math.max(1, effectiveDrawCandidateRegs.length)) }).map((_, slotIdx) => {
+                        const pick =
+                          effectiveDrawCandidateRegs[
+                            (drawOrderRollingTick * 3 + slotIdx * 7) % effectiveDrawCandidateRegs.length
+                          ];
+                        const sch = pick ? schools.find((s) => s.id === pick.schoolId) : null;
+                        return (
+                          <div
+                            key={slotIdx}
+                            className="rounded-2xl bg-white/10 border border-white/20 px-4 py-3 text-left"
+                          >
+                            <div className="text-[11px] font-bold text-amber-300">กำลังสุ่มลำดับที่ {slotIdx + 1}...</div>
+                            <div className="text-sm sm:text-base font-extrabold text-white truncate mt-0.5">
+                              {sch?.name || '-'}
+                            </div>
+                            <div className="text-xs text-sky-200 truncate">
+                              {pick?.students.map((st) => st.name).join(', ') || '-'}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : currentDrawRecord ? (
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-600 px-1">
+                      <span>ผลการจับสลากลำดับการแข่งขัน ({currentDrawRecord.order.length} ทีม)</span>
+                      <span className="text-emerald-700">บันทึกเข้าระบบและเรียงลำดับให้กรรมการทุกท่านแล้ว</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {currentDrawRecord.order.map((rid, idx) => {
+                        const regObj = assignedRegs.find((x) => x.id === rid);
+                        if (!regObj) return null;
+                        const sch = schools.find((s) => s.id === regObj.schoolId);
+                        const isCheckedIn = Boolean(checkIns[rid]?.checkedIn);
+                        return (
+                          <div
+                            key={rid}
+                            className="rounded-2xl bg-white border border-slate-200 p-3.5 flex items-center gap-3.5 shadow-2xs"
+                          >
+                            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-600 to-indigo-700 text-white flex flex-col items-center justify-center shrink-0 shadow-xs">
+                              <span className="text-[9px] font-bold opacity-85">ลำดับ</span>
+                              <span className="text-lg font-extrabold leading-none">{idx + 1}</span>
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="font-extrabold text-slate-900 text-sm truncate">
+                                {sch?.name || '-'}
+                              </div>
+                              <div className="text-xs text-slate-600 truncate">
+                                {regObj.students.map((st) => st.name).join(', ') || '-'}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                                    isCheckedIn ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                                  }`}
+                                >
+                                  {isCheckedIn ? 'รายงานตัวแล้ว' : 'ยังไม่รายงานตัว'}
+                                </span>
+                                {assignedComp?.requiresSongs && (
+                                  <span className="text-[10px] font-semibold text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md truncate max-w-[180px]">
+                                    เพลง: {activeDrawRound === 'final' ? regObj.finalSong || '-' : regObj.qualifyingSong || '-'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-white border border-dashed border-sky-300 p-8 text-center space-y-3">
+                    <div className="w-14 h-14 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center mx-auto">
+                      <Shuffle className="w-7 h-7" />
+                    </div>
+                    <div className="font-extrabold text-slate-800 text-base">
+                      ยังไม่ได้จับสลากลำดับทีมแข่งขันในรอบนี้
+                    </div>
+                    <p className="text-xs sm:text-sm text-slate-500 max-w-lg mx-auto">
+                      เปิดหน้าต่างนี้ต่อหน้าผู้เข้าแข่งขันทุกทีม แล้วให้ประธานกรรมการตัดสินกดปุ่ม &quot;เริ่มสุ่มจับสลากลำดับทีม&quot; ด้านล่าง ระบบจะสุ่มและประกาศลำดับที่ 1–{effectiveDrawCandidateRegs.length} อย่างยุติธรรม
+                    </p>
+                  </div>
+                )}
+
+                {drawOrderConfirmRedraw && currentDrawRecord && !drawOrderRolling && (
+                  <div className="rounded-2xl bg-amber-50 border-2 border-amber-300 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="text-xs sm:text-sm font-bold text-amber-950">
+                      ยืนยันการสุ่มจับสลากใหม่? ผลลำดับเดิม (ครั้งที่ {currentDrawRecord.drawCount}) จะถูกแทนที่ด้วยลำดับใหม่ทันที
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setDrawOrderConfirmRedraw(false)}
+                        className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleTriggerCompetitionDraw('draw')}
+                        className="rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-1.5 text-xs font-extrabold cursor-pointer"
+                      >
+                        ยืนยันสุ่มใหม่ต่อหน้าทีม
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="px-5 py-4 border-t border-slate-200 bg-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  {currentDrawRecord && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={drawOrderRolling}
+                        onClick={() =>
+                          handleDownloadCompetitionOrderPdf(
+                            currentJudge.competitionId,
+                            currentJudge.level,
+                            activeDrawRound
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-900 px-3.5 py-2 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Printer className="w-4 h-4 text-sky-700" />
+                        <span>พิมพ์ใบลำดับการแข่งขัน (PDF)</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={drawOrderRolling || isApprovedByAdmin || isJudgeCompleted}
+                        onClick={() => void handleTriggerCompetitionDraw('clear')}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-3.5 py-2 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>ล้างผลลำดับ</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5 ml-auto">
+                  <button
+                    type="button"
+                    disabled={drawOrderRolling}
+                    onClick={() => {
+                      setDrawOrderModalOpen(false);
+                      setDrawOrderConfirmRedraw(false);
+                    }}
+                    className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-4 py-2 text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    ปิดหน้าต่าง
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={
+                      drawOrderRolling ||
+                      isApprovedByAdmin ||
+                      isJudgeCompleted ||
+                      effectiveDrawCandidateRegs.length === 0
+                    }
+                    onClick={() => {
+                      if (currentDrawRecord) {
+                        setDrawOrderConfirmRedraw(true);
+                      } else {
+                        void handleTriggerCompetitionDraw('draw');
+                      }
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-xl px-5 py-2 text-xs sm:text-sm font-extrabold shadow-sm transition ${
+                      drawOrderRolling ||
+                      isApprovedByAdmin ||
+                      isJudgeCompleted ||
+                      effectiveDrawCandidateRegs.length === 0
+                        ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
+                        : 'bg-gradient-to-r from-sky-600 to-indigo-600 hover:opacity-95 text-white cursor-pointer'
+                    }`}
+                  >
+                    {drawOrderRolling ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Shuffle className="w-4 h-4" />
+                    )}
+                    <span>
+                      {drawOrderRolling
+                        ? 'กำลังสุ่มลำดับ...'
+                        : currentDrawRecord
+                        ? 'สุ่มจับสลากใหม่'
+                        : `เริ่มสุ่มจับสลากลำดับ (${effectiveDrawCandidateRegs.length} ทีม)`}
                     </span>
                   </button>
                 </div>
@@ -28360,8 +29198,20 @@ export default function App() {
       <footer className="bg-white border-t border-slate-200/90 text-slate-600 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <span>© ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์</span>
-          <span className="tabular-nums text-slate-500">
-            ผู้เข้าชมสะสม {Number(visitorStats.totalVisits || 0).toLocaleString()} ครั้ง · วันนี้ {Number(visitorStats.todayVisits || 0).toLocaleString()} ครั้ง · กำลังใช้งาน {Number(visitorStats.onlineCount || 0).toLocaleString()} คน
+          <span className="tabular-nums text-slate-600">
+            ผู้เข้าชมสะสม{' '}
+            <strong className="font-bold text-sky-700">
+              {Number(visitorStats.totalVisits || 0).toLocaleString()}
+            </strong>{' '}
+            ครั้ง · วันนี้{' '}
+            <strong className="font-bold text-amber-700">
+              {Number(visitorStats.todayVisits || 0).toLocaleString()}
+            </strong>{' '}
+            ครั้ง · กำลังใช้งาน{' '}
+            <strong className="font-bold text-emerald-700">
+              {Number(visitorStats.onlineCount || 0).toLocaleString()}
+            </strong>{' '}
+            คน
           </span>
         </div>
       </footer>

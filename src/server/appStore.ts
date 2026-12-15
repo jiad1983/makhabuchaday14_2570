@@ -173,6 +173,29 @@ export interface VisitorStatsRecord {
   updatedAt?: string;
 }
 
+export const DRAW_ELIGIBLE_COMPETITION_IDS = [
+  'comp-1',
+  'comp-2',
+  'comp-3',
+  'comp-4',
+  'comp-8',
+  'comp-9',
+] as const;
+
+export function isDrawEligibleCompetition(compId: string): boolean {
+  return (DRAW_ELIGIBLE_COMPETITION_IDS as readonly string[]).includes(String(compId || '').trim());
+}
+
+export interface CompetitionDrawOrderRecord {
+  order: string[];
+  drawnAt: string;
+  drawnByJudgeId: string;
+  drawnByName: string;
+  drawCount: number;
+  round?: 'qualifying' | 'final';
+  onlyCheckedIn?: boolean;
+}
+
 export function isTwoRoundCompetition(compId: string): boolean {
   return compId === 'comp-3' || compId === 'comp-4';
 }
@@ -342,7 +365,40 @@ interface AppStoreState {
   tieBreakNotes: Record<string, string>;
   dharmaQuizConfigs: Record<string, DharmaQuizConfigRecord>;
   dharmaQuizSheets: Record<string, DharmaQuizSheetRecord>;
+  competitionOrders: Record<string, CompetitionDrawOrderRecord>;
   customCriteriaByComp: Record<string, CriterionDef[]>;
+}
+
+function normalizeCompetitionOrdersMap(raw: unknown): Record<string, CompetitionDrawOrderRecord> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, CompetitionDrawOrderRecord> = {};
+  Object.entries(raw as Record<string, any>).forEach(([k, val]) => {
+    if (!val || typeof val !== 'object' || Array.isArray(val)) return;
+    const compId = k.split('__')[0] || '';
+    if (!isDrawEligibleCompetition(compId)) return;
+    const rawOrder = Array.isArray(val.order) ? val.order : [];
+    const seen = new Set<string>();
+    const order: string[] = [];
+    rawOrder.forEach((rid: unknown) => {
+      const s = String(rid || '').trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        order.push(s);
+      }
+    });
+    if (order.length === 0) return;
+    const drawCountNum = Number(val.drawCount);
+    out[k] = {
+      order,
+      drawnAt: typeof val.drawnAt === 'string' ? val.drawnAt : new Date().toISOString(),
+      drawnByJudgeId: String(val.drawnByJudgeId || ''),
+      drawnByName: String(val.drawnByName || ''),
+      drawCount: Number.isFinite(drawCountNum) && drawCountNum >= 1 ? Math.floor(drawCountNum) : 1,
+      round: val.round === 'final' ? 'final' : 'qualifying',
+      onlyCheckedIn: Boolean(val.onlyCheckedIn),
+    };
+  });
+  return out;
 }
 
 function getBangkokDateString(now = new Date()): string {
@@ -1132,6 +1188,7 @@ function createInitialAppStore(): AppStoreState {
     tieBreakNotes: {},
     dharmaQuizConfigs: {},
     dharmaQuizSheets: {},
+    competitionOrders: {},
     customCriteriaByComp: criteriaMap,
     managers: [],
     registrars: [],
@@ -1229,6 +1286,7 @@ export function createAppStoreRouter(options: {
       tieBreakNotes: state.tieBreakNotes,
       dharmaQuizConfigs: state.dharmaQuizConfigs,
       dharmaQuizSheets: state.dharmaQuizSheets,
+      competitionOrders: state.competitionOrders,
     });
     writeAtomicJson(storeFiles.criteria, state.customCriteriaByComp);
   }
@@ -1293,6 +1351,7 @@ export function createAppStoreRouter(options: {
       tieBreakNotes: scoreBundle.tieBreakNotes || {},
       dharmaQuizConfigs: scoreBundle.dharmaQuizConfigs || {},
       dharmaQuizSheets: scoreBundle.dharmaQuizSheets || {},
+      competitionOrders: normalizeCompetitionOrdersMap((scoreBundle as any).competitionOrders),
       customCriteriaByComp: criteria && Object.keys(criteria).length > 0 ? criteria : defaults.customCriteriaByComp,
     };
     if (judgeMigrated) {
@@ -1873,9 +1932,27 @@ export function createAppStoreRouter(options: {
             appState.judges.find((j) => j.id === sessionUser.judgeId)?.competitionId === 'comp-7');
         return isDharmaGrader ? appState.dharmaQuizSheets : {};
       })(),
+      competitionOrders: appState.competitionOrders,
       customCriteriaByComp: appState.customCriteriaByComp,
       storageStats: isAdmin ? getStorageStats() : null,
     };
+  }
+
+  function removeRegFromCompetitionOrders(regId: string): void {
+    Object.keys(appState.competitionOrders || {}).forEach((orderKey) => {
+      const rec = appState.competitionOrders[orderKey];
+      if (!rec || !Array.isArray(rec.order)) return;
+      if (!rec.order.includes(regId)) return;
+      const filtered = rec.order.filter((id) => id !== regId);
+      if (filtered.length === 0) {
+        delete appState.competitionOrders[orderKey];
+      } else {
+        appState.competitionOrders[orderKey] = {
+          ...rec,
+          order: filtered,
+        };
+      }
+    });
   }
 
   function isJudgeOwnSchoolRestricted(
@@ -1917,6 +1994,39 @@ export function createAppStoreRouter(options: {
     if (vals.length === 0) return { average100: 0, judgeCount: 0 };
     const rawSum = vals.reduce((acc, cur) => acc + cur, 0);
     return { average100: Number((rawSum / vals.length).toFixed(2)), judgeCount: vals.length };
+  }
+
+  function computeAppQualifyingRankLookup(compId: string, level: string): Record<string, number> {
+    const normalizedLevel = String(level || '').trim();
+    const levelRegs = appState.registrations.filter(
+      (r) => r.competitionId === compId && String(r.level || '').trim() === normalizedLevel
+    );
+    const judgeById = new Map(appState.judges.map((j) => [j.id, j]));
+    const baseItems = levelRegs.map((reg, idx) => {
+      const isAbsent = Boolean(appState.absentRegs[reg.id]);
+      const excludedForReg = buildExcludedJudgesForReg(reg, judgeById);
+      const rs = appState.roundScores[reg.id] || {};
+      const finalScores = isAbsent ? {} : rs.final || {};
+      const hasRoundStore = Boolean(appState.roundScores[reg.id]);
+      const qualScores = isAbsent
+        ? {}
+        : rs.qualifying || (!hasRoundStore || Object.keys(finalScores).length === 0 ? appState.scores[reg.id] || {} : {});
+      const qualCalc = calcNormalizedAvg100(qualScores, excludedForReg);
+      return { reg, idx, isAbsent, qualCalc };
+    });
+
+    const qualifyingRanked = baseItems
+      .filter((it) => !it.isAbsent && it.qualCalc.judgeCount > 0)
+      .sort((a, b) =>
+        b.qualCalc.average100 !== a.qualCalc.average100
+          ? b.qualCalc.average100 - a.qualCalc.average100
+          : a.idx - b.idx
+      );
+    const qRankMap: Record<string, number> = {};
+    qualifyingRanked.forEach((it, qIdx) => {
+      qRankMap[it.reg.id] = qIdx + 1;
+    });
+    return qRankMap;
   }
 
   function computeAppTop5Ties(compId: string, level: string): {
@@ -3018,6 +3128,7 @@ export function createAppStoreRouter(options: {
     delete appState.checkIns[id];
     delete appState.trophyCheckIns[id];
     delete appState.dharmaQuizSheets[id];
+    removeRegFromCompetitionOrders(id);
     saveStore(appState);
     removedImages.forEach(deleteUploadIfUnused);
     res.json({ ok: true, message: 'ยกเลิกการสมัครแข่งขันเรียบร้อยแล้ว', state: buildClientState(user) });
@@ -3096,6 +3207,7 @@ export function createAppStoreRouter(options: {
         delete appState.checkIns[reg.id];
         delete appState.trophyCheckIns[reg.id];
         delete appState.dharmaQuizSheets[reg.id];
+        removeRegFromCompetitionOrders(reg.id);
       } else if (status === 'checked_in') {
         delete appState.absentRegs[reg.id];
         appState.checkIns[reg.id] = {
@@ -3553,6 +3665,7 @@ export function createAppStoreRouter(options: {
         delete appState.recusedJudges[r.id];
         delete appState.tieBreakNotes[r.id];
         delete appState.dharmaQuizSheets[r.id];
+        removeRegFromCompetitionOrders(r.id);
         return false;
       }
       return true;
@@ -4704,6 +4817,142 @@ export function createAppStoreRouter(options: {
     });
   });
 
+  router.post('/judge/draw-order', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'judge' || !user.judgeId) {
+      res.status(403).json({
+        ok: false,
+        error: 'เฉพาะประธานกรรมการตัดสินที่เข้าสู่ระบบแล้วเท่านั้นที่สามารถกดสุ่มลำดับแข่งขันได้',
+      });
+      return;
+    }
+    const judge = appState.judges.find((j) => j.id === user.judgeId);
+    if (!judge) {
+      res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
+      return;
+    }
+    if (!isChairmanJudgePosition(judge.position)) {
+      res.status(403).json({
+        ok: false,
+        error: 'สงวนสิทธิ์เฉพาะ "ประธานกรรมการตัดสิน" เท่านั้นในการกดสุ่มลำดับทีมแข่งขันต่อหน้าผู้เข้าแข่งขัน',
+      });
+      return;
+    }
+    if (!isDrawEligibleCompetition(judge.competitionId)) {
+      res.status(403).json({
+        ok: false,
+        error: 'กิจกรรมนี้ไม่เปิดใช้งานการจับสลากสุ่มลำดับทีมแข่งขัน',
+      });
+      return;
+    }
+
+    const levelTrim = String(judge.level || '').trim();
+    const metaKey = `${judge.competitionId}__${judge.level}`;
+    const metaAlt = `${judge.competitionId}__${levelTrim}`;
+    const meta = appState.evalMeta[metaKey] || appState.evalMeta[metaAlt];
+    if (meta?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถสุ่มลำดับใหม่ได้' });
+      return;
+    }
+    if (meta?.judgeCompleted) {
+      res.status(403).json({
+        ok: false,
+        error: 'แจ้งผลการตัดสินเสร็จสมบูรณ์แล้ว หากต้องการสุ่มลำดับใหม่กรุณายกเลิกการแจ้งเสร็จสมบูรณ์ก่อน',
+      });
+      return;
+    }
+
+    const isTwoRound = isTwoRoundCompetition(judge.competitionId);
+    const reqRound: SingingRound = isTwoRound && req.body?.round === 'final' ? 'final' : 'qualifying';
+    const orderKey = isTwoRound && reqRound === 'final'
+      ? `${judge.competitionId}__${levelTrim}__final`
+      : `${judge.competitionId}__${levelTrim}`;
+
+    const mode = req.body?.mode === 'clear' ? 'clear' : 'draw';
+    if (mode === 'clear') {
+      delete appState.competitionOrders[orderKey];
+      saveStore(appState);
+      res.json({
+        ok: true,
+        message: 'ล้างผลการจับสลากลำดับทีมแข่งขันเรียบร้อยแล้ว',
+        orderKey,
+        state: buildClientState(user),
+      });
+      return;
+    }
+
+    const onlyCheckedIn = Boolean(req.body?.onlyCheckedIn);
+    let candidateRegs = appState.registrations.filter(
+      (r) =>
+        r.competitionId === judge.competitionId &&
+        String(r.level || '').trim() === levelTrim &&
+        !appState.absentRegs[r.id]
+    );
+
+    if (isTwoRound && reqRound === 'final') {
+      const qualRankLookup = computeAppQualifyingRankLookup(judge.competitionId, judge.level);
+      candidateRegs = candidateRegs.filter((r) => {
+        const qr = qualRankLookup[r.id];
+        return qr !== undefined && qr <= 10;
+      });
+      if (candidateRegs.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลากสุ่มลำดับรอบตัดสิน',
+        });
+        return;
+      }
+    }
+
+    if (onlyCheckedIn) {
+      candidateRegs = candidateRegs.filter((r) => Boolean(appState.checkIns[r.id]?.checkedIn));
+      if (candidateRegs.length === 0) {
+        res.status(400).json({
+          ok: false,
+          error: 'ยังไม่มีทีมที่ลงทะเบียนรายงานตัวเข้าร่วมแข่งขันในระดับชั้นนี้',
+        });
+        return;
+      }
+    }
+
+    if (candidateRegs.length === 0) {
+      res.status(400).json({
+        ok: false,
+        error: 'ไม่พบทีมผู้เข้าแข่งขันสำหรับจับสลากสุ่มลำดับในระดับชั้นนี้',
+      });
+      return;
+    }
+
+    const shuffledIds = candidateRegs.map((r) => r.id);
+    for (let i = shuffledIds.length - 1; i > 0; i -= 1) {
+      const j = crypto.randomInt(0, i + 1);
+      const tmp = shuffledIds[i];
+      shuffledIds[i] = shuffledIds[j];
+      shuffledIds[j] = tmp;
+    }
+
+    const prevRecord = appState.competitionOrders[orderKey];
+    const nextRecord: CompetitionDrawOrderRecord = {
+      order: shuffledIds,
+      drawnAt: new Date().toISOString(),
+      drawnByJudgeId: judge.id,
+      drawnByName: judge.name,
+      drawCount: (prevRecord?.drawCount || 0) + 1,
+      round: reqRound,
+      onlyCheckedIn,
+    };
+    appState.competitionOrders[orderKey] = nextRecord;
+    saveStore(appState);
+
+    res.json({
+      ok: true,
+      orderKey,
+      drawRecord: nextRecord,
+      message: `ประธานกรรมการตัดสินจับสลากสุ่มลำดับทีมแข่งขันเรียบร้อยแล้ว (${shuffledIds.length} ทีม • ครั้งที่ ${nextRecord.drawCount})`,
+      state: buildClientState(user),
+    });
+  });
+
   router.post('/manager/score-complete', (req: Request, res: Response) => {
     const user = getSessionFromReq(req, true);
     if (user.role !== 'manager' && user.role !== 'admin') {
@@ -4793,6 +5042,7 @@ export function createAppStoreRouter(options: {
       delete appState.recusedJudges[regId];
       delete appState.tieBreakNotes[regId];
       delete appState.dharmaQuizSheets[regId];
+      removeRegFromCompetitionOrders(regId);
     } else {
       delete appState.absentRegs[regId];
     }
@@ -5181,6 +5431,7 @@ export function createAppStoreRouter(options: {
       tieBreakNotes: asPlainObj(rawBackup.tieBreakNotes, {}),
       dharmaQuizConfigs: asPlainObj(rawBackup.dharmaQuizConfigs, {}),
       dharmaQuizSheets: asPlainObj(rawBackup.dharmaQuizSheets, {}),
+      competitionOrders: normalizeCompetitionOrdersMap((rawBackup as any).competitionOrders),
       customCriteriaByComp:
         Object.keys(asPlainObj(rawBackup.customCriteriaByComp)).length > 0
           ? { ...defaults.customCriteriaByComp, ...asPlainObj(rawBackup.customCriteriaByComp) }

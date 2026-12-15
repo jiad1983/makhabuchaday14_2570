@@ -60,6 +60,8 @@
         }
       : { totalVisits: 0, todayVisits: 0, todayDate: '', onlineCount: 0, updatedAt: '' },
     evalMeta: initialState.evalMeta || {},
+    competitionOrders: initialState.competitionOrders || {},
+    drawOrderOnlyCheckedIn: false,
     absentRegs: initialState.absentRegs || {},
     recusedJudges: initialState.recusedJudges || {},
     tieBreakNotes: initialState.tieBreakNotes || {},
@@ -263,6 +265,7 @@
       };
     }
     state.evalMeta = s.evalMeta || {};
+    state.competitionOrders = s.competitionOrders || {};
     state.absentRegs = s.absentRegs || {};
     state.recusedJudges = s.recusedJudges || {};
     state.tieBreakNotes = s.tieBreakNotes || {};
@@ -913,6 +916,53 @@
   function isChairmanJudgePosition(position) {
     const pos = String(position || '');
     return pos.indexOf('ประธาน') !== -1 && pos.indexOf('รองประธาน') === -1;
+  }
+
+  const DRAW_ELIGIBLE_COMPETITION_IDS = ['comp-1', 'comp-2', 'comp-3', 'comp-4', 'comp-8', 'comp-9'];
+
+  function isDrawEligibleCompetition(compId) {
+    return DRAW_ELIGIBLE_COMPETITION_IDS.indexOf(compId) !== -1;
+  }
+
+  function getCompetitionOrderKey(compId, level, round) {
+    const lvlTrim = String(level || '').trim();
+    return isTwoRoundComp(compId) && round === 'final'
+      ? compId + '__' + lvlTrim + '__final'
+      : compId + '__' + lvlTrim;
+  }
+
+  function sortRegsByCompetitionOrder(regs, compId, level, round) {
+    if (!isDrawEligibleCompetition(compId)) {
+      return { orderedRegs: regs, drawRecord: null, drawnPositionByRegId: {} };
+    }
+    const orderKey = getCompetitionOrderKey(compId, level, round || 'qualifying');
+    const drawRecord = (state.competitionOrders && state.competitionOrders[orderKey]) || null;
+    if (!drawRecord || !Array.isArray(drawRecord.order) || drawRecord.order.length === 0) {
+      return { orderedRegs: regs, drawRecord: null, drawnPositionByRegId: {} };
+    }
+    const orderIdxMap = {};
+    drawRecord.order.forEach(function (rid, idx) {
+      orderIdxMap[rid] = idx;
+    });
+    const origIdxMap = {};
+    regs.forEach(function (r, idx) {
+      origIdxMap[r.id] = idx;
+    });
+    const orderedRegs = regs.slice().sort(function (a, b) {
+      const oa = Object.prototype.hasOwnProperty.call(orderIdxMap, a.id) ? orderIdxMap[a.id] : -1;
+      const ob = Object.prototype.hasOwnProperty.call(orderIdxMap, b.id) ? orderIdxMap[b.id] : -1;
+      if (oa !== -1 && ob !== -1) return oa - ob;
+      if (oa !== -1) return -1;
+      if (ob !== -1) return 1;
+      return (origIdxMap[a.id] || 0) - (origIdxMap[b.id] || 0);
+    });
+    const drawnPositionByRegId = {};
+    orderedRegs.forEach(function (r) {
+      if (Object.prototype.hasOwnProperty.call(orderIdxMap, r.id)) {
+        drawnPositionByRegId[r.id] = orderIdxMap[r.id] + 1;
+      }
+    });
+    return { orderedRegs: orderedRegs, drawRecord: drawRecord, drawnPositionByRegId: drawnPositionByRegId };
   }
 
   function isJudgeOwnSchoolRestricted(jdg, reg) {
@@ -2979,18 +3029,26 @@
       const isTwoRound = isTwoRoundComp(comp.id);
       const hideCompetitorNames = comp.id === 'comp-10';
       levels.forEach(function (lvl) {
-        const regs = state.registrations.filter(function (r) { return r.competitionId === comp.id && String(r.level || '').trim() === lvl.trim(); });
+        const rawRegs = state.registrations.filter(function (r) { return r.competitionId === comp.id && String(r.level || '').trim() === lvl.trim(); });
+        const orderSorted = sortRegsByCompetitionOrder(rawRegs, comp.id, lvl, 'qualifying');
+        const regs = orderSorted.orderedRegs;
+        const drawRecord = orderSorted.drawRecord;
+        const drawnPosMap = orderSorted.drawnPositionByRegId;
+        const drawNoteHtml = drawRecord
+          ? (' | <strong style="color:#0369a1;">เรียงตามลำดับจับสลาก (ครั้งที่ ' + esc(drawRecord.drawCount) + ' โดย ' + esc(drawRecord.drawnByName || 'ประธานกรรมการตัดสิน') + ')</strong>')
+          : '';
         if (regs.length === 0 && mode !== 'combined-judge') return;
         const sched = state.schedules[comp.id + '__' + lvl] || { venue: '-', timeRange: '08.30 น. เป็นต้นไป' };
         if (mode === 'register') {
           const rows = regs.map(function (r, idx) {
             const sch = getSchool(r.schoolId);
-            const stText = (r.students || []).map(function (s, i) { return (i + 1) + '. ' + s.name; }).join('<br/>');
-            const coText = (r.coaches || []).map(function (c, i) { return (i + 1) + '. ' + (typeof c === 'string' ? c : c.name); }).join('<br/>');
+            const drawnPos = drawnPosMap[r.id];
+            const stText = (r.students || []).map(function (s, i) { return (i + 1) + '. ' + esc(s.name); }).join('<br/>');
+            const coText = (r.coaches || []).map(function (c, i) { return (i + 1) + '. ' + esc(typeof c === 'string' ? c : c.name); }).join('<br/>');
             const qrDataUrl = P.getTeamQrDataUrl ? P.getTeamQrDataUrl(r.id, 130) : '';
-            return '<tr><td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">' + (idx + 1) + '</td><td style="padding:8px;border:1px solid #cbd5e1;">' + esc(sch ? sch.name : '-') + '</td><td style="padding:8px;border:1px solid #cbd5e1;">' + stText + '</td><td style="padding:8px;border:1px solid #cbd5e1;">' + coText + '</td><td style="padding:6px;border:1px solid #cbd5e1;text-align:center;width:58px;">' + (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:42px;height:42px;margin:0 auto;" />' : '') + '</td><td style="padding:8px;border:1px solid #cbd5e1;width:84px;"></td></tr>';
+            return '<tr><td style="padding:8px;border:1px solid #cbd5e1;text-align:center;">' + (drawnPos ? ('<strong>' + drawnPos + '</strong><div style="font-size:9px;color:#0369a1;">(สลาก)</div>') : (idx + 1)) + '</td><td style="padding:8px;border:1px solid #cbd5e1;">' + esc(sch ? sch.name : '-') + '</td><td style="padding:8px;border:1px solid #cbd5e1;">' + stText + '</td><td style="padding:8px;border:1px solid #cbd5e1;">' + coText + '</td><td style="padding:6px;border:1px solid #cbd5e1;text-align:center;width:58px;">' + (qrDataUrl ? '<img src="' + qrDataUrl + '" alt="QR" style="display:block;width:42px;height:42px;margin:0 auto;" />' : '') + '</td><td style="padding:8px;border:1px solid #cbd5e1;width:84px;"></td></tr>';
           }).join('');
-          sheets.push('<div class="page-break" style="width:210mm;min-height:297mm;background:#fff;padding:24px;"><div style="text-align:center;border-bottom:2px solid #059669;padding-bottom:10px;margin-bottom:14px;"><h2 style="margin:0;">แบบลงทะเบียนผู้เข้าแข่งขัน (ใบเซ็นชื่อ)</h2><div style="font-size:14px;font-weight:700;">' + esc(comp.name) + ' • ' + esc(lvl) + '</div><div style="font-size:12px;color:#475569;">สถานที่: ' + esc(sched.venue) + ' | เวลา: ' + esc(sched.timeRange) + '</div></div><table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:#d1fae5;"><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">ที่</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">รายชื่อผู้เข้าแข่งขัน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">ครูผู้ฝึกสอน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">QR เช็กอิน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">ลงลายมือชื่อ</th></tr></thead><tbody>' + rows + '</tbody></table></div>');
+          sheets.push('<div class="page-break" style="width:210mm;min-height:297mm;background:#fff;padding:24px;"><div style="text-align:center;border-bottom:2px solid #059669;padding-bottom:10px;margin-bottom:14px;"><h2 style="margin:0;">แบบลงทะเบียนผู้เข้าแข่งขัน (ใบเซ็นชื่อ)</h2><div style="font-size:14px;font-weight:700;">' + esc(comp.name) + ' • ' + esc(lvl) + '</div><div style="font-size:12px;color:#475569;">สถานที่: ' + esc(sched.venue) + ' | เวลา: ' + esc(sched.timeRange) + drawNoteHtml + '</div></div><table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:#d1fae5;"><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">' + (drawRecord ? 'ลำดับแข่งขัน' : 'ที่') + '</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">รายชื่อผู้เข้าแข่งขัน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">ครูผู้ฝึกสอน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">QR เช็กอิน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">ลงลายมือชื่อ</th></tr></thead><tbody>' + rows + '</tbody></table></div>');
         } else if (mode === 'combined-judge') {
           const levelJudges = state.judges.filter(function (j) {
             return j.competitionId === comp.id && String(j.level || '').trim() === lvl.trim();
@@ -3008,6 +3066,7 @@
             : '<th style="padding:6px 4px;border:1px solid #94a3b8;min-width:28mm;text-align:center;">' + (isDharmaQuiz ? 'ยังไม่มีประธานกรรมการตัดสิน' : 'ยังไม่มีรายชื่อกรรมการ') + '</th>';
           const rowsHtml = regs.map(function (r, idx) {
             const sch = getSchool(r.schoolId);
+            const drawnPos = drawnPosMap[r.id];
             const isAbsent = Boolean(state.absentRegs[r.id]);
             const rankedEntry = rankByRegId[r.id];
             const rInfo = rankedEntry ? rankedEntry.roundInfo : null;
@@ -3043,7 +3102,7 @@
                 ? getRankAwardLabel(rankedEntry.rankNum, false, true, 'อันดับ')
                 : '-');
             return '<tr style="background:' + (idx % 2 === 0 ? '#ffffff' : '#f8fafc') + ';">' +
-              '<td style="padding:6px 4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">' + (idx + 1) + '</td>' +
+              '<td style="padding:6px 4px;border:1px solid #94a3b8;text-align:center;font-weight:700;">' + (drawnPos ? (drawnPos + '<div style="font-size:8.5px;color:#0369a1;">สลาก</div>') : (idx + 1)) + '</td>' +
               '<td style="padding:6px 6px;border:1px solid #94a3b8;font-weight:600;">' + esc(sch ? sch.name : '-') + '</td>' +
               (hideCompetitorNames ? '' : '<td style="padding:6px 6px;border:1px solid #94a3b8;font-size:11px;">' + (studentList || '-') + '</td>') +
               judgeCells +
@@ -3067,11 +3126,11 @@
                   '<div style="font-size:16px;font-weight:700;color:#115e59;">ใบลงคะแนนรวมของคณะกรรมการตัดสินทั้งหมด</div>' +
                   '<div style="font-size:13px;font-weight:700;margin-top:2px;">' + esc(state.eventMeta.titleTh || '') + '</div>' +
                   '<div style="font-size:12px;color:#334155;margin-top:2px;">กิจกรรม: <strong>' + esc(comp.name) + '</strong> (' + esc(comp.type) + ') • ระดับ: <strong>' + esc(lvl) + '</strong></div>' +
-                  '<div style="font-size:11px;color:#475569;margin-top:2px;">' + esc(state.eventMeta.dateTh || '') + ' • สถานที่: ' + esc(sched.venue) + ' • เวลา: ' + esc(sched.timeRange) + '</div>' +
+                  '<div style="font-size:11px;color:#475569;margin-top:2px;">' + esc(state.eventMeta.dateTh || '') + ' • สถานที่: ' + esc(sched.venue) + ' • เวลา: ' + esc(sched.timeRange) + drawNoteHtml + '</div>' +
                 '</div>' +
                 '<table style="width:100%;border-collapse:collapse;font-size:11px;">' +
                   '<thead><tr style="background:#ccfbf1;color:#134e4a;">' +
-                    '<th style="padding:6px 4px;border:1px solid #94a3b8;width:9mm;">ที่</th>' +
+                    '<th style="padding:6px 4px;border:1px solid #94a3b8;width:9mm;">' + (drawRecord ? 'ลำดับ' : 'ที่') + '</th>' +
                     '<th style="padding:6px 6px;border:1px solid #94a3b8;">โรงเรียน</th>' +
                     (hideCompetitorNames ? '' : '<th style="padding:6px 6px;border:1px solid #94a3b8;">ผู้เข้าแข่งขัน</th>') +
                     judgeColsHtml +
@@ -3089,11 +3148,12 @@
           const critHeads = crit.map(function (c) { return '<th style="padding:6px;border:1px solid #cbd5e1;font-size:11px;">' + esc(c.label) + '<br/>(' + esc(c.max) + ')</th>'; }).join('');
           const rows = regs.map(function (r, idx) {
             const sch = getSchool(r.schoolId);
+            const drawnPos = drawnPosMap[r.id];
             const stText = (r.students || []).map(function (s) { return s.name; }).join(', ');
             const emptyCells = crit.map(function () { return '<td style="border:1px solid #cbd5e1;"></td>'; }).join('');
-            return '<tr><td style="padding:7px;border:1px solid #cbd5e1;text-align:center;">' + (idx + 1) + '</td><td style="padding:7px;border:1px solid #cbd5e1;">' + esc(sch ? sch.name : '-') + '</td>' + (hideCompetitorNames ? '' : '<td style="padding:7px;border:1px solid #cbd5e1;">' + esc(stText) + '</td>') + emptyCells + '<td style="border:1px solid #cbd5e1;"></td></tr>';
+            return '<tr><td style="padding:7px;border:1px solid #cbd5e1;text-align:center;">' + (drawnPos ? ('<strong>' + drawnPos + '</strong><div style="font-size:9px;color:#0369a1;">(สลาก)</div>') : (idx + 1)) + '</td><td style="padding:7px;border:1px solid #cbd5e1;">' + esc(sch ? sch.name : '-') + '</td>' + (hideCompetitorNames ? '' : '<td style="padding:7px;border:1px solid #cbd5e1;">' + esc(stText) + '</td>') + emptyCells + '<td style="border:1px solid #cbd5e1;"></td></tr>';
           }).join('');
-          sheets.push('<div class="page-break" style="width:297mm;min-height:210mm;background:#fff;padding:20px;"><div style="text-align:center;border-bottom:2px solid #f59e0b;padding-bottom:8px;margin-bottom:12px;"><h2 style="margin:0;">ใบบันทึกคะแนนกรรมการตัดสิน</h2><div style="font-size:14px;font-weight:700;">' + esc(comp.name) + ' • ' + esc(lvl) + '</div></div><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="background:#fef3c7;"><th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">ที่</th><th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>' + (hideCompetitorNames ? '' : '<th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>') + critHeads + '<th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">รวม (100)</th></tr></thead><tbody>' + rows + '</tbody></table></div>');
+          sheets.push('<div class="page-break" style="width:297mm;min-height:210mm;background:#fff;padding:20px;"><div style="text-align:center;border-bottom:2px solid #f59e0b;padding-bottom:8px;margin-bottom:12px;"><h2 style="margin:0;">ใบบันทึกคะแนนกรรมการตัดสิน</h2><div style="font-size:14px;font-weight:700;">' + esc(comp.name) + ' • ' + esc(lvl) + '</div>' + (drawRecord ? '<div style="font-size:11.5px;color:#0369a1;font-weight:700;margin-top:3px;">เรียงลำดับตามผลจับสลากของประธานกรรมการตัดสิน (ครั้งที่ ' + esc(drawRecord.drawCount) + ')</div>' : '') + '</div><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead><tr style="background:#fef3c7;"><th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">' + (drawRecord ? 'ลำดับแข่งขัน' : 'ที่') + '</th><th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th>' + (hideCompetitorNames ? '' : '<th style="padding:7px;border:1px solid #cbd5e1;text-align:left;">ผู้เข้าแข่งขัน</th>') + critHeads + '<th style="padding:7px;border:1px solid #cbd5e1;text-align:center;">รวม (100)</th></tr></thead><tbody>' + rows + '</tbody></table></div>');
         }
       });
     });
@@ -3104,6 +3164,94 @@
       ? 'ใบลงคะแนนรวมของคณะกรรมการตัดสินทั้งหมด'
       : 'ใบบันทึกคะแนนกรรมการ';
     openPreview(docTitle, sheets.join(''), useWide ? 'A4 landscape' : 'A4 portrait');
+  }
+
+  function printCompetitionOrderSheet(targetCompId, targetLevel, round) {
+    const comp = getComp(targetCompId);
+    if (!comp || !isDrawEligibleCompetition(comp.id)) return;
+    const activeRound = round === 'final' ? 'final' : 'qualifying';
+    const orderKey = getCompetitionOrderKey(comp.id, targetLevel, activeRound);
+    const drawRecord = (state.competitionOrders && state.competitionOrders[orderKey]) || null;
+    if (!drawRecord || !Array.isArray(drawRecord.order) || drawRecord.order.length === 0) {
+      showToast('ยังไม่มีผลการจับสลากลำดับทีมแข่งขันในระดับชั้นนี้', 'error');
+      return;
+    }
+    const lvlTrim = String(targetLevel || '').trim();
+    const rawLevelRegs = state.registrations.filter(function (r) {
+      return r.competitionId === comp.id && String(r.level || '').trim() === lvlTrim;
+    });
+    const regById = {};
+    rawLevelRegs.forEach(function (r) { regById[r.id] = r; });
+    const drawnRegs = drawRecord.order
+      .map(function (id) { return regById[id]; })
+      .filter(function (r) { return Boolean(r) && !state.absentRegs[r.id]; });
+    const sched = state.schedules[comp.id + '__' + targetLevel] || { venue: '-', timeRange: '08.30 น. เป็นต้นไป' };
+    const isTwoRound = isTwoRoundComp(comp.id);
+    const roundTitle = isTwoRound ? (activeRound === 'final' ? 'รอบตัดสิน (1–10)' : 'รอบคัดเลือก') : '';
+    let drawnDateText = drawRecord.drawnAt || '-';
+    try {
+      if (drawRecord.drawnAt) {
+        drawnDateText = new Date(drawRecord.drawnAt).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
+      }
+    } catch (_e) {}
+
+    const rowsHtml = drawnRegs.map(function (reg, idx) {
+      const sch = getSchool(reg.schoolId);
+      const studentLines = (reg.students || []).map(function (st, sIdx) {
+        return (reg.students.length > 1 ? ((sIdx + 1) + '. ') : '') + esc(st.name);
+      }).join('<br/>') || '-';
+      const songText = comp.requiresSongs
+        ? '<div style="font-size:11px;color:#0369a1;margin-top:3px;">เพลง: ' + esc(activeRound === 'final' ? (reg.finalSong || '-') : (reg.qualifyingSong || '-')) + '</div>'
+        : '';
+      const isCheckedIn = isRegCheckedIn(reg.id);
+      return '<tr style="background:' + (idx % 2 === 0 ? '#ffffff' : '#f8fafc') + ';">' +
+        '<td style="padding:9px 6px;border:1px solid #94a3b8;text-align:center;font-weight:800;font-size:14px;color:#1e293b;width:20mm;">ลำดับที่ ' + (idx + 1) + '</td>' +
+        '<td style="padding:8px 10px;border:1px solid #94a3b8;font-weight:700;">' + esc(sch ? sch.name : '-') + '</td>' +
+        '<td style="padding:8px 10px;border:1px solid #94a3b8;">' + studentLines + songText + '</td>' +
+        '<td style="padding:8px 6px;border:1px solid #94a3b8;text-align:center;width:28mm;font-size:11px;">' +
+          (isCheckedIn ? '<span style="color:#047857;font-weight:700;">รายงานตัวแล้ว</span>' : '<span style="color:#64748b;">รอรายงานตัว</span>') +
+        '</td>' +
+        '<td style="padding:8px 6px;border:1px solid #94a3b8;width:28mm;"></td>' +
+      '</tr>';
+    }).join('');
+
+    const htmlSection =
+      '<div class="page-break" style="width:210mm;min-height:297mm;background:#fff;padding:20px 24px;border:1px solid #e2e8f0;display:flex;flex-direction:column;justify-content:space-between;">' +
+        '<div>' +
+          '<div style="text-align:center;border-bottom:2px solid #0284c7;padding-bottom:10px;margin-bottom:14px;">' +
+            '<div style="font-size:17px;font-weight:800;color:#0369a1;">ใบลำดับการแข่งขัน (ผลการจับสลากสุ่มลำดับทีม)</div>' +
+            '<div style="font-size:14px;font-weight:700;margin-top:3px;">' + esc(state.eventMeta.titleTh || '') + '</div>' +
+            '<div style="font-size:13px;color:#334155;margin-top:4px;">กิจกรรม: <strong>' + esc(comp.name) + '</strong> (' + esc(comp.type) + ') • ระดับ: <strong>' + esc(targetLevel) + '</strong>' + (roundTitle ? (' • <strong>' + esc(roundTitle) + '</strong>') : '') + '</div>' +
+            '<div style="font-size:11.5px;color:#475569;margin-top:3px;">' + esc(state.eventMeta.dateTh || '') + ' • สถานที่: ' + esc(sched.venue) + ' • เวลา: ' + esc(sched.timeRange) + '</div>' +
+            '<div style="font-size:11.5px;color:#0f172a;background:#e0f2fe;border:1px solid #bae6fd;border-radius:6px;padding:5px 10px;margin-top:8px;display:inline-block;">' +
+              'ผู้กดสุ่มจับสลากต่อหน้าผู้เข้าแข่งขัน: <strong>' + esc(drawRecord.drawnByName || 'ประธานกรรมการตัดสิน') + '</strong> (ประธานกรรมการตัดสิน) • ครั้งที่ ' + esc(drawRecord.drawCount) + ' • เมื่อ ' + esc(drawnDateText) + ' • จำนวน ' + drawnRegs.length + ' ทีม' +
+            '</div>' +
+          '</div>' +
+          '<table style="width:100%;border-collapse:collapse;font-size:12.5px;">' +
+            '<thead><tr style="background:#e0f2fe;color:#0c4a6e;">' +
+              '<th style="padding:8px 6px;border:1px solid #94a3b8;width:22mm;text-align:center;">ลำดับแข่งขัน</th>' +
+              '<th style="padding:8px 10px;border:1px solid #94a3b8;text-align:left;">โรงเรียน / สถานศึกษา</th>' +
+              '<th style="padding:8px 10px;border:1px solid #94a3b8;text-align:left;">รายชื่อผู้เข้าแข่งขัน</th>' +
+              '<th style="padding:8px 6px;border:1px solid #94a3b8;width:28mm;text-align:center;">สถานะรายงานตัว</th>' +
+              '<th style="padding:8px 6px;border:1px solid #94a3b8;width:28mm;text-align:center;">หมายเหตุ</th>' +
+            '</tr></thead>' +
+            '<tbody>' + (rowsHtml || '<tr><td colspan="5" style="padding:18px;border:1px solid #94a3b8;text-align:center;color:#64748b;">ไม่พบข้อมูลลำดับทีมแข่งขัน</td></tr>') + '</tbody>' +
+          '</table>' +
+        '</div>' +
+        '<div style="margin-top:18px;border-top:1px dashed #cbd5e1;padding-top:12px;display:flex;justify-content:flex-end;font-size:12px;">' +
+          '<div style="text-align:center;width:68mm;">' +
+            '<div>ลงชื่อ......................................................</div>' +
+            '<div style="margin-top:4px;font-weight:700;">(' + esc(drawRecord.drawnByName || '......................................................') + ')</div>' +
+            '<div style="font-size:11px;color:#475569;">ประธานกรรมการตัดสิน (ผู้ดำเนินการจับสลาก)</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
+
+    openPreview(
+      'ใบลำดับการแข่งขัน - ' + comp.name + ' (' + targetLevel + (roundTitle ? ' - ' + roundTitle : '') + ')',
+      htmlSection,
+      'A4 portrait'
+    );
   }
 
   // ---------------- Layout Chrome & Navigation ----------------
@@ -3661,13 +3809,32 @@
     }
     const footerVisEl = document.getElementById('footerVisitorStats');
     if (footerVisEl) {
-      const vs = state.visitorStats || {};
-      footerVisEl.textContent =
-        'ผู้เข้าชมสะสม ' + Number(vs.totalVisits || 0).toLocaleString() +
-        ' ครั้ง · วันนี้ ' + Number(vs.todayVisits || 0).toLocaleString() +
-        ' ครั้ง · กำลังใช้งาน ' + Number(vs.onlineCount || 0).toLocaleString() + ' คน';
+      footerVisEl.innerHTML = buildFooterVisitorHtml(state.visitorStats);
     }
     syncSidebarBounds();
+  }
+
+  function formatVisitorTodayThai(rawDate) {
+    const raw = String(rawDate || '').trim();
+    if (!raw) return 'ประจำวันนี้';
+    try {
+      const parsed = new Date(raw + 'T00:00:00+07:00');
+      if (Number.isNaN(parsed.getTime())) return 'ประจำวันนี้';
+      return parsed.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+    } catch (_e) {
+      return 'ประจำวันนี้';
+    }
+  }
+
+  function buildFooterVisitorHtml(vsObj) {
+    const vs = vsObj || {};
+    return 'ผู้เข้าชมสะสม <strong style="color:#0369a1;font-weight:700;">' +
+      Number(vs.totalVisits || 0).toLocaleString() +
+      '</strong> ครั้ง · วันนี้ <strong style="color:#b45309;font-weight:700;">' +
+      Number(vs.todayVisits || 0).toLocaleString() +
+      '</strong> ครั้ง · กำลังใช้งาน <strong style="color:#047857;font-weight:700;">' +
+      Number(vs.onlineCount || 0).toLocaleString() +
+      '</strong> คน';
   }
 
   // ---------------- Page Renderers ----------------
@@ -3813,20 +3980,68 @@
           '<div class="kpi-card kpi-modern kpi-sky"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">ผู้เข้าแข่งขันรวม</div><div class="kpi-val">' + totalStudents + ' <span class="kpi-unit">คน</span></div></div><span class="kpi-icon">👥</span></div><div class="kpi-foot kpi-foot-wrap"><span><span class="kpi-dot"></span> ครูผู้ฝึกสอน <strong>' + totalCoaches + '</strong> คน</span><span><span class="kpi-dot kpi-dot-indigo"></span> กรรมการ <strong>' + state.judges.length + '</strong> ท่าน</span></div></div>' +
           '<div class="kpi-card kpi-modern ' + (state.registrationOpen ? 'kpi-violet' : 'kpi-rose') + '"><div class="kpi-accent"></div><div class="kpi-top"><div><div class="kpi-label">สถานะรับสมัคร</div><div class="kpi-val kpi-val-status"><span class="kpi-live-dot"></span>' + (state.registrationOpen ? 'เปิดรับสมัคร' : 'ปิดรับสมัคร') + '</div></div><span class="kpi-icon">' + (state.registrationOpen ? '🔓' : '🔒') + '</span></div><div class="kpi-foot"><span class="kpi-dot"></span><span>ประกาศผลคะแนนแล้ว <strong>' + approvedCount + '</strong> กิจกรรม</span></div></div>' +
         '</div>' +
-        '<div class="visitor-strip" id="homeVisitorStatsStrip">' +
-          '<div class="visitor-strip-left">' +
-            '<span class="visitor-strip-icon">📊</span>' +
-            '<div>' +
-              '<div style="font-size:12.5px;font-weight:800;color:#1e293b;">สถิติผู้เข้าใช้งานเว็บไซต์</div>' +
-              '<div style="font-size:11px;color:#64748b;">อัปเดตข้อมูลผู้เข้าชมระบบการแข่งขันแบบต่อเนื่อง</div>' +
+        '<section class="visitor-strip" id="homeVisitorStatsStrip" aria-label="สถิติผู้เข้าใช้งานเว็บไซต์">' +
+          '<div class="visitor-strip-accent"></div>' +
+          '<div class="visitor-strip-body">' +
+            '<div class="visitor-strip-left">' +
+              '<span class="visitor-strip-icon" aria-hidden="true">' +
+                '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>' +
+              '</span>' +
+              '<div>' +
+                '<h2 class="visitor-strip-title">สถิติผู้เข้าใช้งานเว็บไซต์</h2>' +
+                '<div class="visitor-strip-sub">สัปดาห์ส่งเสริมพระพุทธศาสนา วันมาฆบูชา · อัปเดตผู้เข้าชมอัตโนมัติ</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="visitor-strip-metrics">' +
+              '<div class="visitor-metric-item">' +
+                '<div class="visitor-metric-head">' +
+                  '<span class="visitor-metric-badge sky" aria-hidden="true">' +
+                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>' +
+                  '</span>' +
+                  '<div>' +
+                    '<span class="visitor-metric-label">เข้าชมสะสมทั้งหมด</span>' +
+                    '<div class="visitor-metric-mobile-sub">ตั้งแต่เปิดระบบ</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="visitor-metric-val-row">' +
+                  '<strong id="homeVisTotal" class="visitor-metric-num sky tabular-nums">' + Number((state.visitorStats && state.visitorStats.totalVisits) || 0).toLocaleString() + '</strong>' +
+                  '<span class="visitor-metric-unit">ครั้ง</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="visitor-metric-item">' +
+                '<div class="visitor-metric-head">' +
+                  '<span class="visitor-metric-badge amber" aria-hidden="true">' +
+                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>' +
+                  '</span>' +
+                  '<div>' +
+                    '<span class="visitor-metric-label">เข้าชมวันนี้</span>' +
+                    '<div class="visitor-metric-mobile-sub">' + esc(formatVisitorTodayThai(state.visitorStats && state.visitorStats.todayDate)) + '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="visitor-metric-val-row">' +
+                  '<strong id="homeVisToday" class="visitor-metric-num amber tabular-nums">' + Number((state.visitorStats && state.visitorStats.todayVisits) || 0).toLocaleString() + '</strong>' +
+                  '<span class="visitor-metric-unit">ครั้ง</span>' +
+                  '<span class="visitor-metric-date">· ' + esc(formatVisitorTodayThai(state.visitorStats && state.visitorStats.todayDate)) + '</span>' +
+                '</div>' +
+              '</div>' +
+              '<div class="visitor-metric-item">' +
+                '<div class="visitor-metric-head">' +
+                  '<span class="visitor-metric-badge emerald" aria-hidden="true">' +
+                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>' +
+                  '</span>' +
+                  '<div>' +
+                    '<span class="visitor-metric-label">กำลังใช้งานขณะนี้</span>' +
+                    '<div class="visitor-metric-mobile-sub">ออนไลน์ปัจจุบัน</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="visitor-metric-val-row">' +
+                  '<strong id="homeVisOnline" class="visitor-metric-num emerald tabular-nums">' + Number((state.visitorStats && state.visitorStats.onlineCount) || 0).toLocaleString() + '</strong>' +
+                  '<span class="visitor-metric-unit">คน</span>' +
+                '</div>' +
+              '</div>' +
             '</div>' +
           '</div>' +
-          '<div class="visitor-strip-metrics">' +
-            '<div class="visitor-metric-item"><span style="color:#64748b;font-size:12px;">เข้าชมสะสม:</span><strong id="homeVisTotal" class="tabular-nums" style="color:#0f172a;">' + Number((state.visitorStats && state.visitorStats.totalVisits) || 0).toLocaleString() + '</strong><span style="color:#64748b;font-size:12px;">ครั้ง</span></div>' +
-            '<div class="visitor-metric-item"><span style="color:#64748b;font-size:12px;">เข้าชมวันนี้:</span><strong id="homeVisToday" class="tabular-nums" style="color:#b45309;">' + Number((state.visitorStats && state.visitorStats.todayVisits) || 0).toLocaleString() + '</strong><span style="color:#64748b;font-size:12px;">ครั้ง</span></div>' +
-            '<div class="visitor-metric-item"><span style="color:#64748b;font-size:12px;">กำลังใช้งานขณะนี้:</span><strong id="homeVisOnline" class="tabular-nums" style="color:#047857;">' + Number((state.visitorStats && state.visitorStats.onlineCount) || 0).toLocaleString() + '</strong><span style="color:#64748b;font-size:12px;">คน</span></div>' +
-          '</div>' +
-        '</div>' +
+        '</section>' +
         boardHtml +
         '<div class="card">' +
           '<h2 style="margin:0 0 16px;font-size:18px;font-weight:800;">✨ ทางลัดเข้าใช้งานระบบ</h2>' +
@@ -7914,9 +8129,32 @@
         : (state.adminCompManageTab === 'dharma-omr'
           ? 'dharma-omr'
           : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets')));
-    const compRegs = state.registrations.filter(function (r) {
+    const rawCompRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && (state.adminCompManageLevel === 'ทั้งหมด' || r.level === state.adminCompManageLevel);
     });
+    let compRegs = rawCompRegs;
+    let sheetDrawRecord = null;
+    let sheetDrawnPosMap = {};
+    if (state.adminCompManageLevel !== 'ทั้งหมด') {
+      const sortedSheetRes = sortRegsByCompetitionOrder(rawCompRegs, comp.id, state.adminCompManageLevel, 'qualifying');
+      compRegs = sortedSheetRes.orderedRegs;
+      sheetDrawRecord = sortedSheetRes.drawRecord;
+      sheetDrawnPosMap = sortedSheetRes.drawnPositionByRegId;
+    } else if (isDrawEligibleCompetition(comp.id)) {
+      const lvlOrderIdx = {};
+      (comp.levels || []).forEach(function (lv, lIdx) { lvlOrderIdx[lv] = lIdx; });
+      const posByLvl = {};
+      (comp.levels || []).forEach(function (lv) {
+        const sub = rawCompRegs.filter(function (r) { return r.level === lv; });
+        const subRes = sortRegsByCompetitionOrder(sub, comp.id, lv, 'qualifying');
+        Object.assign(sheetDrawnPosMap, subRes.drawnPositionByRegId);
+        posByLvl[lv] = subRes.orderedRegs;
+      });
+      compRegs = [];
+      (comp.levels || []).forEach(function (lv) {
+        if (posByLvl[lv]) compRegs = compRegs.concat(posByLvl[lv]);
+      });
+    }
     const critRows = crit.map(function (c, idx) {
       return '<tr>' +
         '<td>' + esc(c.label) + '</td>' +
@@ -7935,6 +8173,7 @@
       const sheetRankedLookup = buildRankedEntryLookup();
       const sheetRows = compRegs.map(function (r, idx) {
         const sch = getSchool(r.schoolId);
+        const drawnPos = sheetDrawnPosMap[r.id];
         const isAbs = Boolean(state.absentRegs[r.id]);
         const isChk = isRegCheckedIn(r.id);
         const rankedEntry = sheetRankedLookup[r.id];
@@ -7943,7 +8182,7 @@
         const dispScore = hasScore ? rankedEntry.score : 0;
         return '<tr>' +
           '<td style="text-align:center;">' + (idx + 1) + '</td>' +
-          '<td><strong>' + esc(sch ? sch.name : '-') + '</strong><div style="font-size:11.5px;color:#64748b;">' + esc(r.level) + '</div></td>' +
+          '<td><strong>' + esc(sch ? sch.name : '-') + '</strong>' + (drawnPos ? ' <span class="badge badge-sky">ลำดับแข่งขัน #' + drawnPos + '</span>' : '') + '<div style="font-size:11.5px;color:#64748b;">' + esc(r.level) + '</div></td>' +
           '<td>' + esc((r.students || []).map(function (s) { return s.name; }).join(', ')) + '</td>' +
           '<td>' + (isAbs ? '<span class="badge badge-rose">ไม่เข้าร่วม</span>' : (isChk ? '<span class="badge badge-emerald">ลงทะเบียนแล้ว</span>' : '<span class="badge badge-slate">รอลงทะเบียน</span>')) + '</td>' +
           '<td style="text-align:right;">' + (isAbs ? '<span style="color:#be123c;font-weight:700;">ไม่เข้าร่วมแข่งขัน</span>' : (hasScore ? ('<strong>' + dispScore.toFixed(2) + '</strong>' + (rInfo.isTwoRound && rInfo.activeRoundLabel ? '<div style="font-size:11px;color:#b45309;">ผลล่าสุด: ' + esc(rankedEntry.roundGroup === 'qualifying_rest' ? 'รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10)' : rInfo.activeRoundLabel) + '</div>' : '')) : 'รอคะแนน')) + '</td>' +
@@ -7954,10 +8193,12 @@
           '<div class="row-wrap">' +
             '<select class="select" style="width:auto;" id="admSheetComp">' + state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (comp.id === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select>' +
             '<select class="select" style="width:auto;" id="admSheetLvl"><option value="ทั้งหมด">ทุกระดับชั้น</option>' + comp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (state.adminCompManageLevel === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
+            (sheetDrawRecord ? '<button type="button" class="btn btn-sky" id="btnPrintCompOrderSheet">🎲 ใบลำดับจับสลาก (PDF)</button>' : '') +
             '<button type="button" class="btn btn-primary" id="btnPrintRegSheet">🖨 พิมพ์ใบลงทะเบียน (เซ็นชื่อ)</button>' +
             '<button type="button" class="btn btn-amber" id="btnPrintScoreSheet">🖨 พิมพ์ใบบันทึกคะแนนกรรมการ</button>' +
             '<button type="button" class="btn btn-sky" id="btnPrintCombinedJudgeSheet">🖨 ใบลงคะแนนรวม (กรรมการทุกท่าน)</button>' +
           '</div>' +
+          (sheetDrawRecord ? '<div style="font-size:12px;color:#0369a1;font-weight:700;">🎲 เรียงลำดับตามผลการจับสลากของประธานกรรมการตัดสิน (ครั้งที่ ' + esc(sheetDrawRecord.drawCount) + ' โดย ' + esc(sheetDrawRecord.drawnByName || 'ประธานกรรมการตัดสิน') + ')</div>' : '') +
           '<div class="table-wrap"><table class="data-table"><thead><tr><th style="text-align:center;">ที่</th><th>โรงเรียน / ระดับชั้น</th><th>ผู้เข้าแข่งขัน</th><th>สถานะลงทะเบียน</th><th style="text-align:right;">คะแนนล่าสุด</th></tr></thead><tbody>' +
             (sheetRows || '<tr><td colspan="5" style="text-align:center;padding:24px;color:#94a3b8;">ยังไม่มีรายการแข่งขัน</td></tr>') +
           '</tbody></table></div>' +
@@ -8618,6 +8859,9 @@
     if (document.getElementById('admSheetComp')) {
       document.getElementById('admSheetComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.adminCompManageLevel = 'ทั้งหมด'; state.editingCriterionIdx = null; renderAll(); };
       document.getElementById('admSheetLvl').onchange = function (e) { state.adminCompManageLevel = e.target.value; renderAll(); };
+      if (document.getElementById('btnPrintCompOrderSheet')) {
+        document.getElementById('btnPrintCompOrderSheet').onclick = function () { printCompetitionOrderSheet(state.adminCompManageId, state.adminCompManageLevel, 'qualifying'); };
+      }
       document.getElementById('btnPrintRegSheet').onclick = function () { printAdminSheet('register', state.adminCompManageId, state.adminCompManageLevel); };
       document.getElementById('btnPrintScoreSheet').onclick = function () { printAdminSheet('score', state.adminCompManageId, state.adminCompManageLevel); };
       document.getElementById('btnPrintCombinedJudgeSheet').onclick = function () { printAdminSheet('combined-judge', state.adminCompManageId, state.adminCompManageLevel); };
@@ -8975,8 +9219,13 @@
     const levelRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && String(r.level || '').trim() === resolvedLevel.trim();
     });
-    const activeRegs = levelRegs.filter(function (r) { return !state.absentRegs[r.id]; });
-    const absentCount = levelRegs.length - activeRegs.length;
+    const rawActiveRegs = levelRegs.filter(function (r) { return !state.absentRegs[r.id]; });
+    const absentCount = levelRegs.length - rawActiveRegs.length;
+    const activeOrderRound = (isTwoRound && activeRound === 'final') ? 'final' : 'qualifying';
+    const seOrderRes = sortRegsByCompetitionOrder(rawActiveRegs, comp.id, resolvedLevel, activeOrderRound);
+    const activeRegs = seOrderRes.orderedRegs;
+    const seDrawRecord = seOrderRes.drawRecord;
+    const seDrawnPosByRegId = seOrderRes.drawnPositionByRegId;
 
     const rankedList = buildCompetitionRankedList(comp.id, resolvedLevel);
     const scoreEntryTies = detectTop5Ties(rankedList);
@@ -9101,9 +9350,11 @@
             '</div>' +
           '</div>'
         : '';
+      const seDrawnPos = seDrawnPosByRegId[r.id];
       return '<tr style="' + (rowTieGroup ? 'background:#fff1f2;' : '') + '">' +
         '<td style="text-align:center;font-weight:700;">' + (idx + 1) + '</td>' +
         '<td><strong>' + esc(sch ? sch.name : '-') + '</strong> ' +
+          (seDrawnPos ? '<span class="badge badge-sky">ลำดับแข่งขันที่ ' + seDrawnPos + '</span> ' : '') +
           (isChk ? '<span class="badge badge-emerald">รายงานตัวแล้ว</span>' : '<span class="badge badge-slate">ยังไม่รายงานตัว</span>') +
           (isTwoRound && qRank ? ' <span class="badge badge-amber">คัดเลือก #' + qRank + '</span>' : '') +
           (rowTieGroup ? ' <span class="badge badge-rose">⚠️ คะแนน 1–5 เท่ากัน (' + esc(rowTieGroup.scoreText) + ')</span>' : '') +
@@ -9185,7 +9436,10 @@
         '<div class="card stack">' +
           '<div class="row-between" style="font-size:13px;color:#475569;flex-wrap:wrap;gap:10px;">' +
             '<div class="row-wrap" style="gap:10px;align-items:center;">' +
-              '<div>ทีมที่เข้าร่วมบันทึกคะแนน: <strong class="tabular-nums">' + activeRegs.length + '</strong> ทีม' + (absentCount > 0 ? ' <span style="color:#be123c;font-weight:700;">(งดคิดคะแนน/ไม่เข้าร่วม ' + absentCount + ' ทีม)</span>' : '') + '</div>' +
+              '<div>ทีมที่เข้าร่วมบันทึกคะแนน: <strong class="tabular-nums">' + activeRegs.length + '</strong> ทีม' + (absentCount > 0 ? ' <span style="color:#be123c;font-weight:700;">(งดคิดคะแนน/ไม่เข้าร่วม ' + absentCount + ' ทีม)</span>' : '') +
+                (seDrawRecord ? ' <span class="badge badge-sky">เรียงลำดับตามผลจับสลากของประธานกรรมการ</span>' : '') +
+              '</div>' +
+              (seDrawRecord ? '<button type="button" class="btn btn-outline btn-xs" id="btnSePrintCompOrder">🖨 พิมพ์ใบลำดับจับสลาก</button>' : '') +
               (isDharmaQuiz && activeRegs.length > 0
                 ? '<div class="dharma-seg-filter">' +
                     '<button type="button" class="dharma-seg-btn' + (state.dharmaScoreFilter === 'all' ? ' active' : '') + '" data-dharma-filter="all">ทั้งหมด (' + activeRegs.length + ')</button>' +
@@ -9226,6 +9480,11 @@
     if (isTwoRound) {
       document.getElementById('btnSeRoundQual').onclick = function () { state.scoreEntryRound = 'qualifying'; state.scoreEntryDrafts = {}; renderAll(); };
       document.getElementById('btnSeRoundFinal').onclick = function () { state.scoreEntryRound = 'final'; state.scoreEntryDrafts = {}; renderAll(); };
+    }
+    if (document.getElementById('btnSePrintCompOrder')) {
+      document.getElementById('btnSePrintCompOrder').onclick = function () {
+        printCompetitionOrderSheet(comp.id, resolvedLevel, activeOrderRound);
+      };
     }
     if (document.getElementById('btnSeDharmaOmrScan')) {
       document.getElementById('btnSeDharmaOmrScan').onclick = function () {
@@ -10277,6 +10536,8 @@
     const ownSchool = jdg.schoolId ? getSchool(jdg.schoolId) : null;
 
     const baseRegs = state.registrations.filter(function (r) { return r.competitionId === jdg.competitionId && r.level === jdg.level; });
+    const isDrawEligible = isDrawEligibleCompetition(jdg.competitionId);
+    const activeDrawRound = (isTwoRound && activeRound === 'final') ? 'final' : 'qualifying';
     const allRankedForLevel = buildCompetitionRankedList(jdg.competitionId, jdg.level);
     const top5Ties = detectTop5Ties(allRankedForLevel);
     const rankedList = isTwoRound ? allRankedForLevel : [];
@@ -10284,7 +10545,7 @@
     rankedList.forEach(function (e) {
       if (e.qualifyingRank !== null) qualRankMap[e.reg.id] = e.qualifyingRank;
     });
-    const regs = (isTwoRound && activeRound === 'final')
+    const baseSortedRegs = (isTwoRound && activeRound === 'final')
       ? baseRegs.slice().sort(function (a, b) {
           const qa = qualRankMap[a.id] !== undefined ? qualRankMap[a.id] : 9999;
           const qb = qualRankMap[b.id] !== undefined ? qualRankMap[b.id] : 9999;
@@ -10294,6 +10555,19 @@
           return qa - qb;
         })
       : baseRegs;
+    const judgeOrderRes = sortRegsByCompetitionOrder(baseSortedRegs, jdg.competitionId, jdg.level, activeDrawRound);
+    const regs = judgeOrderRes.orderedRegs;
+    const currentDrawRecord = isDrawEligible ? judgeOrderRes.drawRecord : null;
+    const drawnPositionByRegId = isDrawEligible ? judgeOrderRes.drawnPositionByRegId : {};
+    const drawCandidateRegs = baseRegs.filter(function (r) {
+      if (state.absentRegs[r.id]) return false;
+      if (isTwoRound && activeDrawRound === 'final') {
+        const qr = qualRankMap[r.id];
+        return qr !== undefined && qr <= 10;
+      }
+      return true;
+    });
+    const checkedInDrawCandidateCount = drawCandidateRegs.filter(function (r) { return isRegCheckedIn(r.id); }).length;
 
     const regOrderIndexMap = {};
     const schoolStatsMap = {};
@@ -10500,9 +10774,12 @@
             : '<button type="button" class="btn btn-primary btn-xs jdg-save-one" data-reg="' + esc(reg.id) + '"' + (isApproved ? ' disabled' : '') + '>💾 บันทึกทีมนี้</button>')
         : '';
 
+      const drawnPos = drawnPositionByRegId[reg.id];
       return '<div class="card stack-sm" style="' + cardBgStyle + '">' +
         '<div class="row-between">' +
-          '<div><span class="badge badge-sky">ทีมที่ ' + (idx + 1) + '</span> ' +
+          '<div>' +
+          (drawnPos ? '<span class="badge" style="background:#0284c7;color:#fff;border-color:#0284c7;">🎲 ลำดับแข่งขันที่ ' + drawnPos + '</span> ' : '') +
+          '<span class="badge badge-sky">ทีมที่ ' + (idx + 1) + '</span> ' +
           (!isAbsent
             ? (isCheckedIn
                 ? '<span class="badge badge-emerald">ลงทะเบียนรายงานตัวแล้ว</span> '
@@ -10660,6 +10937,45 @@
         '</div>'
       : '';
 
+    const drawOrderPanelHtml = isDrawEligible
+      ? '<div class="card stack-sm" style="border-color:#7dd3fc;background:linear-gradient(to right,#f0f9ff,#eef2ff);">' +
+          '<div class="row-between" style="flex-wrap:wrap;gap:12px;">' +
+            '<div style="flex:1;min-width:240px;">' +
+              '<div class="row-wrap" style="gap:6px;align-items:center;margin-bottom:4px;">' +
+                '<strong style="font-size:14px;color:#0f172a;">🎲 จับสลากสุ่มลำดับทีมแข่งขัน' + (isTwoRound ? (' (' + esc(activeRoundLabel) + ')') : '') + '</strong>' +
+                '<span class="badge badge-amber">เฉพาะประธานกรรมการตัดสินต่อหน้าทีมที่เข้าแข่งขันเท่านั้น</span>' +
+              '</div>' +
+              '<div style="font-size:12.5px;color:#475569;line-height:1.5;">' +
+                (currentDrawRecord
+                  ? ('จับสลากแล้ว <strong>' + currentDrawRecord.order.length + ' ทีม</strong> (ครั้งที่ ' + esc(currentDrawRecord.drawCount) + ') โดย <strong>' + esc(currentDrawRecord.drawnByName || 'ประธานกรรมการตัดสิน') + '</strong> • ระบบเรียงลำดับทีมด้านล่างตามผลจับสลากให้อัตโนมัติ')
+                  : (isChairman
+                      ? 'กดเปิดหน้าต่างจับสลากเพื่อแสดงบนหน้าจอต่อหน้าผู้เข้าแข่งขัน และสุ่มลำดับคิวการแข่งขันอย่างโปร่งใส'
+                      : 'รอประธานกรรมการตัดสินกดจับสลากสุ่มลำดับทีมต่อหน้าผู้เข้าแข่งขัน (กรรมการท่านอื่นจะเห็นผลลำดับโดยอัตโนมัติ)')) +
+              '</div>' +
+            '</div>' +
+            '<div class="row-wrap" style="gap:8px;align-items:center;">' +
+              (isChairman
+                ? '<button type="button" class="btn ' + ((isApproved || isJudgeCompleted || drawCandidateRegs.length === 0) ? 'btn-outline' : 'btn-sky') + '" id="btnOpenCompDrawModal"' + ((isApproved || isJudgeCompleted || drawCandidateRegs.length === 0) ? ' disabled' : '') + '>🎲 ' + (currentDrawRecord ? 'เปิดจอจับสลาก / สุ่มใหม่' : 'จับสลากลำดับทีมต่อหน้าผู้เข้าแข่งขัน') + '</button>'
+                : '') +
+              (currentDrawRecord
+                ? '<button type="button" class="btn btn-outline btn-sm" id="btnPrintCompOrderJudge">🖨 พิมพ์ใบลำดับการแข่งขัน</button>'
+                : '') +
+            '</div>' +
+          '</div>' +
+          (currentDrawRecord
+            ? '<div class="row-wrap" style="gap:6px;padding-top:8px;border-top:1px solid #bae6fd;">' +
+                currentDrawRecord.order.slice(0, 12).map(function (rid, idx) {
+                  const regObj = baseRegs.find(function (x) { return x.id === rid; });
+                  if (!regObj || state.absentRegs[rid]) return '';
+                  const sObj = getSchool(regObj.schoolId);
+                  return '<span class="badge" style="background:#fff;border:1px solid #bae6fd;color:#0f172a;font-weight:600;"><strong style="color:#0369a1;margin-right:4px;">#' + (idx + 1) + '</strong>' + esc(sObj ? sObj.name : '-') + '</span>';
+                }).join('') +
+                (currentDrawRecord.order.length > 12 ? '<span class="badge badge-sky">+' + (currentDrawRecord.order.length - 12) + ' ทีม</span>' : '') +
+              '</div>'
+            : '') +
+        '</div>'
+      : '';
+
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card row-between">' +
@@ -10672,9 +10988,21 @@
         statusBannersHtml +
         dharmaInfoBarHtml +
         roundSwitcherHtml +
+        drawOrderPanelHtml +
         schoolSelectorHtml +
         (cards || '<div class="card" style="text-align:center;color:#94a3b8;">ยังไม่มีทีมสมัครแข่งขันในระดับนี้</div>') +
       '</div>';
+
+    if (document.getElementById('btnOpenCompDrawModal')) {
+      document.getElementById('btnOpenCompDrawModal').onclick = function () {
+        openCompetitionDrawModal(activeDrawRound);
+      };
+    }
+    if (document.getElementById('btnPrintCompOrderJudge')) {
+      document.getElementById('btnPrintCompOrderJudge').onclick = function () {
+        printCompetitionOrderSheet(jdg.competitionId, jdg.level, activeDrawRound);
+      };
+    }
 
     if (document.getElementById('btnJdgDharmaOmrScan')) {
       document.getElementById('btnJdgDharmaOmrScan').onclick = function () { openDharmaOmrScannerForLevel(jdg.level, null); };
@@ -11012,6 +11340,271 @@
           }
         };
       }
+    }
+
+    function openCompetitionDrawModal(targetRound) {
+      if (!isChairman || !isDrawEligible) return;
+      const mc = document.getElementById('modalContainer');
+      if (!mc) return;
+      let rolling = false;
+      let tick = 0;
+      let confirmRedraw = false;
+      let modalError = '';
+      let tickTimer = null;
+
+      function getLatestDrawRec() {
+        const key = getCompetitionOrderKey(jdg.competitionId, jdg.level, targetRound);
+        return (state.competitionOrders && state.competitionOrders[key]) || null;
+      }
+
+      function getEffectiveCandidates() {
+        return (state.drawOrderOnlyCheckedIn && checkedInDrawCandidateCount > 0)
+          ? drawCandidateRegs.filter(function (r) { return isRegCheckedIn(r.id); })
+          : drawCandidateRegs;
+      }
+
+      function renderDrawModal() {
+        const latestRec = getLatestDrawRec();
+        const effectiveCandidates = getEffectiveCandidates();
+        const latestMeta = state.evalMeta[jdg.competitionId + '__' + jdg.level] || {};
+        const lockedByEval = Boolean(latestMeta.approved) || Boolean(latestMeta.judgeCompleted);
+        let latestDateText = '';
+        if (latestRec && latestRec.drawnAt) {
+          latestDateText = latestRec.drawnAt;
+          try {
+            latestDateText = new Date(latestRec.drawnAt).toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' });
+          } catch (_e) {}
+        }
+
+        let bodyContentHtml = '';
+        if (rolling) {
+          const slotCount = Math.min(4, Math.max(1, effectiveCandidates.length));
+          const slotsHtml = [];
+          for (let sIdx = 0; sIdx < slotCount; sIdx += 1) {
+            const pick = effectiveCandidates.length > 0 ? effectiveCandidates[(tick * 3 + sIdx * 7) % effectiveCandidates.length] : null;
+            const pickSch = pick ? getSchool(pick.schoolId) : null;
+            slotsHtml.push(
+              '<div style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.22);border-radius:14px;padding:12px 14px;text-align:left;">' +
+                '<div style="font-size:11px;font-weight:700;color:#fde68a;">กำลังสุ่มลำดับที่ ' + (sIdx + 1) + '...</div>' +
+                '<div id="drawRollSch_' + sIdx + '" style="font-size:15px;font-weight:800;color:#fff;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(pickSch ? pickSch.name : '-') + '</div>' +
+                '<div id="drawRollStu_' + sIdx + '" style="font-size:12px;color:#bae6fd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(pick ? ((pick.students || []).map(function (st) { return st.name; }).join(', ') || '-') : '-') + '</div>' +
+              '</div>'
+            );
+          }
+          bodyContentHtml =
+            '<div style="background:linear-gradient(135deg,#0c4a6e,#312e81,#0f172a);color:#fff;border-radius:18px;padding:28px 20px;text-align:center;">' +
+              '<div style="display:inline-block;background:rgba(251,191,36,0.2);border:1px solid rgba(253,224,71,0.45);color:#fef08a;padding:5px 14px;border-radius:8px;font-size:12px;font-weight:800;margin-bottom:18px;">🔄 กำลังจับสลากสุ่มลำดับทีมเข้าแข่งขันต่อหน้าผู้เข้าแข่งขัน...</div>' +
+              '<div class="grid-2" style="gap:12px;max-width:640px;margin:0 auto;">' + slotsHtml.join('') + '</div>' +
+            '</div>';
+        } else if (latestRec && Array.isArray(latestRec.order) && latestRec.order.length > 0) {
+          const cardItemsHtml = latestRec.order.map(function (rid, idx) {
+            const regObj = baseRegs.find(function (x) { return x.id === rid; });
+            if (!regObj) return '';
+            const sch = getSchool(regObj.schoolId);
+            const isChk = isRegCheckedIn(rid);
+            return '<div style="background:#fff;border:1px solid #cbd5e1;border-radius:14px;padding:12px;display:flex;align-items:center;gap:12px;">' +
+              '<div style="width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,#0284c7,#4338ca);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;flex-shrink:0;">' +
+                '<span style="font-size:9px;font-weight:700;opacity:0.9;">ลำดับ</span>' +
+                '<span style="font-size:18px;font-weight:800;line-height:1;">' + (idx + 1) + '</span>' +
+              '</div>' +
+              '<div style="min-width:0;flex:1;">' +
+                '<div style="font-size:13.5px;font-weight:800;color:#0f172a;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(sch ? sch.name : '-') + '</div>' +
+                '<div style="font-size:12px;color:#475569;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc((regObj.students || []).map(function (st) { return st.name; }).join(', ') || '-') + '</div>' +
+                '<div class="row-wrap" style="gap:4px;margin-top:4px;">' +
+                  '<span class="badge ' + (isChk ? 'badge-emerald' : 'badge-slate') + '" style="font-size:10px;">' + (isChk ? 'รายงานตัวแล้ว' : 'ยังไม่รายงานตัว') + '</span>' +
+                  (comp && comp.requiresSongs ? '<span class="badge badge-amber" style="font-size:10px;">เพลง: ' + esc(targetRound === 'final' ? (regObj.finalSong || '-') : (regObj.qualifyingSong || '-')) + '</span>' : '') +
+                '</div>' +
+              '</div>' +
+            '</div>';
+          }).join('');
+          bodyContentHtml =
+            '<div class="stack-sm">' +
+              '<div class="row-between" style="font-size:12px;font-weight:700;color:#475569;">' +
+                '<span>ผลการจับสลากลำดับการแข่งขัน (' + latestRec.order.length + ' ทีม)</span>' +
+                '<span style="color:#047857;">บันทึกเข้าระบบและเรียงลำดับให้กรรมการทุกท่านแล้ว</span>' +
+              '</div>' +
+              '<div class="grid-2" style="gap:10px;">' + cardItemsHtml + '</div>' +
+            '</div>';
+        } else {
+          bodyContentHtml =
+            '<div style="background:#fff;border:1.5px dashed #7dd3fc;border-radius:16px;padding:28px 20px;text-align:center;">' +
+              '<div style="font-size:34px;margin-bottom:8px;">🎲</div>' +
+              '<div style="font-size:15px;font-weight:800;color:#0f172a;">ยังไม่ได้จับสลากลำดับทีมแข่งขันในรอบนี้</div>' +
+              '<p style="margin:6px auto 0;max-width:480px;font-size:13px;color:#64748b;">เปิดหน้าต่างนี้ต่อหน้าผู้เข้าแข่งขันทุกทีม แล้วให้ประธานกรรมการตัดสินกดปุ่ม “เริ่มสุ่มจับสลากลำดับทีม” ด้านล่าง ระบบจะสุ่มและประกาศลำดับที่ 1–' + effectiveCandidates.length + ' อย่างยุติธรรม</p>' +
+            '</div>';
+        }
+
+        mc.innerHTML =
+          '<div class="modal-backdrop z-results" id="compDrawBackdrop">' +
+            '<div class="modal-box wide" style="display:flex;flex-direction:column;">' +
+              '<div class="modal-header" style="background:linear-gradient(to right,#0369a1,#4338ca,#0284c7);color:#fff;flex-shrink:0;">' +
+                '<div>' +
+                  '<div style="font-size:11px;font-weight:800;color:#fef08a;">🛡 ดำเนินการโดยประธานกรรมการตัดสินต่อหน้าทีมผู้เข้าแข่งขัน</div>' +
+                  '<strong style="font-size:17px;">จับสลากสุ่มลำดับการแข่งขัน — ' + esc(comp ? comp.name : '-') + '</strong>' +
+                  '<div style="font-size:12px;opacity:0.92;margin-top:2px;">ระดับ: <strong>' + esc(jdg.level) + '</strong>' + (isTwoRound ? (' • รอบ: <strong>' + esc(targetRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก') + '</strong>') : '') + ' • ประธานกรรมการ: <strong>' + esc(jdg.name) + '</strong></div>' +
+                '</div>' +
+                '<button type="button" class="btn btn-outline btn-xs" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);" id="btnCloseCompDrawX"' + (rolling ? ' disabled' : '') + '>✕</button>' +
+              '</div>' +
+              '<div class="modal-body stack" style="overflow-y:auto;flex:1;background:#f8fafc;">' +
+                '<div class="card-compact row-between" style="flex-wrap:wrap;gap:10px;background:#fff;">' +
+                  '<div style="font-size:13px;color:#334155;">' +
+                    '<div>ทีมที่มีสิทธิ์จับสลากในรอบนี้: <strong style="color:#0369a1;font-size:15px;">' + effectiveCandidates.length + ' ทีม</strong> <span style="font-size:12px;color:#64748b;">(รายงานตัวแล้ว ' + checkedInDrawCandidateCount + '/' + drawCandidateRegs.length + ' ทีม)</span></div>' +
+                    (checkedInDrawCandidateCount > 0
+                      ? '<label style="display:inline-flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;font-weight:700;cursor:pointer;">' +
+                          '<input type="checkbox" id="chkDrawOnlyCheckedIn"' + (state.drawOrderOnlyCheckedIn ? ' checked' : '') + ((rolling || lockedByEval) ? ' disabled' : '') + ' />' +
+                          '<span>สุ่มเฉพาะทีมที่ลงทะเบียนรายงานตัวแล้ว (' + checkedInDrawCandidateCount + ' ทีม)</span>' +
+                        '</label>'
+                      : '') +
+                  '</div>' +
+                  (latestRec
+                    ? '<div style="text-align:right;background:#f0f9ff;border:1px solid #bae6fd;border-radius:10px;padding:6px 12px;font-size:12px;">' +
+                        '<div style="font-weight:800;color:#0c4a6e;">จับสลากล่าสุดครั้งที่ ' + esc(latestRec.drawCount) + '</div>' +
+                        '<div style="color:#475569;">' + esc(latestDateText) + '</div>' +
+                      '</div>'
+                    : '') +
+                '</div>' +
+                (modalError ? '<div class="card-compact" style="background:#fff1f2;border-color:#fda4af;color:#9f1239;font-size:13px;font-weight:700;">⚠️ ' + esc(modalError) + '</div>' : '') +
+                bodyContentHtml +
+                (confirmRedraw && latestRec && !rolling
+                  ? '<div class="card-compact row-between" style="flex-wrap:wrap;gap:10px;background:#fffbeb;border:2px solid #fbbf24;">' +
+                      '<div style="font-size:13px;font-weight:800;color:#78350f;">ยืนยันการสุ่มจับสลากใหม่? ผลลำดับเดิม (ครั้งที่ ' + esc(latestRec.drawCount) + ') จะถูกแทนที่ด้วยลำดับใหม่ทันที</div>' +
+                      '<div class="row-wrap">' +
+                        '<button type="button" class="btn btn-outline btn-xs" id="btnDrawCancelRedraw">ยกเลิก</button>' +
+                        '<button type="button" class="btn btn-amber btn-xs" id="btnDrawConfirmRedraw">ยืนยันสุ่มใหม่ต่อหน้าทีม</button>' +
+                      '</div>' +
+                    '</div>'
+                  : '') +
+              '</div>' +
+              '<div style="padding:14px 20px;border-top:1px solid #e2e8f0;background:#fff;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;">' +
+                '<div class="row-wrap">' +
+                  (latestRec
+                    ? '<button type="button" class="btn btn-sky btn-sm" id="btnDrawModalPrint"' + (rolling ? ' disabled' : '') + '>🖨 พิมพ์ใบลำดับการแข่งขัน (PDF)</button>' +
+                      '<button type="button" class="btn btn-rose btn-sm" id="btnDrawModalClear"' + ((rolling || lockedByEval) ? ' disabled' : '') + '>🗑 ล้างผลลำดับ</button>'
+                    : '') +
+                '</div>' +
+                '<div class="row-wrap">' +
+                  '<button type="button" class="btn btn-outline btn-sm" id="btnCloseCompDraw"' + (rolling ? ' disabled' : '') + '>ปิดหน้าต่าง</button>' +
+                  '<button type="button" class="btn btn-primary btn-sm" id="btnTriggerCompDraw"' + ((rolling || lockedByEval || effectiveCandidates.length === 0) ? ' disabled' : '') + '>' +
+                    (rolling ? '⏳ กำลังสุ่มลำดับ...' : (latestRec ? '🎲 สุ่มจับสลากใหม่' : ('🎲 เริ่มสุ่มจับสลากลำดับ (' + effectiveCandidates.length + ' ทีม)'))) +
+                  '</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+
+        const closeDrawModal = function () {
+          if (rolling) return;
+          if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+          mc.innerHTML = '';
+        };
+        document.getElementById('compDrawBackdrop').onclick = function (e) {
+          if (e.target.id === 'compDrawBackdrop') closeDrawModal();
+        };
+        document.getElementById('btnCloseCompDrawX').onclick = closeDrawModal;
+        document.getElementById('btnCloseCompDraw').onclick = closeDrawModal;
+        if (document.getElementById('chkDrawOnlyCheckedIn')) {
+          document.getElementById('chkDrawOnlyCheckedIn').onchange = function (e) {
+            state.drawOrderOnlyCheckedIn = Boolean(e.target.checked);
+            renderDrawModal();
+          };
+        }
+        if (document.getElementById('btnDrawModalPrint')) {
+          document.getElementById('btnDrawModalPrint').onclick = function () {
+            printCompetitionOrderSheet(jdg.competitionId, jdg.level, targetRound);
+          };
+        }
+        if (document.getElementById('btnDrawModalClear')) {
+          document.getElementById('btnDrawModalClear').onclick = async function () {
+            if (rolling || lockedByEval) return;
+            rolling = true;
+            modalError = '';
+            renderDrawModal();
+            try {
+              const res = await apiCall('draw_competition_order', { mode: 'clear', round: targetRound });
+              confirmRedraw = false;
+              showToast(res.message || 'ล้างผลการจับสลากลำดับทีมแข่งขันเรียบร้อยแล้ว');
+              renderAll();
+            } catch (err) {
+              modalError = (err && err.message) || 'ไม่สามารถล้างผลการจับสลากได้';
+              showToast(modalError, 'error');
+            } finally {
+              rolling = false;
+              renderDrawModal();
+            }
+          };
+        }
+        if (document.getElementById('btnDrawCancelRedraw')) {
+          document.getElementById('btnDrawCancelRedraw').onclick = function () {
+            confirmRedraw = false;
+            renderDrawModal();
+          };
+        }
+        async function executeDrawAction() {
+          if (rolling || lockedByEval) return;
+          const eff = getEffectiveCandidates();
+          if (eff.length === 0) {
+            modalError = (isTwoRound && targetRound === 'final')
+              ? 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลาก'
+              : 'ไม่พบทีมผู้เข้าแข่งขันสำหรับจับสลากสุ่มลำดับในระดับชั้นนี้';
+            showToast(modalError, 'error');
+            renderDrawModal();
+            return;
+          }
+          confirmRedraw = false;
+          modalError = '';
+          rolling = true;
+          tick = 0;
+          renderDrawModal();
+          tickTimer = setInterval(function () {
+            tick += 1;
+            const slotCount = Math.min(4, Math.max(1, eff.length));
+            for (let sIdx = 0; sIdx < slotCount; sIdx += 1) {
+              const pick = eff[(tick * 3 + sIdx * 7) % eff.length];
+              const pickSch = pick ? getSchool(pick.schoolId) : null;
+              const schEl = document.getElementById('drawRollSch_' + sIdx);
+              const stuEl = document.getElementById('drawRollStu_' + sIdx);
+              if (schEl) schEl.textContent = pickSch ? pickSch.name : '-';
+              if (stuEl) stuEl.textContent = pick ? ((pick.students || []).map(function (st) { return st.name; }).join(', ') || '-') : '-';
+            }
+          }, 90);
+          try {
+            const delayPromise = new Promise(function (resolve) { setTimeout(resolve, 1350); });
+            const apiPromise = apiCall('draw_competition_order', {
+              mode: 'draw',
+              round: targetRound,
+              onlyCheckedIn: Boolean(state.drawOrderOnlyCheckedIn && checkedInDrawCandidateCount > 0),
+            });
+            const results = await Promise.all([apiPromise, delayPromise]);
+            const res = results[0];
+            showToast((res && res.message) || 'ประธานกรรมการตัดสินจับสลากสุ่มลำดับทีมแข่งขันเรียบร้อยแล้ว');
+            renderAll();
+          } catch (err) {
+            modalError = (err && err.message) || 'ไม่สามารถจับสลากสุ่มลำดับทีมได้';
+            showToast(modalError, 'error');
+          } finally {
+            if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+            rolling = false;
+            renderDrawModal();
+          }
+        }
+        if (document.getElementById('btnDrawConfirmRedraw')) {
+          document.getElementById('btnDrawConfirmRedraw').onclick = function () {
+            void executeDrawAction();
+          };
+        }
+        if (document.getElementById('btnTriggerCompDraw')) {
+          document.getElementById('btnTriggerCompDraw').onclick = function () {
+            if (getLatestDrawRec()) {
+              confirmRedraw = true;
+              renderDrawModal();
+            } else {
+              void executeDrawAction();
+            }
+          };
+        }
+      }
+
+      renderDrawModal();
     }
 
     if (isChairman && document.getElementById('btnToggleChairmanComplete')) {
@@ -12235,10 +12828,7 @@
       const vs = state.visitorStats || {};
       const fEl = document.getElementById('footerVisitorStats');
       if (fEl) {
-        fEl.textContent =
-          'ผู้เข้าชมสะสม ' + Number(vs.totalVisits || 0).toLocaleString() +
-          ' ครั้ง · วันนี้ ' + Number(vs.todayVisits || 0).toLocaleString() +
-          ' ครั้ง · กำลังใช้งาน ' + Number(vs.onlineCount || 0).toLocaleString() + ' คน';
+        fEl.innerHTML = buildFooterVisitorHtml(vs);
       }
       const tEl = document.getElementById('homeVisTotal');
       const dEl = document.getElementById('homeVisToday');

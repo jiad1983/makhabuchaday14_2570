@@ -321,6 +321,79 @@ function gradePhpDharmaQuizAnswers(array $cfg, $rawAnswers): array
     ];
 }
 
+function removeRegFromPhpCompetitionOrders(array &$db, string $regId): void
+{
+    if ($regId === '' || !isset($db['competitionOrders']) || !is_array($db['competitionOrders'])) {
+        return;
+    }
+    foreach ($db['competitionOrders'] as $orderKey => $rec) {
+        if (!is_array($rec) || !is_array($rec['order'] ?? null)) {
+            continue;
+        }
+        if (!in_array($regId, $rec['order'], true)) {
+            continue;
+        }
+        $filtered = array_values(array_filter($rec['order'], static function ($id) use ($regId) {
+            return (string)$id !== $regId;
+        }));
+        if (count($filtered) === 0) {
+            unset($db['competitionOrders'][$orderKey]);
+        } else {
+            $rec['order'] = $filtered;
+            $db['competitionOrders'][$orderKey] = $rec;
+        }
+    }
+}
+
+function computePhpQualifyingRankLookup(array $db, string $compId, string $level): array
+{
+    $normLevel = trim($level);
+    $levelRegs = [];
+    foreach (($db['registrations'] ?? []) as $r) {
+        if (($r['competitionId'] ?? '') === $compId && trim((string)($r['level'] ?? '')) === $normLevel) {
+            $levelRegs[] = $r;
+        }
+    }
+    $baseItems = [];
+    foreach ($levelRegs as $idx => $reg) {
+        $regId = (string)($reg['id'] ?? '');
+        $isAbsent = !empty($db['absentRegs'][$regId]);
+        $excludedForReg = buildPhpExcludedJudgesForReg($db, $reg);
+        $rs = is_array($db['roundScores'][$regId] ?? null) ? $db['roundScores'][$regId] : [];
+        $finalScores = $isAbsent ? [] : (is_array($rs['final'] ?? null) ? $rs['final'] : []);
+        $hasRoundStore = isset($db['roundScores'][$regId]) && is_array($db['roundScores'][$regId]);
+        if ($isAbsent) {
+            $qualScores = [];
+        } elseif (isset($rs['qualifying']) && is_array($rs['qualifying'])) {
+            $qualScores = $rs['qualifying'];
+        } elseif (!$hasRoundStore || count($finalScores) === 0) {
+            $qualScores = is_array($db['scores'][$regId] ?? null) ? $db['scores'][$regId] : [];
+        } else {
+            $qualScores = [];
+        }
+        $baseItems[] = [
+            'reg' => $reg,
+            'idx' => $idx,
+            'isAbsent' => $isAbsent,
+            'qualCalc' => calcPhpNormalizedAvg100($qualScores, $excludedForReg),
+        ];
+    }
+    $qualifyingRanked = array_values(array_filter($baseItems, static function ($it) {
+        return !$it['isAbsent'] && $it['qualCalc']['judgeCount'] > 0;
+    }));
+    usort($qualifyingRanked, static function ($a, $b) {
+        if ($b['qualCalc']['average100'] !== $a['qualCalc']['average100']) {
+            return ($b['qualCalc']['average100'] > $a['qualCalc']['average100']) ? 1 : -1;
+        }
+        return $a['idx'] <=> $b['idx'];
+    });
+    $qRankMap = [];
+    foreach ($qualifyingRanked as $qIdx => $it) {
+        $qRankMap[(string)$it['reg']['id']] = $qIdx + 1;
+    }
+    return $qRankMap;
+}
+
 function computePhpTop5Ties(array $db, string $compId, string $level): array
 {
     $normLevel = trim($level);
@@ -2074,6 +2147,7 @@ switch ($action) {
             $db['tieBreakNotes'][$regId],
             $db['dharmaQuizSheets'][$regId]
         );
+        removeRegFromPhpCompetitionOrders($db, $regId);
         persistDbOrFail($db);
         foreach ($removedUploads as $oldPath) {
             deleteLocalUploadIfUnused($oldPath, $db);
@@ -2173,6 +2247,7 @@ switch ($action) {
                     $db['trophyCheckIns'][$id],
                     $db['dharmaQuizSheets'][$id]
                 );
+                removeRegFromPhpCompetitionOrders($db, $id);
             } elseif ($status === 'checked_in') {
                 unset($db['absentRegs'][$id]);
                 $db['checkIns'][$id] = [
@@ -2506,6 +2581,7 @@ switch ($action) {
                 $db['tieBreakNotes'][$rId],
                 $db['dharmaQuizSheets'][$rId]
             );
+            removeRegFromPhpCompetitionOrders($db, $rId);
         }
         persistDbOrFail($db);
         jsonResponse(200, ['ok' => true, 'message' => 'ลบโรงเรียนเรียบร้อยแล้ว', 'state' => buildClientPayload($db, $_SESSION['auth'])]);
@@ -3796,6 +3872,7 @@ switch ($action) {
                 $db['tieBreakNotes'][$regId],
                 $db['dharmaQuizSheets'][$regId]
             );
+            removeRegFromPhpCompetitionOrders($db, $regId);
             $msg = 'บันทึกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว';
         } else {
             unset($db['absentRegs'][$regId]);
@@ -3803,6 +3880,150 @@ switch ($action) {
         }
         persistDbOrFail($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'draw_competition_order': {
+        requireRoles(['judge']);
+        $judgeId = (string)($_SESSION['auth']['judgeId'] ?? '');
+        $judge = null;
+        foreach ($db['judges'] as $jdg) {
+            if (($jdg['id'] ?? '') === $judgeId) {
+                $judge = $jdg;
+                break;
+            }
+        }
+        if (!$judge) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการ']);
+        }
+        if (!isChairmanJudgePosition((string)($judge['position'] ?? ''))) {
+            jsonResponse(403, [
+                'ok' => false,
+                'error' => 'สงวนสิทธิ์เฉพาะ "ประธานกรรมการตัดสิน" เท่านั้นในการกดสุ่มลำดับทีมแข่งขันต่อหน้าผู้เข้าแข่งขัน',
+            ]);
+        }
+        $compId = (string)($judge['competitionId'] ?? '');
+        $level = (string)($judge['level'] ?? '');
+        $levelTrim = trim($level);
+        if (!isDrawEligibleCompetition($compId)) {
+            jsonResponse(403, [
+                'ok' => false,
+                'error' => 'กิจกรรมนี้ไม่เปิดใช้งานการจับสลากสุ่มลำดับทีมแข่งขัน',
+            ]);
+        }
+
+        $metaKey = $compId . '__' . $level;
+        $metaAlt = $compId . '__' . $levelTrim;
+        $meta = $db['evalMeta'][$metaKey] ?? ($db['evalMeta'][$metaAlt] ?? []);
+        if (!empty($meta['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถสุ่มลำดับใหม่ได้']);
+        }
+        if (!empty($meta['judgeCompleted'])) {
+            jsonResponse(403, [
+                'ok' => false,
+                'error' => 'แจ้งผลการตัดสินเสร็จสมบูรณ์แล้ว หากต้องการสุ่มลำดับใหม่กรุณายกเลิกการแจ้งเสร็จสมบูรณ์ก่อน',
+            ]);
+        }
+
+        $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
+        $reqRound = ($isTwoRound && ($body['round'] ?? '') === 'final') ? 'final' : 'qualifying';
+        $orderKey = ($isTwoRound && $reqRound === 'final')
+            ? ($compId . '__' . $levelTrim . '__final')
+            : ($compId . '__' . $levelTrim);
+
+        $mode = (($body['mode'] ?? 'draw') === 'clear') ? 'clear' : 'draw';
+        if (!isset($db['competitionOrders']) || !is_array($db['competitionOrders'])) {
+            $db['competitionOrders'] = [];
+        }
+        if ($mode === 'clear') {
+            unset($db['competitionOrders'][$orderKey]);
+            persistDbOrFail($db);
+            jsonResponse(200, [
+                'ok' => true,
+                'orderKey' => $orderKey,
+                'message' => 'ล้างผลการจับสลากลำดับทีมแข่งขันเรียบร้อยแล้ว',
+                'state' => buildClientPayload($db, $_SESSION['auth']),
+            ]);
+        }
+
+        $onlyCheckedIn = !empty($body['onlyCheckedIn']);
+        $candidateRegs = [];
+        foreach (($db['registrations'] ?? []) as $r) {
+            $rId = (string)($r['id'] ?? '');
+            if (
+                $rId !== ''
+                && ($r['competitionId'] ?? '') === $compId
+                && trim((string)($r['level'] ?? '')) === $levelTrim
+                && empty($db['absentRegs'][$rId])
+            ) {
+                $candidateRegs[] = $r;
+            }
+        }
+
+        if ($isTwoRound && $reqRound === 'final') {
+            $qualRankLookup = computePhpQualifyingRankLookup($db, $compId, $level);
+            $candidateRegs = array_values(array_filter($candidateRegs, static function ($r) use ($qualRankLookup) {
+                $rid = (string)($r['id'] ?? '');
+                return isset($qualRankLookup[$rid]) && $qualRankLookup[$rid] <= 10;
+            }));
+            if (count($candidateRegs) === 0) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลากสุ่มลำดับรอบตัดสิน',
+                ]);
+            }
+        }
+
+        if ($onlyCheckedIn) {
+            $candidateRegs = array_values(array_filter($candidateRegs, static function ($r) use ($db) {
+                $rid = (string)($r['id'] ?? '');
+                return !empty($db['checkIns'][$rid]['checkedIn']);
+            }));
+            if (count($candidateRegs) === 0) {
+                jsonResponse(400, [
+                    'ok' => false,
+                    'error' => 'ยังไม่มีทีมที่ลงทะเบียนรายงานตัวเข้าร่วมแข่งขันในระดับชั้นนี้',
+                ]);
+            }
+        }
+
+        if (count($candidateRegs) === 0) {
+            jsonResponse(400, [
+                'ok' => false,
+                'error' => 'ไม่พบทีมผู้เข้าแข่งขันสำหรับจับสลากสุ่มลำดับในระดับชั้นนี้',
+            ]);
+        }
+
+        $shuffledIds = array_map(static function ($r) {
+            return (string)$r['id'];
+        }, $candidateRegs);
+        for ($i = count($shuffledIds) - 1; $i > 0; $i--) {
+            $j = random_int(0, $i);
+            $tmp = $shuffledIds[$i];
+            $shuffledIds[$i] = $shuffledIds[$j];
+            $shuffledIds[$j] = $tmp;
+        }
+
+        $prevRecord = is_array($db['competitionOrders'][$orderKey] ?? null) ? $db['competitionOrders'][$orderKey] : [];
+        $nextDrawCount = (int)($prevRecord['drawCount'] ?? 0) + 1;
+        $nextRecord = [
+            'order' => $shuffledIds,
+            'drawnAt' => gmdate('c'),
+            'drawnByJudgeId' => (string)$judge['id'],
+            'drawnByName' => (string)($judge['name'] ?? ''),
+            'drawCount' => $nextDrawCount,
+            'round' => $reqRound,
+            'onlyCheckedIn' => $onlyCheckedIn,
+        ];
+        $db['competitionOrders'][$orderKey] = $nextRecord;
+        persistDbOrFail($db);
+
+        jsonResponse(200, [
+            'ok' => true,
+            'orderKey' => $orderKey,
+            'drawRecord' => $nextRecord,
+            'message' => 'ประธานกรรมการตัดสินจับสลากสุ่มลำดับทีมแข่งขันเรียบร้อยแล้ว (' . count($shuffledIds) . ' ทีม • ครั้งที่ ' . $nextDrawCount . ')',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
     }
 
     case 'toggle_approval': {
@@ -4117,6 +4338,7 @@ switch ($action) {
             'tieBreakNotes' => $asAssoc($rawBackup['tieBreakNotes'] ?? []),
             'dharmaQuizConfigs' => $asAssoc($rawBackup['dharmaQuizConfigs'] ?? []),
             'dharmaQuizSheets' => $asAssoc($rawBackup['dharmaQuizSheets'] ?? []),
+            'competitionOrders' => normalizeCompetitionOrdersMap($rawBackup['competitionOrders'] ?? []),
             'visitorStats' => isset($rawBackup['visitorStats'])
                 ? mergeVisitorStats($rawBackup['visitorStats'])
                 : ($db['visitorStats'] ?? getDefaultVisitorStats()),
