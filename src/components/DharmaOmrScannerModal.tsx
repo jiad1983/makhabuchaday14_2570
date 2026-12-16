@@ -34,6 +34,15 @@ export interface DharmaOmrScannerSchoolOption {
   name: string;
 }
 
+export interface DharmaOmrLiveClaimInfo {
+  registrationId: string;
+  actorId: string;
+  judgeId: string;
+  judgeName: string;
+  mode: 'sheet' | 'scan' | 'manual';
+  expiresAt: number;
+}
+
 interface DharmaOmrScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -45,7 +54,18 @@ interface DharmaOmrScannerModalProps {
   registrations: DharmaOmrScannerRegOption[];
   schools: DharmaOmrScannerSchoolOption[];
   initialTargetRegId?: string | null;
-  onApplyAnswers: (targetRegId: string, answers: DharmaOmrChoiceCode[], autoSubmit?: boolean) => void;
+  dharmaQuizClaims?: Record<string, DharmaOmrLiveClaimInfo>;
+  dharmaQuizSheets?: Record<string, { score: number; correctCount: number; totalQuestions: number; gradedByName?: string }>;
+  scores?: Record<string, Record<string, number>>;
+  judges?: Array<{ id: string; name: string }>;
+  currentActorId?: string;
+  onTeamFocusClaim?: (regId: string, prevRegId?: string) => void;
+  onApplyAnswers: (
+    targetRegId: string,
+    answers: DharmaOmrChoiceCode[],
+    autoSubmit?: boolean,
+    confirmOverwrite?: boolean
+  ) => void;
 }
 
 const CORNER_NAMES = ['บนซ้าย (TL)', 'บนขวา (TR)', 'ล่างขวา (BR)', 'ล่างซ้าย (BL)'];
@@ -61,6 +81,12 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   registrations,
   schools,
   initialTargetRegId,
+  dharmaQuizClaims,
+  dharmaQuizSheets,
+  scores,
+  judges,
+  currentActorId,
+  onTeamFocusClaim,
   onApplyAnswers
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -72,6 +98,7 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   const hudBusyRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const prevOpenRef = useRef<boolean>(false);
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'error'>('idle');
@@ -88,6 +115,7 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   const [editedAnswers, setEditedAnswers] = useState<DharmaOmrChoiceCode[]>([]);
   const [manualCorners, setManualCorners] = useState<[OmrPoint, OmrPoint, OmrPoint, OmrPoint] | null>(null);
   const [activeCornerIdx, setActiveCornerIdx] = useState<number>(0);
+  const [pendingApplyConfirm, setPendingApplyConfirm] = useState<{ autoSubmit: boolean } | null>(null);
 
   const choiceLabels = useMemo(
     () => (choiceStyle === 'num' ? { A: '1', B: '2', C: '3', D: '4' } : { A: 'ก', B: 'ข', C: 'ค', D: 'ง' }),
@@ -102,6 +130,33 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   const getSchoolName = useCallback(
     (schoolId: string) => schools.find((s) => s.id === schoolId)?.name || 'ไม่ระบุโรงเรียน',
     [schools]
+  );
+
+  const getRegLiveInfo = useCallback(
+    (regId: string) => {
+      const now = Date.now();
+      const rawClaim = dharmaQuizClaims?.[regId];
+      const activeClaim = rawClaim && Number(rawClaim.expiresAt || 0) > now ? rawClaim : null;
+      const claimedByOther = Boolean(activeClaim && (!currentActorId || activeClaim.actorId !== currentActorId));
+      const claimedByMe = Boolean(activeClaim && currentActorId && activeClaim.actorId === currentActorId);
+      const sheet = dharmaQuizSheets?.[regId];
+      const rawScoreMap = scores?.[regId];
+      const firstScoreEntry = rawScoreMap ? Object.entries(rawScoreMap)[0] : undefined;
+      const isGraded = Boolean(sheet || (firstScoreEntry && Number.isFinite(Number(firstScoreEntry[1]))));
+      const savedScore = sheet
+        ? Number(sheet.score || 0)
+        : firstScoreEntry
+        ? Number(firstScoreEntry[1] || 0)
+        : null;
+      const graderName = sheet?.gradedByName
+        ? sheet.gradedByName
+        : firstScoreEntry?.[0]
+        ? judges?.find((j) => j.id === firstScoreEntry[0])?.name ||
+          (firstScoreEntry[0] === 'admin' ? 'ผู้ดูแลระบบ' : firstScoreEntry[0] === 'manager' ? 'ผู้จัดการแข่งขัน' : firstScoreEntry[0])
+        : '';
+      return { activeClaim, claimedByOther, claimedByMe, sheet, isGraded, savedScore, graderName };
+    },
+    [currentActorId, dharmaQuizClaims, dharmaQuizSheets, judges, scores]
   );
 
   const stopCamera = useCallback(() => {
@@ -254,16 +309,25 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
+      prevOpenRef.current = false;
       stopCamera();
       return;
     }
-    setStage('capture');
-    setScanResult(null);
-    setEditedAnswers([]);
-    setManualCorners(null);
-    setSourceImageDataUrl(null);
-    setSelectedRegId(initialTargetRegId || levelRegs[0]?.id || '');
-  }, [initialTargetRegId, isOpen, levelRegs, stopCamera]);
+    if (!prevOpenRef.current) {
+      prevOpenRef.current = true;
+      const initialId = initialTargetRegId || levelRegs[0]?.id || '';
+      setStage('capture');
+      setScanResult(null);
+      setEditedAnswers([]);
+      setManualCorners(null);
+      setSourceImageDataUrl(null);
+      setPendingApplyConfirm(null);
+      setSelectedRegId(initialId);
+      if (initialId && onTeamFocusClaim) {
+        onTeamFocusClaim(initialId);
+      }
+    }
+  }, [initialTargetRegId, isOpen, levelRegs, onTeamFocusClaim, stopCamera]);
 
   useEffect(() => {
     if (isOpen && stage === 'capture') {
@@ -298,11 +362,19 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
       }
       if (res.detectedTeamId && !initialTargetRegId) {
         const found = levelRegs.find((r) => r.id === res.detectedTeamId);
-        if (found) setSelectedRegId(found.id);
+        if (found) {
+          setPendingApplyConfirm(null);
+          setSelectedRegId((prev) => {
+            if (prev !== found.id && onTeamFocusClaim) {
+              onTeamFocusClaim(found.id, prev);
+            }
+            return found.id;
+          });
+        }
       }
       setStage('review');
     },
-    [initialTargetRegId, levelRegs, questionCount]
+    [initialTargetRegId, levelRegs, onTeamFocusClaim, questionCount]
   );
 
   const loadDrawableIntoSourceAndScan = useCallback(
@@ -456,31 +528,84 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
         </div>
 
         {/* Team Bar */}
-        <div className="px-4 sm:px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 flex-1 min-w-[240px]">
-            <span className="text-xs font-bold text-slate-600 shrink-0">ทีมที่ตรวจ:</span>
-            <select
-              value={selectedRegId}
-              onChange={(e) => setSelectedRegId(e.target.value)}
-              className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-sky-500"
-            >
-              {levelRegs.length === 0 ? (
-                <option value="">ไม่มีทีมในระดับนี้</option>
-              ) : (
-                levelRegs.map((r, i) => (
-                  <option key={r.id} value={r.id}>
-                    {i + 1}. {getSchoolName(r.schoolId)} — {r.students.map((s) => s.name).join(', ')}
-                  </option>
-                ))
-              )}
-            </select>
+        <div className="px-4 sm:px-5 py-2.5 bg-slate-50 border-b border-slate-200 space-y-2 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+              <span className="text-xs font-bold text-slate-600 shrink-0">ทีมที่ตรวจ:</span>
+              <select
+                value={selectedRegId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  const prevId = selectedRegId;
+                  setPendingApplyConfirm(null);
+                  setSelectedRegId(nextId);
+                  if (onTeamFocusClaim) {
+                    onTeamFocusClaim(nextId, prevId);
+                  }
+                }}
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs sm:text-sm font-semibold text-slate-800 outline-none focus:border-sky-500"
+              >
+                {levelRegs.length === 0 ? (
+                  <option value="">ไม่มีทีมในระดับนี้</option>
+                ) : (
+                  levelRegs.map((r, i) => {
+                    const info = getRegLiveInfo(r.id);
+                    const tag = info.claimedByOther
+                      ? ` [กำลังตรวจโดย ${info.activeClaim?.judgeName || 'กรรมการท่านอื่น'}]`
+                      : info.isGraded
+                      ? ` [ตรวจแล้ว ${info.savedScore !== null ? info.savedScore.toFixed(2) : ''} โดย ${info.graderName || 'กรรมการ'}]`
+                      : info.claimedByMe
+                      ? ' [กำลังตรวจโดยคุณ]'
+                      : ' [รอตรวจ]';
+                    return (
+                      <option key={r.id} value={r.id}>
+                        {i + 1}. {getSchoolName(r.schoolId)} — {r.students.map((s) => s.name).join(', ')}
+                        {tag}
+                      </option>
+                    );
+                  })
+                )}
+              </select>
+            </div>
+            {scanResult?.detectedTeamId && (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 border border-emerald-300 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                อ่าน QR ทีมจากกระดาษตรงอัตโนมัติ
+              </span>
+            )}
           </div>
-          {scanResult?.detectedTeamId && (
-            <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 border border-emerald-300 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              อ่าน QR ทีมจากกระดาษตรงอัตโนมัติ
-            </span>
-          )}
+          {selectedRegId && (() => {
+            const selInfo = getRegLiveInfo(selectedRegId);
+            if (selInfo.claimedByOther && selInfo.activeClaim) {
+              return (
+                <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-900 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>
+                    กำลังตรวจโดย <strong>{selInfo.activeClaim.judgeName}</strong> แบบเรียลไทม์ — ระบบจะแจ้งเตือนก่อนบันทึกทับเพื่อป้องกันผลคะแนนชนกัน
+                  </span>
+                </div>
+              );
+            }
+            if (selInfo.isGraded) {
+              return (
+                <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs font-bold text-amber-900 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>
+                    ทีมนี้ตรวจและบันทึกคะแนนแล้ว ({selInfo.savedScore !== null ? selInfo.savedScore.toFixed(2) : '-'} คะแนน โดย {selInfo.graderName || 'กรรมการ'}) หากบันทึกใหม่จะเป็นการทับคะแนนเดิม
+                  </span>
+                </div>
+              );
+            }
+            if (selInfo.claimedByMe) {
+              return (
+                <div className="rounded-xl bg-sky-50 border border-sky-200 px-3 py-1.5 text-[11px] font-bold text-sky-800 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span>ระบบกำลังแสดงสถานะ &quot;กำลังตรวจ&quot; ทีมนี้ให้กรรมการท่านอื่นเห็นแบบเรียลไทม์แล้ว</span>
+                </div>
+              );
+            }
+            return null;
+          })()}
         </div>
 
         {/* Hidden File Inputs */}
@@ -917,6 +1042,44 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
           )}
         </div>
 
+        {/* Overwrite Confirmation Strip when target team is claimed by other or already graded */}
+        {pendingApplyConfirm && selectedRegId && (() => {
+          const selInfo = getRegLiveInfo(selectedRegId);
+          return (
+            <div className="px-4 sm:px-5 py-3 border-t border-amber-300 bg-amber-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="text-xs font-bold text-amber-950 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  {selInfo.claimedByOther
+                    ? `ขณะนี้ "${selInfo.activeClaim?.judgeName}" กำลังตรวจทีมนี้อยู่ ยืนยันที่จะ${pendingApplyConfirm.autoSubmit ? 'บันทึกคะแนนทับ' : 'นำคำตอบลงตารางต่อ'}หรือไม่?`
+                    : `ทีมนี้มีคะแนนเดิมแล้ว (${selInfo.savedScore !== null ? selInfo.savedScore.toFixed(2) : '-'} คะแนน โดย ${selInfo.graderName || 'กรรมการ'}) ยืนยันบันทึกทับหรือไม่?`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPendingApplyConfirm(null)}
+                  className="rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const auto = pendingApplyConfirm.autoSubmit;
+                    setPendingApplyConfirm(null);
+                    onApplyAnswers(selectedRegId, editedAnswers, auto, true);
+                    onClose();
+                  }}
+                  className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3.5 py-1.5 text-xs font-extrabold cursor-pointer"
+                >
+                  ยืนยันบันทึกทับ
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Footer */}
         <div className="px-4 sm:px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2 shrink-0">
           {stage === 'review' ? (
@@ -925,6 +1088,7 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
               onClick={() => {
                 setStage('capture');
                 setScanResult(null);
+                setPendingApplyConfirm(null);
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-3.5 py-2 text-xs font-bold cursor-pointer"
             >
@@ -950,7 +1114,12 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onApplyAnswers(selectedRegId, editedAnswers, false);
+                    const selInfo = getRegLiveInfo(selectedRegId);
+                    if (selInfo.claimedByOther || selInfo.isGraded) {
+                      setPendingApplyConfirm({ autoSubmit: false });
+                      return;
+                    }
+                    onApplyAnswers(selectedRegId, editedAnswers, false, false);
                     onClose();
                   }}
                   className="rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 px-3.5 py-2 text-xs font-bold cursor-pointer"
@@ -961,7 +1130,12 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      onApplyAnswers(selectedRegId, editedAnswers, true);
+                      const selInfo = getRegLiveInfo(selectedRegId);
+                      if (selInfo.claimedByOther || selInfo.isGraded) {
+                        setPendingApplyConfirm({ autoSubmit: true });
+                        return;
+                      }
+                      onApplyAnswers(selectedRegId, editedAnswers, true, false);
                       onClose();
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-extrabold cursor-pointer shadow-xs"

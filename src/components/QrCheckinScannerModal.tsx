@@ -686,7 +686,7 @@ export const QrCheckinScannerModal: React.FC<QrCheckinScannerModalProps> = ({
                             คะแนนรวม: <strong className="text-slate-900 tabular-nums">{rankedInfo?.score.toFixed(2)}</strong>
                             {trophyOrderNum ? (
                               <span className="ml-2 text-slate-500">
-                                · {trophyOrderNum <= 15 ? 'ช่วงที่ 1 (ชนะเลิศ 5 กิจกรรมหลัก)' : 'ช่วงที่ 2 (ลำดับที่เหลือ)'}
+                                · {trophyOrderNum <= 15 ? 'ช่วงที่ ๑ : รางวัลชนะเลิศ ๕ กิจกรรม (โล่รางวัลประทานสมเด็จพระสังฆราชฯ)' : 'ช่วงที่ 2 (ลำดับที่เหลือ)'}
                               </span>
                             ) : null}
                           </div>

@@ -78,6 +78,8 @@ function getDefaultDocuments(): array
             'fileSize' => 0,
             'updatedAt' => '',
             'visible' => true,
+            'downloadCount' => 0,
+            'previewCount' => 0,
         ],
         'sitemap' => [
             'key' => 'sitemap',
@@ -88,6 +90,8 @@ function getDefaultDocuments(): array
             'fileSize' => 0,
             'updatedAt' => '',
             'visible' => true,
+            'downloadCount' => 0,
+            'previewCount' => 0,
         ],
         'schedule' => [
             'key' => 'schedule',
@@ -98,6 +102,8 @@ function getDefaultDocuments(): array
             'fileSize' => 0,
             'updatedAt' => '',
             'visible' => true,
+            'downloadCount' => 0,
+            'previewCount' => 0,
         ],
         'orders' => [
             'key' => 'orders',
@@ -108,6 +114,8 @@ function getDefaultDocuments(): array
             'fileSize' => 0,
             'updatedAt' => '',
             'visible' => true,
+            'downloadCount' => 0,
+            'previewCount' => 0,
         ],
         'invitation' => [
             'key' => 'invitation',
@@ -118,6 +126,8 @@ function getDefaultDocuments(): array
             'fileSize' => 0,
             'updatedAt' => '',
             'visible' => true,
+            'downloadCount' => 0,
+            'previewCount' => 0,
         ],
         'manual' => [
             'key' => 'manual',
@@ -128,6 +138,8 @@ function getDefaultDocuments(): array
             'fileSize' => 0,
             'updatedAt' => '',
             'visible' => true,
+            'downloadCount' => 0,
+            'previewCount' => 0,
         ],
     ];
 }
@@ -147,6 +159,8 @@ function mergeDocumentsMap(array $rawDocs): array
                 'fileSize' => max(0, (int)($item['fileSize'] ?? 0)),
                 'updatedAt' => trim((string)($item['updatedAt'] ?? '')),
                 'visible' => array_key_exists('visible', $item) ? (bool)$item['visible'] : true,
+                'downloadCount' => max(0, (int)($item['downloadCount'] ?? 0)),
+                'previewCount' => max(0, (int)($item['previewCount'] ?? 0)),
             ];
         }
     }
@@ -494,6 +508,7 @@ function getStoreFiles(): array
         'registrations' => DATA_DIR . DIRECTORY_SEPARATOR . 'registrations.json',
         'scores' => DATA_DIR . DIRECTORY_SEPARATOR . 'scores.json',
         'criteria' => DATA_DIR . DIRECTORY_SEPARATOR . 'criteria.json',
+        'dharma_claims' => DATA_DIR . DIRECTORY_SEPARATOR . 'dharma_claims.json',
     ];
 }
 
@@ -737,7 +752,7 @@ function buildInitialSchedules(): array
                 'venue' => EVENT_VENUE_TH . ' — ห้องที่ ' . ($idx + 1) . '.' . ($lIdx + 1),
                 'dateLabel' => EVENT_DATE_TH,
                 'timeRange' => sprintf('%02d.%s - %02d.%s น.', $startHour, $startMin, $endHour, $startMin),
-                'notes' => 'รายงานตัวก่อนเวลาแข่งขัน 30 นาที',
+                'notes' => 'รายงานตัวก่อนเวลาแข่งขัน 20 นาที',
             ];
         }
     }
@@ -1099,6 +1114,13 @@ function hydrateDbShape(array $decoded, bool &$migrated = false): array
 {
     $defaults = getDbDefaults();
     $decoded['schedules'] = array_merge($defaults['schedules'], is_array($decoded['schedules'] ?? null) ? $decoded['schedules'] : []);
+    foreach ($decoded['schedules'] as $sKey => &$sItem) {
+        if (is_array($sItem) && isset($sItem['notes']) && trim((string)$sItem['notes']) === 'รายงานตัวก่อนเวลาแข่งขัน 30 นาที') {
+            $sItem['notes'] = 'รายงานตัวก่อนเวลาแข่งขัน 20 นาที';
+            $migrated = true;
+        }
+    }
+    unset($sItem);
     $decoded['menuPermissions'] = array_merge($defaults['menuPermissions'], is_array($decoded['menuPermissions'] ?? null) ? $decoded['menuPermissions'] : []);
     $decoded['backgrounds'] = array_merge($defaults['backgrounds'], is_array($decoded['backgrounds'] ?? null) ? $decoded['backgrounds'] : []);
     $decoded['documents'] = mergeDocumentsMap(is_array($decoded['documents'] ?? null) ? $decoded['documents'] : []);
@@ -1438,6 +1460,7 @@ function sanitizeJudgeForClient(array $judge, string $role, ?string $currentJudg
         'id' => $id,
         'username' => (string)($judge['username'] ?? ''),
         'name' => (string)($judge['name'] ?? ''),
+        'phone' => $canViewOwnQr ? (string)($judge['phone'] ?? '') : '',
         'position' => (string)($judge['position'] ?? 'กรรมการตัดสิน'),
         'competitionId' => (string)($judge['competitionId'] ?? 'comp-1'),
         'level' => (string)($judge['level'] ?? ''),
@@ -1618,6 +1641,8 @@ function buildClientPayload(array $db, array $auth): array
                         'fileSize' => 0,
                         'updatedAt' => '',
                         'visible' => false,
+                        'downloadCount' => 0,
+                        'previewCount' => 0,
                     ];
                 }
             }
@@ -1690,8 +1715,201 @@ function buildClientPayload(array $db, array $auth): array
             }
             return $isDharmaGrader ? $asObj($db['dharmaQuizSheets'] ?? []) : new stdClass();
         })(),
+        'dharmaQuizClaims' => (static function () use ($db, $role, $currentJudgeId, $asObj) {
+            $isDharmaGrader = ($role === 'admin' || $role === 'manager');
+            if (!$isDharmaGrader && $role === 'judge' && $currentJudgeId) {
+                foreach (($db['judges'] ?? []) as $j) {
+                    if (($j['id'] ?? '') === $currentJudgeId && ($j['competitionId'] ?? '') === 'comp-7') {
+                        $isDharmaGrader = true;
+                        break;
+                    }
+                }
+            }
+            return $isDharmaGrader ? $asObj(loadPhpDharmaClaims()) : new stdClass();
+        })(),
         'competitionOrders' => $asObj($db['competitionOrders'] ?? []),
         'customCriteriaByComp' => $asObj($db['customCriteriaByComp'] ?? []),
         'storageStats' => $role === 'admin' ? getStorageStats($db) : null,
     ];
+}
+
+function getPhpDharmaClaimsTtlMs(): int
+{
+    return 90000;
+}
+
+function prunePhpDharmaClaimsMap(array $raw, ?int $nowMs = null): array
+{
+    $now = $nowMs ?? (int)round(microtime(true) * 1000);
+    $out = [];
+    foreach ($raw as $regId => $item) {
+        if (!is_array($item)) {
+            continue;
+        }
+        $rId = trim((string)($item['registrationId'] ?? $regId));
+        $actorId = trim((string)($item['actorId'] ?? ''));
+        $expiresAt = (int)($item['expiresAt'] ?? 0);
+        if ($rId === '' || $actorId === '' || $expiresAt <= $now) {
+            continue;
+        }
+        $modeRaw = (string)($item['mode'] ?? 'sheet');
+        $mode = ($modeRaw === 'scan') ? 'scan' : (($modeRaw === 'manual') ? 'manual' : 'sheet');
+        $out[$rId] = [
+            'registrationId' => $rId,
+            'actorId' => $actorId,
+            'judgeId' => trim((string)($item['judgeId'] ?? '')),
+            'judgeName' => trim((string)($item['judgeName'] ?? 'กรรมการตัดสิน')),
+            'mode' => $mode,
+            'claimedAt' => trim((string)($item['claimedAt'] ?? gmdate('c'))),
+            'updatedAt' => trim((string)($item['updatedAt'] ?? gmdate('c'))),
+            'expiresAt' => $expiresAt,
+        ];
+    }
+    return $out;
+}
+
+function withLockedPhpDharmaClaims(callable $fn)
+{
+    ensureStorageDirs();
+    $store = getStoreFiles();
+    $filePath = $store['dharma_claims'];
+    $fp = @fopen($filePath, 'c+');
+    if (!$fp) {
+        $empty = [];
+        return $fn($empty);
+    }
+    flock($fp, LOCK_EX);
+    $rawStr = stream_get_contents($fp);
+    $decoded = json_decode((string)$rawStr, true);
+    $claims = prunePhpDharmaClaimsMap(is_array($decoded) ? $decoded : []);
+    $shouldSave = false;
+    $result = $fn($claims, $shouldSave);
+    if ($shouldSave) {
+        $claims = prunePhpDharmaClaimsMap($claims);
+        $json = json_encode(count($claims) === 0 ? new stdClass() : $claims, JSON_UNESCAPED_UNICODE);
+        if ($json !== false) {
+            rewind($fp);
+            ftruncate($fp, 0);
+            fwrite($fp, $json);
+            fflush($fp);
+        }
+    }
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    return $result;
+}
+
+function loadPhpDharmaClaims(): array
+{
+    ensureStorageDirs();
+    $store = getStoreFiles();
+    $filePath = $store['dharma_claims'];
+    if (!file_exists($filePath)) {
+        return [];
+    }
+    $decoded = readJsonFileLocked($filePath);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    return prunePhpDharmaClaimsMap($decoded);
+}
+
+function resolvePhpDharmaActor(array $auth, ?array $judge = null): array
+{
+    $role = (string)($auth['role'] ?? 'guest');
+    if ($role === 'judge' && is_array($judge) && !empty($judge['id'])) {
+        $jId = trim((string)$judge['id']);
+        $jName = trim((string)($judge['name'] ?? ($auth['displayName'] ?? '')));
+        return [
+            'actorId' => 'judge:' . $jId,
+            'judgeId' => $jId,
+            'judgeName' => $jName !== '' ? $jName : 'กรรมการตัดสิน',
+        ];
+    }
+    $userId = trim((string)($auth['userId'] ?? $role));
+    $fallbackName = ($role === 'manager') ? 'ผู้จัดการแข่งขัน' : 'ผู้ดูแลระบบ';
+    $disp = trim((string)($auth['displayName'] ?? ''));
+    return [
+        'actorId' => $role . ':' . ($userId !== '' ? $userId : $role),
+        'judgeId' => '',
+        'judgeName' => $disp !== '' ? $disp : $fallbackName,
+    ];
+}
+
+function findPhpExistingDharmaGrader(array $db, string $regId): array
+{
+    $sheet = is_array($db['dharmaQuizSheets'][$regId] ?? null) ? $db['dharmaQuizSheets'][$regId] : null;
+    $rawScores = is_array($db['scores'][$regId] ?? null) ? $db['scores'][$regId] : [];
+    $judgeEntries = [];
+    foreach ($rawScores as $jId => $val) {
+        if (is_numeric($val)) {
+            $judgeEntries[(string)$jId] = (float)$val;
+        }
+    }
+    if (!$sheet && count($judgeEntries) === 0) {
+        return ['hasGraded' => false, 'actorId' => '', 'graderName' => '', 'score' => null, 'method' => 'none', 'gradedAt' => ''];
+    }
+    $firstJudgeId = count($judgeEntries) > 0 ? (string)array_key_first($judgeEntries) : '';
+    $firstScore = count($judgeEntries) > 0 ? (float)$judgeEntries[$firstJudgeId] : null;
+    $graderJudgeId = trim((string)($sheet['gradedByJudgeId'] ?? $firstJudgeId));
+    $actorId = trim((string)($sheet['gradedByActorId'] ?? ''));
+    if ($actorId === '' && $graderJudgeId !== '' && $graderJudgeId !== 'admin' && $graderJudgeId !== '__direct__') {
+        $actorId = 'judge:' . $graderJudgeId;
+    }
+    $graderName = trim((string)($sheet['gradedByName'] ?? ''));
+    if ($graderName === '' && $graderJudgeId !== '') {
+        if ($graderJudgeId === 'admin' || $graderJudgeId === '__direct__') {
+            $graderName = 'ผู้ดูแลระบบ / ผู้จัดการแข่งขัน';
+        } else {
+            foreach (($db['judges'] ?? []) as $j) {
+                if (($j['id'] ?? '') === $graderJudgeId) {
+                    $graderName = trim((string)($j['name'] ?? ''));
+                    break;
+                }
+            }
+        }
+    }
+    return [
+        'hasGraded' => true,
+        'actorId' => $actorId,
+        'graderName' => $graderName !== '' ? $graderName : 'กรรมการท่านอื่น',
+        'score' => ($sheet && is_numeric($sheet['score'] ?? null)) ? (float)$sheet['score'] : $firstScore,
+        'method' => $sheet ? 'sheet' : 'manual',
+        'gradedAt' => (string)($sheet['gradedAt'] ?? ''),
+    ];
+}
+
+function releasePhpDharmaClaimsByActor(string $actorId): void
+{
+    if (trim($actorId) === '') {
+        return;
+    }
+    withLockedPhpDharmaClaims(function (&$claims, &$shouldSave) use ($actorId) {
+        foreach ($claims as $rid => $c) {
+            if (($c['actorId'] ?? '') === $actorId) {
+                unset($claims[$rid]);
+                $shouldSave = true;
+            }
+        }
+    });
+}
+
+function deletePhpDharmaClaimsByRegIds(array $regIds): void
+{
+    $clean = [];
+    foreach ($regIds as $rid) {
+        $s = trim((string)$rid);
+        if ($s !== '') $clean[] = $s;
+    }
+    if (count($clean) === 0) {
+        return;
+    }
+    withLockedPhpDharmaClaims(function (&$claims, &$shouldSave) use ($clean) {
+        foreach ($clean as $rid) {
+            if (isset($claims[$rid])) {
+                unset($claims[$rid]);
+                $shouldSave = true;
+            }
+        }
+    });
 }

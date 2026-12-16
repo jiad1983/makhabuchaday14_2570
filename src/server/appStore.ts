@@ -18,6 +18,8 @@ export interface AppDocumentRecord {
   fileSize: number;
   updatedAt: string;
   visible: boolean;
+  downloadCount?: number;
+  previewCount?: number;
 }
 
 const EVENT_DATE_TH = 'วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570';
@@ -77,6 +79,7 @@ export interface StoredAppJudge {
   username: string;
   passwordHash: string;
   name: string;
+  phone?: string;
   position: string;
   competitionId: string;
   level: string;
@@ -208,6 +211,8 @@ export function isChairmanJudgePosition(position?: string): boolean {
 export interface EvalMetaRecord {
   status: string;
   approved: boolean;
+  approvedAt?: string;
+  approvedBy?: string;
   judgeCompleted?: boolean;
   judgeCompletedAt?: string;
   judgeCompletedBy?: string;
@@ -266,8 +271,22 @@ export interface DharmaQuizSheetRecord {
   pointsPerQuestion: number;
   score: number;
   gradedByJudgeId: string;
+  gradedByActorId?: string;
   gradedByName: string;
   gradedAt: string;
+}
+
+export type DharmaClaimMode = 'sheet' | 'scan' | 'manual';
+
+export interface DharmaQuizClaimRecord {
+  registrationId: string;
+  actorId: string;
+  judgeId: string;
+  judgeName: string;
+  mode: DharmaClaimMode;
+  claimedAt: string;
+  updatedAt: string;
+  expiresAt: number;
 }
 
 function normalizeDharmaChoice(raw: unknown): DharmaChoiceCode {
@@ -585,7 +604,7 @@ function buildInitialSchedules(): Record<string, AppScheduleItem> {
         venue: `${EVENT_VENUE_TH} — ห้องที่ ${idx + 1}.${lIdx + 1}`,
         dateLabel: EVENT_DATE_TH,
         timeRange: `${String(startHour).padStart(2, '0')}.${startMin} - ${String(endHour).padStart(2, '0')}.${startMin} น.`,
-        notes: 'รายงานตัวก่อนเวลาแข่งขัน 30 นาที',
+        notes: 'รายงานตัวก่อนเวลาแข่งขัน 20 นาที',
       };
     });
   });
@@ -620,6 +639,11 @@ function normalizePinDigits(raw: unknown): string {
   return String(raw || '')
     .trim()
     .replace(/[๐-๙]/g, (ch) => String('๐๑๒๓๔๕๖๗๘๙'.indexOf(ch)));
+}
+
+function derivePinFromPhoneLast6(rawPhone: unknown): string {
+  const digits = normalizePinDigits(rawPhone).replace(/\D/g, '');
+  return digits.length >= 6 ? digits.slice(-6) : '';
 }
 
 function extractJudgeQrTokenInput(raw: unknown): string | null {
@@ -739,6 +763,8 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
       fileSize: 0,
       updatedAt: '',
       visible: true,
+      downloadCount: 0,
+      previewCount: 0,
     },
     sitemap: {
       key: 'sitemap',
@@ -749,6 +775,8 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
       fileSize: 0,
       updatedAt: '',
       visible: true,
+      downloadCount: 0,
+      previewCount: 0,
     },
     schedule: {
       key: 'schedule',
@@ -759,6 +787,8 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
       fileSize: 0,
       updatedAt: '',
       visible: true,
+      downloadCount: 0,
+      previewCount: 0,
     },
     orders: {
       key: 'orders',
@@ -769,6 +799,8 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
       fileSize: 0,
       updatedAt: '',
       visible: true,
+      downloadCount: 0,
+      previewCount: 0,
     },
     invitation: {
       key: 'invitation',
@@ -779,6 +811,8 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
       fileSize: 0,
       updatedAt: '',
       visible: true,
+      downloadCount: 0,
+      previewCount: 0,
     },
     manual: {
       key: 'manual',
@@ -789,6 +823,8 @@ function getDefaultDocuments(): Record<DocumentKey, AppDocumentRecord> {
       fileSize: 0,
       updatedAt: '',
       visible: true,
+      downloadCount: 0,
+      previewCount: 0,
     },
   };
 }
@@ -812,6 +848,12 @@ function mergeDocumentsMap(rawDocs: unknown): Record<DocumentKey, AppDocumentRec
         fileSize: Number.isFinite(Number(item.fileSize)) ? Math.max(0, Number(item.fileSize)) : 0,
         updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt.trim() : '',
         visible: typeof item.visible === 'boolean' ? item.visible : true,
+        downloadCount: Number.isFinite(Number(item.downloadCount))
+          ? Math.max(0, Math.floor(Number(item.downloadCount)))
+          : 0,
+        previewCount: Number.isFinite(Number(item.previewCount))
+          ? Math.max(0, Math.floor(Number(item.previewCount)))
+          : 0,
       };
     }
   }
@@ -1354,7 +1396,18 @@ export function createAppStoreRouter(options: {
       competitionOrders: normalizeCompetitionOrdersMap((scoreBundle as any).competitionOrders),
       customCriteriaByComp: criteria && Object.keys(criteria).length > 0 ? criteria : defaults.customCriteriaByComp,
     };
-    if (judgeMigrated) {
+    let scheduleMigrated = false;
+    Object.keys(loaded.schedules).forEach((k) => {
+      const entry = loaded.schedules[k];
+      if (entry && typeof entry.notes === 'string' && entry.notes.trim() === 'รายงานตัวก่อนเวลาแข่งขัน 30 นาที') {
+        loaded.schedules[k] = {
+          ...entry,
+          notes: 'รายงานตัวก่อนเวลาแข่งขัน 20 นาที',
+        };
+        scheduleMigrated = true;
+      }
+    });
+    if (judgeMigrated || scheduleMigrated) {
       saveStore(loaded);
     }
     return loaded;
@@ -1366,6 +1419,168 @@ export function createAppStoreRouter(options: {
   const activeVisitors = new Map<string, number>();
   let countedVisitDay = getBangkokDateString();
   const countedVisitIds = new Set<string>();
+
+  const DHARMA_CLAIM_TTL_MS = 90 * 1000;
+  const dharmaQuizClaims = new Map<string, DharmaQuizClaimRecord>();
+  const dharmaSseClients = new Set<Response>();
+
+  function pruneDharmaClaims(): void {
+    const now = Date.now();
+    dharmaQuizClaims.forEach((claim, regId) => {
+      if (!claim || claim.expiresAt <= now) {
+        dharmaQuizClaims.delete(regId);
+      }
+    });
+  }
+
+  function getClientDharmaClaims(): Record<string, DharmaQuizClaimRecord> {
+    pruneDharmaClaims();
+    const out: Record<string, DharmaQuizClaimRecord> = {};
+    dharmaQuizClaims.forEach((claim, regId) => {
+      out[regId] = claim;
+    });
+    return out;
+  }
+
+  function resolveDharmaActor(
+    user: AppSessionUser,
+    judge?: StoredAppJudge | null
+  ): { actorId: string; judgeId: string; judgeName: string } {
+    if (user.role === 'judge' && judge) {
+      return {
+        actorId: `judge:${judge.id}`,
+        judgeId: judge.id,
+        judgeName: judge.name,
+      };
+    }
+    if (user.role === 'manager') {
+      return {
+        actorId: `manager:${user.userId || 'manager'}`,
+        judgeId: 'manager',
+        judgeName: user.displayName || 'ผู้จัดการแข่งขัน',
+      };
+    }
+    return {
+      actorId: `admin:${user.userId || 'admin'}`,
+      judgeId: 'admin',
+      judgeName: user.displayName || 'ผู้ดูแลระบบ',
+    };
+  }
+
+  function findExistingDharmaGrader(regId: string): {
+    hasGraded: boolean;
+    actorId: string;
+    judgeId: string;
+    graderName: string;
+    score: number | null;
+    method: 'sheet' | 'manual' | null;
+    gradedAt: string;
+  } {
+    const sheet = appState.dharmaQuizSheets[regId];
+    if (sheet) {
+      const fallbackActor =
+        sheet.gradedByJudgeId === 'admin'
+          ? 'admin:admin'
+          : sheet.gradedByJudgeId === 'manager'
+          ? 'manager:manager'
+          : `judge:${sheet.gradedByJudgeId}`;
+      return {
+        hasGraded: true,
+        actorId: sheet.gradedByActorId || fallbackActor,
+        judgeId: sheet.gradedByJudgeId || '',
+        graderName: sheet.gradedByName || 'กรรมการ',
+        score: typeof sheet.score === 'number' ? sheet.score : null,
+        method: 'sheet',
+        gradedAt: sheet.gradedAt || '',
+      };
+    }
+    const scMap = appState.scores[regId];
+    if (scMap && typeof scMap === 'object') {
+      const firstEntry = Object.entries(scMap).find(([, val]) => typeof val === 'number' && !Number.isNaN(val));
+      if (firstEntry) {
+        const [jid, val] = firstEntry;
+        const jObj = appState.judges.find((j) => j.id === jid);
+        const actorId =
+          jid === 'admin' || jid === '__direct__'
+            ? 'admin:admin'
+            : jid === 'manager'
+            ? 'manager:manager'
+            : `judge:${jid}`;
+        const graderName =
+          jObj?.name ||
+          (jid === 'manager' ? 'ผู้จัดการแข่งขัน' : jid === 'admin' || jid === '__direct__' ? 'ผู้ดูแลระบบ' : jid);
+        return {
+          hasGraded: true,
+          actorId,
+          judgeId: jid,
+          graderName,
+          score: Number(val),
+          method: 'manual',
+          gradedAt: '',
+        };
+      }
+    }
+    return {
+      hasGraded: false,
+      actorId: '',
+      judgeId: '',
+      graderName: '',
+      score: null,
+      method: null,
+      gradedAt: '',
+    };
+  }
+
+  function buildDharmaLivePayload() {
+    const comp7RegIds = new Set(
+      appState.registrations.filter((r) => r.competitionId === 'comp-7').map((r) => r.id)
+    );
+    const comp7Scores: Record<string, Record<string, number>> = {};
+    const comp7CheckIns: Record<string, CheckInRecord> = {};
+    const comp7AbsentRegs: Record<string, boolean> = {};
+    const comp7EvalMeta: Record<string, EvalMetaRecord> = {};
+    comp7RegIds.forEach((rId) => {
+      if (appState.scores[rId]) comp7Scores[rId] = appState.scores[rId];
+      if (appState.checkIns[rId]) comp7CheckIns[rId] = appState.checkIns[rId];
+      if (appState.absentRegs[rId]) comp7AbsentRegs[rId] = true;
+    });
+    Object.entries(appState.evalMeta || {}).forEach(([k, v]) => {
+      if (k.startsWith('comp-7__') && v) comp7EvalMeta[k] = v;
+    });
+    return {
+      dharmaQuizClaims: getClientDharmaClaims(),
+      dharmaQuizSheets: appState.dharmaQuizSheets,
+      dharmaQuizConfigs: appState.dharmaQuizConfigs,
+      comp7Scores,
+      comp7CheckIns,
+      comp7AbsentRegs,
+      comp7EvalMeta,
+      ts: Date.now(),
+    };
+  }
+
+  function broadcastDharmaSync(): void {
+    if (dharmaSseClients.size === 0) return;
+    const payloadStr = `event: dharma-sync\ndata: ${JSON.stringify(buildDharmaLivePayload())}\n\n`;
+    dharmaSseClients.forEach((clientRes) => {
+      try {
+        clientRes.write(payloadStr);
+      } catch {
+        dharmaSseClients.delete(clientRes);
+      }
+    });
+  }
+
+  function releaseDharmaClaimsByActor(actorId: string): boolean {
+    let changed = false;
+    dharmaQuizClaims.forEach((claim, regId) => {
+      if (claim.actorId === actorId) {
+        dharmaQuizClaims.delete(regId);
+        changed = true;
+      }
+    });
+    return changed;
+  }
 
   function pruneActiveVisitors(): number {
     const now = Date.now();
@@ -1523,6 +1738,13 @@ export function createAppStoreRouter(options: {
       const bearer = authHeader.slice(7).trim();
       if (bearer && !candidates.includes(bearer)) {
         candidates.push(bearer);
+      }
+    }
+
+    if (!isMutation && typeof req.query?.token === 'string' && req.query.token.trim()) {
+      const qTok = req.query.token.trim();
+      if (!candidates.includes(qTok)) {
+        candidates.push(qTok);
       }
     }
 
@@ -1812,10 +2034,19 @@ export function createAppStoreRouter(options: {
               fileSize: 0,
               updatedAt: '',
               visible: false,
+              downloadCount: 0,
+              previewCount: 0,
             },
           ];
         }
-        return [k, item];
+        return [
+          k,
+          {
+            ...item,
+            downloadCount: Math.max(0, Math.floor(Number(item?.downloadCount || 0))),
+            previewCount: Math.max(0, Math.floor(Number(item?.previewCount || 0))),
+          },
+        ];
       })
     ) as Record<DocumentKey, AppDocumentRecord>;
     return {
@@ -1858,6 +2089,7 @@ export function createAppStoreRouter(options: {
           username: j.username,
           password: '',
           name: j.name,
+          phone: canViewOwnQr ? (j.phone || '') : '',
           position: j.position,
           competitionId: j.competitionId,
           level: j.level,
@@ -1931,6 +2163,15 @@ export function createAppStoreRouter(options: {
             Boolean(sessionUser.judgeId) &&
             appState.judges.find((j) => j.id === sessionUser.judgeId)?.competitionId === 'comp-7');
         return isDharmaGrader ? appState.dharmaQuizSheets : {};
+      })(),
+      dharmaQuizClaims: (() => {
+        const isDharmaGrader =
+          isAdmin ||
+          sessionUser.role === 'manager' ||
+          (sessionUser.role === 'judge' &&
+            Boolean(sessionUser.judgeId) &&
+            appState.judges.find((j) => j.id === sessionUser.judgeId)?.competitionId === 'comp-7');
+        return isDharmaGrader ? getClientDharmaClaims() : {};
       })(),
       competitionOrders: appState.competitionOrders,
       customCriteriaByComp: appState.customCriteriaByComp,
@@ -2610,6 +2851,14 @@ export function createAppStoreRouter(options: {
   });
 
   router.post('/logout', (req: Request, res: Response) => {
+    const prevUser = getSessionFromReq(req, false);
+    if (prevUser.role === 'judge' || prevUser.role === 'admin' || prevUser.role === 'manager') {
+      const prevJudge = prevUser.judgeId ? appState.judges.find((j) => j.id === prevUser.judgeId) : null;
+      const actor = resolveDharmaActor(prevUser, prevJudge);
+      if (releaseDharmaClaimsByActor(actor.actorId)) {
+        broadcastDharmaSync();
+      }
+    }
     clearSessionCookie(req, res);
     const guest: AppSessionUser = {
       role: 'guest',
@@ -2918,6 +3167,13 @@ export function createAppStoreRouter(options: {
     };
     const contentType = doc.mimeType || mimeByExt[ext] || 'application/octet-stream';
     const isDownload = String(req.query.download || '') === '1';
+    if (isDownload && !req.headers.range) {
+      appState.documents[key] = {
+        ...doc,
+        downloadCount: Math.max(0, Math.floor(Number(doc.downloadCount || 0))) + 1,
+      };
+      saveStore(appState);
+    }
     const safeDownloadName = sanitizeDownloadFilename(doc.fileName, doc.key, ext);
     const asciiFallback = `document_${doc.key}.${ext}`;
     const dispositionType = isDownload ? 'attachment' : 'inline';
@@ -2930,6 +3186,36 @@ export function createAppStoreRouter(options: {
       `${dispositionType}; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(safeDownloadName)}`
     );
     res.sendFile(resolved);
+  });
+
+  router.post('/documents/:key/preview', (req: Request, res: Response) => {
+    const key = String(req.params.key || '').trim() as DocumentKey;
+    if (!DOCUMENT_KEYS.includes(key)) {
+      res.status(404).json({ ok: false, error: 'ไม่พบประเภทเอกสารที่ร้องขอ' });
+      return;
+    }
+    const sessionUser = getSessionFromReq(req, false);
+    const doc = appState.documents[key];
+    if (!doc || !doc.fileUrl) {
+      res.status(404).json({ ok: false, error: 'ยังไม่มีการอัปโหลดเอกสารรายการนี้' });
+      return;
+    }
+    if (doc.visible === false && sessionUser.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เอกสารรายการนี้ถูกปิดการแสดงผลชั่วคราว' });
+      return;
+    }
+    const nextPreviewCount = Math.max(0, Math.floor(Number(doc.previewCount || 0))) + 1;
+    appState.documents[key] = {
+      ...doc,
+      previewCount: nextPreviewCount,
+    };
+    saveStore(appState);
+    res.json({
+      ok: true,
+      key,
+      previewCount: nextPreviewCount,
+      downloadCount: Math.max(0, Math.floor(Number(doc.downloadCount || 0))),
+    });
   });
 
   router.post('/registrations/save', (req: Request, res: Response) => {
@@ -3686,6 +3972,8 @@ export function createAppStoreRouter(options: {
     const password = String(req.body?.password || '').trim();
     const pin = normalizePinDigits(req.body?.pin);
     const name = String(req.body?.name || '').trim();
+    const phone = String(req.body?.phone || '').trim().slice(0, 30);
+    const phoneLast6 = derivePinFromPhoneLast6(phone);
     const position = String(req.body?.position || 'กรรมการตัดสิน').trim() || 'กรรมการตัดสิน';
     const competitionId = String(req.body?.competitionId || 'comp-1').trim();
     const level = String(req.body?.level || '').trim();
@@ -3722,11 +4010,15 @@ export function createAppStoreRouter(options: {
         res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
         return;
       }
+      const prevPhone = String(appState.judges[idx].phone || '').trim();
+      const autoPinFromChangedPhone = !pin && phone !== '' && phone !== prevPhone ? phoneLast6 : '';
+      const resolvedPin = pin || autoPinFromChangedPhone;
       oldPhoto = appState.judges[idx].photoUrl || '';
       appState.judges[idx] = {
         ...appState.judges[idx],
         username,
         name,
+        phone,
         position,
         competitionId,
         level,
@@ -3734,25 +4026,29 @@ export function createAppStoreRouter(options: {
         photoUrl,
         passwordHash: password ? hashSecret(password) : appState.judges[idx].passwordHash,
         qrToken: appState.judges[idx].qrToken || generateJudgeQrToken(),
-        pinHash: pin ? hashSecret(pin) : (appState.judges[idx].pinHash || hashSecret('1234')),
+        pinHash: resolvedPin
+          ? hashSecret(resolvedPin)
+          : (appState.judges[idx].pinHash || hashSecret(phoneLast6 || '1234')),
       };
-      if (pin) {
+      if (resolvedPin) {
         clearJudgePinFailures(id);
       }
       msg = 'แก้ไขข้อมูลกรรมการเรียบร้อยแล้ว';
     } else {
+      const initialPin = pin || phoneLast6 || '1234';
       appState.judges.push({
         id: `jdg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         username,
         passwordHash: hashSecret(password || '1234'),
         name,
+        phone,
         position,
         competitionId,
         level,
         schoolId,
         photoUrl,
         qrToken: generateJudgeQrToken(),
-        pinHash: hashSecret(pin || '1234'),
+        pinHash: hashSecret(initialPin),
       });
       msg = 'เพิ่มกรรมการตัดสินเรียบร้อยแล้ว';
     }
@@ -4123,6 +4419,8 @@ export function createAppStoreRouter(options: {
       fileSize: saved.fileSize,
       updatedAt: new Date().toISOString(),
       visible: currentVisible,
+      downloadCount: 0,
+      previewCount: 0,
     };
     saveStore(appState);
     if (oldUrl && oldUrl !== saved.fileUrl) deleteUploadIfUnused(oldUrl);
@@ -4191,11 +4489,25 @@ export function createAppStoreRouter(options: {
       }
     }
     const prevMeta = appState.evalMeta[metaKey];
-    appState.evalMeta[metaKey] = {
-      ...(prevMeta || {}),
-      status: approved ? 'completed' : 'judging',
-      approved,
-    };
+    if (approved) {
+      const wasAlreadyApproved = Boolean(prevMeta?.approved);
+      appState.evalMeta[metaKey] = {
+        ...(prevMeta || {}),
+        status: 'completed',
+        approved: true,
+        approvedAt: wasAlreadyApproved && prevMeta?.approvedAt ? prevMeta.approvedAt : new Date().toISOString(),
+        approvedBy: wasAlreadyApproved && prevMeta?.approvedBy ? prevMeta.approvedBy : (user.displayName || 'ผู้ดูแลระบบ'),
+      };
+    } else {
+      const nextMeta: EvalMetaRecord = {
+        ...(prevMeta || {}),
+        status: 'judging',
+        approved: false,
+      };
+      delete nextMeta.approvedAt;
+      delete nextMeta.approvedBy;
+      appState.evalMeta[metaKey] = nextMeta;
+    }
     saveStore(appState);
     res.json({
       ok: true,
@@ -4281,6 +4593,60 @@ export function createAppStoreRouter(options: {
     );
     const assignedJudgeIds = new Set(levelJudges.map((j) => j.id));
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const confirmOverwrite = Boolean(req.body?.confirmOverwrite);
+    const actor = resolveDharmaActor(user, null);
+
+    if (isDharmaQuiz && !confirmOverwrite) {
+      pruneDharmaClaims();
+      for (const entry of entries) {
+        const regId = String(entry?.registrationId || '').trim();
+        const reg = appState.registrations.find((r) => r.id === regId);
+        if (!reg || reg.competitionId !== competitionId || String(reg.level || '').trim() !== level.trim()) continue;
+        if (appState.absentRegs[regId]) continue;
+        const judgeScoresInput = entry?.judgeScores && typeof entry.judgeScores === 'object' ? entry.judgeScores : {};
+        for (const [judgeId, rawVal] of Object.entries(judgeScoresInput)) {
+          const isDharmaDirectAdminKey = judgeId === 'admin' || judgeId === '__direct__';
+          if (!assignedJudgeIds.has(judgeId) && !isDharmaDirectAdminKey) continue;
+          const isBlank = rawVal === '' || rawVal === null || rawVal === undefined;
+          const existing = findExistingDharmaGrader(regId);
+          const nextRounded = !isBlank && Number.isFinite(Number(rawVal)) ? Number(Number(rawVal).toFixed(2)) : null;
+          const valueChanged = isBlank
+            ? existing.hasGraded
+            : !existing.hasGraded || existing.score === null || Math.abs(existing.score - (nextRounded as number)) > 0.001;
+          if (!valueChanged) continue;
+
+          const activeClaim = dharmaQuizClaims.get(regId);
+          if (activeClaim && activeClaim.actorId !== actor.actorId) {
+            const schName = appState.schools.find((s) => s.id === reg.schoolId)?.name || 'ทีมนี้';
+            res.status(409).json({
+              ok: false,
+              conflict: true,
+              conflictType: 'in_progress',
+              registrationId: regId,
+              claim: activeClaim,
+              error: `ไม่สามารถบันทึกทับได้: ขณะนี้ "${activeClaim.judgeName}" กำลังตรวจ "${schName}" อยู่`,
+              state: buildClientState(user),
+            });
+            return;
+          }
+          if (existing.hasGraded && existing.actorId && existing.actorId !== actor.actorId) {
+            const schName = appState.schools.find((s) => s.id === reg.schoolId)?.name || 'ทีมนี้';
+            res.status(409).json({
+              ok: false,
+              conflict: true,
+              conflictType: 'already_graded',
+              registrationId: regId,
+              existingGraderName: existing.graderName,
+              existingScore: existing.score,
+              existingMethod: existing.method,
+              error: `"${schName}" ถูกตรวจและบันทึกแล้วโดย "${existing.graderName}" (${existing.score !== null ? existing.score.toFixed(2) : '-'} คะแนน) ต้องการบันทึกทับหรือไม่?`,
+              state: buildClientState(user),
+            });
+            return;
+          }
+        }
+      }
+    }
 
     for (const entry of entries) {
       const regId = String(entry?.registrationId || '').trim();
@@ -4319,6 +4685,7 @@ export function createAppStoreRouter(options: {
                 delete appState.dharmaQuizSheets[regId];
               }
             }
+            dharmaQuizClaims.delete(regId);
           } else {
             if (appState.scores[regId]) {
               delete appState.scores[regId][judgeId];
@@ -4347,12 +4714,20 @@ export function createAppStoreRouter(options: {
           const activeRound: SingingRound = hasFinal ? 'final' : 'qualifying';
           appState.scores[regId] = { ...(nextRoundScores[activeRound] || {}) };
         } else if (isDharmaQuiz) {
-          const targetGraderId = isDharmaDirectAdminKey
-            ? (levelJudges.find((j) => isChairmanJudgePosition(j.position))?.id || levelJudges[0]?.id || 'admin')
-            : judgeId;
-          appState.scores[regId] = { [targetGraderId]: rounded };
-          appState.scoreCriteriaDetails[regId] = { [targetGraderId]: { correctAnswers: rounded } };
-          delete appState.dharmaQuizSheets[regId];
+          const existingBefore = findExistingDharmaGrader(regId);
+          const scoreChanged =
+            !existingBefore.hasGraded ||
+            existingBefore.score === null ||
+            Math.abs(existingBefore.score - rounded) > 0.001;
+          if (scoreChanged || !existingBefore.hasGraded) {
+            const targetGraderId = isDharmaDirectAdminKey
+              ? (user.role === 'manager' ? 'manager' : 'admin')
+              : judgeId;
+            appState.scores[regId] = { [targetGraderId]: rounded };
+            appState.scoreCriteriaDetails[regId] = { [targetGraderId]: { correctAnswers: rounded } };
+            delete appState.dharmaQuizSheets[regId];
+          }
+          dharmaQuizClaims.delete(regId);
         } else {
           appState.scores[regId] = { ...(appState.scores[regId] || {}), [judgeId]: rounded };
         }
@@ -4366,6 +4741,9 @@ export function createAppStoreRouter(options: {
       approved: Boolean(prevMeta?.approved),
     };
     saveStore(appState);
+    if (isDharmaQuiz) {
+      broadcastDharmaSync();
+    }
     res.json({
       ok: true,
       message: isTwoRound
@@ -4395,10 +4773,57 @@ export function createAppStoreRouter(options: {
     const isTwoRound = isTwoRoundCompetition(judge.competitionId);
     const reqRound: SingingRound = req.body?.round === 'final' ? 'final' : 'qualifying';
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
+    const confirmOverwrite = Boolean(req.body?.confirmOverwrite);
+    const actor = resolveDharmaActor(user, judge);
     const criteriaList =
       judge.competitionId === 'comp-7'
         ? [{ key: 'correctAnswers', label: 'จำนวนข้อสอบที่ตอบถูกต้อง / คะแนน', max: 100 }]
         : appState.customCriteriaByComp[judge.competitionId] || getDefaultAppCriteria(judge.competitionId);
+
+    if (judge.competitionId === 'comp-7' && !confirmOverwrite) {
+      pruneDharmaClaims();
+      for (const entry of entries) {
+        const regId = String(entry?.registrationId || '').trim();
+        const reg = appState.registrations.find((r) => r.id === regId);
+        if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) continue;
+        if (appState.absentRegs[regId] || appState.recusedJudges[regId]?.[judge.id]) continue;
+        const rawCriteria = entry?.criteria && typeof entry.criteria === 'object' ? entry.criteria : {};
+        const rawVal = rawCriteria.correctAnswers;
+        const hasVal = rawVal !== '' && rawVal !== undefined && rawVal !== null && !Number.isNaN(Number(rawVal));
+        if (!hasVal) continue;
+
+        const activeClaim = dharmaQuizClaims.get(regId);
+        if (activeClaim && activeClaim.actorId !== actor.actorId) {
+          const schName = appState.schools.find((s) => s.id === reg.schoolId)?.name || 'ทีมนี้';
+          res.status(409).json({
+            ok: false,
+            conflict: true,
+            conflictType: 'in_progress',
+            registrationId: regId,
+            claim: activeClaim,
+            error: `ไม่สามารถบันทึกทับได้: ขณะนี้ "${activeClaim.judgeName}" กำลังตรวจ "${schName}" อยู่`,
+            state: buildClientState(user),
+          });
+          return;
+        }
+        const existing = findExistingDharmaGrader(regId);
+        if (existing.hasGraded && existing.actorId !== actor.actorId) {
+          const schName = appState.schools.find((s) => s.id === reg.schoolId)?.name || 'ทีมนี้';
+          res.status(409).json({
+            ok: false,
+            conflict: true,
+            conflictType: 'already_graded',
+            registrationId: regId,
+            existingGraderName: existing.graderName,
+            existingScore: existing.score,
+            existingMethod: existing.method,
+            error: `"${schName}" ถูกตรวจและบันทึกคะแนนแล้วโดย "${existing.graderName}" (${existing.score !== null ? existing.score.toFixed(2) : '-'} คะแนน) ต้องการบันทึกทับหรือไม่?`,
+            state: buildClientState(user),
+          });
+          return;
+        }
+      }
+    }
 
     for (const entry of entries) {
       const regId = String(entry?.registrationId || '').trim();
@@ -4470,6 +4895,7 @@ export function createAppStoreRouter(options: {
           appState.scores[regId] = { [judge.id]: totalRounded };
           appState.scoreCriteriaDetails[regId] = { [judge.id]: detailOut };
           delete appState.dharmaQuizSheets[regId];
+          dharmaQuizClaims.delete(regId);
         } else {
           appState.scores[regId] = { ...(appState.scores[regId] || {}), [judge.id]: totalRounded };
           appState.scoreCriteriaDetails[regId] = {
@@ -4487,6 +4913,9 @@ export function createAppStoreRouter(options: {
       approved: Boolean(prevMeta?.approved),
     };
     saveStore(appState);
+    if (judge.competitionId === 'comp-7') {
+      broadcastDharmaSync();
+    }
     res.json({
       ok: true,
       message: isTwoRound
@@ -4573,6 +5002,7 @@ export function createAppStoreRouter(options: {
     });
 
     saveStore(appState);
+    broadcastDharmaSync();
     const keyCount = normalizedConfig.answerKey.filter(Boolean).length;
     res.json({
       ok: true,
@@ -4651,6 +5081,48 @@ export function createAppStoreRouter(options: {
       return;
     }
 
+    const confirmOverwrite = Boolean(req.body?.confirmOverwrite);
+    const preventDuplicateSameGrader = Boolean(req.body?.preventDuplicateSameGrader);
+    const actor = resolveDharmaActor(user, judge);
+
+    if (!confirmOverwrite) {
+      pruneDharmaClaims();
+      const activeClaim = dharmaQuizClaims.get(reg.id);
+      if (activeClaim && activeClaim.actorId !== actor.actorId) {
+        const schName = appState.schools.find((s) => s.id === reg.schoolId)?.name || 'ทีมนี้';
+        res.status(409).json({
+          ok: false,
+          conflict: true,
+          conflictType: 'in_progress',
+          registrationId: reg.id,
+          claim: activeClaim,
+          error: `ไม่สามารถบันทึกทับได้: ขณะนี้ "${activeClaim.judgeName}" กำลังตรวจ "${schName}" อยู่`,
+          state: buildClientState(user),
+        });
+        return;
+      }
+      const existing = findExistingDharmaGrader(reg.id);
+      if (
+        existing.hasGraded &&
+        ((existing.actorId && existing.actorId !== actor.actorId) || preventDuplicateSameGrader)
+      ) {
+        const schName = appState.schools.find((s) => s.id === reg.schoolId)?.name || 'ทีมนี้';
+        res.status(409).json({
+          ok: false,
+          conflict: true,
+          conflictType: 'already_graded',
+          registrationId: reg.id,
+          existingGraderName: existing.graderName,
+          existingScore: existing.score,
+          existingMethod: existing.method,
+          existingGradedAt: existing.gradedAt,
+          error: `"${schName}" ถูกตรวจและบันทึกคะแนนแล้วโดย "${existing.graderName}" (${existing.score !== null ? existing.score.toFixed(2) : '-'} คะแนน) ต้องการบันทึกทับหรือไม่?`,
+          state: buildClientState(user),
+        });
+        return;
+      }
+    }
+
     const levelJudges = appState.judges.filter(
       (j) => j.competitionId === 'comp-7' && String(j.level || '').trim() === String(reg.level || '').trim()
     );
@@ -4675,6 +5147,7 @@ export function createAppStoreRouter(options: {
       pointsPerQuestion: cfg.pointsPerQuestion,
       score: graded.score,
       gradedByJudgeId: graderId,
+      gradedByActorId: actor.actorId,
       gradedByName: graderName,
       gradedAt: new Date().toISOString(),
     };
@@ -4682,6 +5155,7 @@ export function createAppStoreRouter(options: {
     appState.dharmaQuizSheets[reg.id] = sheetRecord;
     appState.scores[reg.id] = { [graderId]: graded.score };
     appState.scoreCriteriaDetails[reg.id] = { [graderId]: { correctAnswers: graded.score } };
+    dharmaQuizClaims.delete(reg.id);
 
     const prevMeta = appState.evalMeta[metaKey];
     appState.evalMeta[metaKey] = {
@@ -4691,11 +5165,212 @@ export function createAppStoreRouter(options: {
     };
 
     saveStore(appState);
+    broadcastDharmaSync();
     res.json({
       ok: true,
       message: `ตรวจกระดาษคำตอบเรียบร้อย: ตอบถูก ${graded.correctCount}/${cfg.questionCount} ข้อ (${graded.score} คะแนน)`,
       sheet: sheetRecord,
       state: buildClientState(user),
+    });
+  });
+
+  router.get('/dharma-quiz/live-status', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, false);
+    let judge: StoredAppJudge | undefined;
+    if (user.role === 'judge' && user.judgeId) {
+      judge = appState.judges.find((j) => j.id === user.judgeId);
+    }
+    const isAllowed =
+      user.role === 'admin' ||
+      user.role === 'manager' ||
+      (user.role === 'judge' && judge?.competitionId === 'comp-7');
+    if (!isAllowed) {
+      res.status(403).json({ ok: false, error: 'เฉพาะกรรมการตอบปัญหาธรรมะ ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    res.json({ ok: true, ...buildDharmaLivePayload() });
+  });
+
+  router.get('/dharma-quiz/stream', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, false);
+    let judge: StoredAppJudge | undefined;
+    if (user.role === 'judge' && user.judgeId) {
+      judge = appState.judges.find((j) => j.id === user.judgeId);
+    }
+    const isAllowed =
+      user.role === 'admin' ||
+      user.role === 'manager' ||
+      (user.role === 'judge' && judge?.competitionId === 'comp-7');
+    if (!isAllowed) {
+      res.status(403).json({ ok: false, error: 'เฉพาะกรรมการตอบปัญหาธรรมะ ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    if (typeof (res as any).flushHeaders === 'function') {
+      (res as any).flushHeaders();
+    }
+
+    dharmaSseClients.add(res);
+    res.write(`event: dharma-sync\ndata: ${JSON.stringify(buildDharmaLivePayload())}\n\n`);
+
+    const keepaliveTimer = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        clearInterval(keepaliveTimer);
+        dharmaSseClients.delete(res);
+      }
+    }, 20000);
+
+    req.on('close', () => {
+      clearInterval(keepaliveTimer);
+      dharmaSseClients.delete(res);
+    });
+  });
+
+  router.post('/dharma-quiz/claim', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    let judge: StoredAppJudge | undefined;
+    if (user.role === 'judge' && user.judgeId) {
+      judge = appState.judges.find((j) => j.id === user.judgeId);
+    }
+    const isAllowed =
+      user.role === 'admin' ||
+      user.role === 'manager' ||
+      (user.role === 'judge' && judge?.competitionId === 'comp-7');
+    if (!isAllowed) {
+      res.status(403).json({ ok: false, error: 'เฉพาะกรรมการตอบปัญหาธรรมะ ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+
+    const regId = String(req.body?.registrationId || '').trim();
+    const reg = appState.registrations.find((r) => r.id === regId);
+    if (!reg || reg.competitionId !== 'comp-7') {
+      res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลทีมผู้เข้าแข่งขันกิจกรรมตอบปัญหาธรรมะ' });
+      return;
+    }
+    if (user.role === 'judge' && judge && String(reg.level || '').trim() !== String(judge.level || '').trim()) {
+      res.status(403).json({ ok: false, error: 'ท่านไม่ได้รับมอบหมายให้ตรวจระดับชั้นนี้' });
+      return;
+    }
+    const metaKey = `comp-7__${reg.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว' });
+      return;
+    }
+    if (appState.absentRegs[reg.id]) {
+      res.status(400).json({ ok: false, error: 'ทีมนี้ถูกแจ้งไม่เข้าร่วมแข่งขันแล้ว' });
+      return;
+    }
+    if (user.role === 'judge' && judge) {
+      if (appState.recusedJudges[reg.id]?.[judge.id]) {
+        res.status(403).json({ ok: false, error: 'ท่านถูกจำกัดสิทธิ์ในการตรวจทีมนี้' });
+        return;
+      }
+      if (!appState.checkIns[reg.id]?.checkedIn) {
+        res.status(400).json({
+          ok: false,
+          error: 'นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่',
+        });
+        return;
+      }
+    }
+
+    pruneDharmaClaims();
+    const actor = resolveDharmaActor(user, judge);
+    const forceTakeover = Boolean(req.body?.forceTakeover);
+    const modeRaw = String(req.body?.mode || 'sheet');
+    const mode: DharmaClaimMode = modeRaw === 'scan' ? 'scan' : modeRaw === 'manual' ? 'manual' : 'sheet';
+    const existingClaim = dharmaQuizClaims.get(reg.id);
+
+    if (existingClaim && existingClaim.actorId !== actor.actorId && !forceTakeover) {
+      const schName = appState.schools.find((s) => s.id === reg.schoolId)?.name || 'ทีมนี้';
+      res.status(409).json({
+        ok: false,
+        conflict: true,
+        conflictType: 'in_progress',
+        registrationId: reg.id,
+        claim: existingClaim,
+        error: `ขณะนี้ "${existingClaim.judgeName}" กำลังตรวจ "${schName}" อยู่`,
+        dharmaQuizClaims: getClientDharmaClaims(),
+      });
+      return;
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const nextClaim: DharmaQuizClaimRecord = {
+      registrationId: reg.id,
+      actorId: actor.actorId,
+      judgeId: actor.judgeId,
+      judgeName: actor.judgeName,
+      mode,
+      claimedAt: existingClaim && existingClaim.actorId === actor.actorId ? existingClaim.claimedAt : nowIso,
+      updatedAt: nowIso,
+      expiresAt: nowMs + DHARMA_CLAIM_TTL_MS,
+    };
+    const wasSameActorAndMode =
+      Boolean(existingClaim) &&
+      existingClaim!.actorId === nextClaim.actorId &&
+      existingClaim!.mode === nextClaim.mode;
+    dharmaQuizClaims.set(reg.id, nextClaim);
+
+    if (!wasSameActorAndMode) {
+      broadcastDharmaSync();
+    }
+
+    res.json({
+      ok: true,
+      claim: nextClaim,
+      dharmaQuizClaims: getClientDharmaClaims(),
+    });
+  });
+
+  router.post('/dharma-quiz/release', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, false);
+    let judge: StoredAppJudge | undefined;
+    if (user.role === 'judge' && user.judgeId) {
+      judge = appState.judges.find((j) => j.id === user.judgeId);
+    }
+    const isAllowed =
+      user.role === 'admin' ||
+      user.role === 'manager' ||
+      (user.role === 'judge' && judge?.competitionId === 'comp-7');
+    if (!isAllowed) {
+      res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์ดำเนินการ' });
+      return;
+    }
+
+    pruneDharmaClaims();
+    const actor = resolveDharmaActor(user, judge);
+    let changed = false;
+    if (req.body?.releaseAllMine) {
+      changed = releaseDharmaClaimsByActor(actor.actorId);
+    } else {
+      const ids: string[] = Array.isArray(req.body?.registrationIds)
+        ? req.body.registrationIds.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+        : req.body?.registrationId
+        ? [String(req.body.registrationId).trim()]
+        : [];
+      ids.forEach((rid) => {
+        const cur = dharmaQuizClaims.get(rid);
+        if (cur && cur.actorId === actor.actorId) {
+          dharmaQuizClaims.delete(rid);
+          changed = true;
+        }
+      });
+    }
+
+    if (changed) {
+      broadcastDharmaSync();
+    }
+    res.json({
+      ok: true,
+      dharmaQuizClaims: getClientDharmaClaims(),
     });
   });
 
@@ -5042,11 +5717,15 @@ export function createAppStoreRouter(options: {
       delete appState.recusedJudges[regId];
       delete appState.tieBreakNotes[regId];
       delete appState.dharmaQuizSheets[regId];
+      dharmaQuizClaims.delete(regId);
       removeRegFromCompetitionOrders(regId);
     } else {
       delete appState.absentRegs[regId];
     }
     saveStore(appState);
+    if (reg.competitionId === 'comp-7') {
+      broadcastDharmaSync();
+    }
     res.json({
       ok: true,
       message: absent ? 'บันทึกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว' : 'ยกเลิกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว',
@@ -5278,6 +5957,7 @@ export function createAppStoreRouter(options: {
               username: String(j.username || '').trim(),
               passwordHash,
               name: String(j.name || '').trim(),
+              phone: String(j.phone || '').trim().slice(0, 30),
               position: String(j.position || 'กรรมการตัดสิน').trim(),
               competitionId: String(j.competitionId || 'comp-1').trim(),
               level: String(j.level || '').trim(),

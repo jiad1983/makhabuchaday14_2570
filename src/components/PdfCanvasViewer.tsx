@@ -51,6 +51,7 @@ interface PdfCanvasViewerProps {
   libSrc?: string;
   authToken?: string;
   onPagesLoaded?: (numPages: number) => void;
+  onDownloadClick?: () => void;
 }
 
 const pdfJsPromiseCache = new Map<string, Promise<PdfJsModule>>();
@@ -97,6 +98,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
   libSrc,
   authToken,
   onPagesLoaded,
+  onDownloadClick,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pagesHostRef = useRef<HTMLDivElement | null>(null);
@@ -291,6 +293,7 @@ export const PdfCanvasViewer: React.FC<PdfCanvasViewerProps> = ({
           <a
             href={downloadUrl}
             download={fileName || 'document.pdf'}
+            onClick={() => onDownloadClick?.()}
             className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold px-5 py-2.5 shadow-sm transition"
           >
             <Download className="w-4 h-4" />

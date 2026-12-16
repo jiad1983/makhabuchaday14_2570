@@ -902,6 +902,11 @@
     const answerKey = Array.isArray(opts.answerKey) ? opts.answerKey : [];
     const levelRegs = Array.isArray(opts.registrations) ? opts.registrations : [];
     const getSchoolName = typeof opts.getSchoolName === 'function' ? opts.getSchoolName : function () { return '-'; };
+    const judgesList = Array.isArray(opts.judges) ? opts.judges : [];
+    const currentActorId = String(opts.currentActorId || '');
+    let liveClaims = (opts.dharmaQuizClaims && typeof opts.dharmaQuizClaims === 'object') ? opts.dharmaQuizClaims : {};
+    let liveSheets = (opts.dharmaQuizSheets && typeof opts.dharmaQuizSheets === 'object') ? opts.dharmaQuizSheets : {};
+    let liveScores = (opts.scores && typeof opts.scores === 'object') ? opts.scores : {};
 
     let facingMode = 'environment';
     let cameraState = 'idle';
@@ -916,6 +921,7 @@
     const sourceCanvas = document.createElement('canvas');
 
     let selectedRegId = opts.initialTargetRegId || (levelRegs[0] ? levelRegs[0].id : '');
+    let claimedRegIdByScanner = opts.initialTargetRegId || '';
     let stage = 'capture';
     let reviewTab = 'warped';
     let sourceImageDataUrl = null;
@@ -923,6 +929,135 @@
     let editedAnswers = [];
     let manualCorners = null;
     let activeCornerIdx = 0;
+    let pendingApplyConfirm = null;
+
+    function getTeamLiveStatus(regId) {
+      if (!regId) {
+        return {
+          claim: null,
+          sheet: null,
+          savedScoreVal: null,
+          graderLabel: '',
+          isClaimedByOther: false,
+          isClaimedByMe: false,
+          isGradedByOther: false,
+          isGradedByMe: false,
+        };
+      }
+      const claim = liveClaims && liveClaims[regId] ? liveClaims[regId] : null;
+      const sheet = liveSheets && liveSheets[regId] ? liveSheets[regId] : null;
+      const regScoreObj = liveScores && liveScores[regId] ? liveScores[regId] : {};
+      const scoreKeys = Object.keys(regScoreObj || {});
+      const firstGraderId = (sheet && sheet.gradedByJudgeId) || (scoreKeys[0] || '');
+      const judgeObj = firstGraderId ? judgesList.find(function (j) { return j.id === firstGraderId; }) : null;
+      const graderLabel =
+        (sheet && sheet.gradedByName) ||
+        (judgeObj && judgeObj.name) ||
+        ((firstGraderId === '__direct__' || firstGraderId === 'admin') ? 'ผู้ดูแลระบบ' : firstGraderId);
+      const existingActorId =
+        (sheet && sheet.gradedByActorId) ||
+        (firstGraderId ? ((firstGraderId === '__direct__' || firstGraderId === 'admin') ? 'admin' : 'judge:' + firstGraderId) : '');
+      const savedScoreVal = sheet && typeof sheet.score === 'number'
+        ? sheet.score
+        : (firstGraderId && typeof regScoreObj[firstGraderId] === 'number' ? regScoreObj[firstGraderId] : null);
+      const isClaimedByOther = Boolean(claim && claim.actorId && claim.actorId !== currentActorId);
+      const isClaimedByMe = Boolean(claim && claim.actorId && claim.actorId === currentActorId);
+      const hasSaved = savedScoreVal !== null && savedScoreVal !== undefined && !Number.isNaN(Number(savedScoreVal));
+      const isGradedByOther = Boolean(hasSaved && existingActorId && existingActorId !== currentActorId);
+      const isGradedByMe = Boolean(hasSaved && (!existingActorId || existingActorId === currentActorId));
+      return {
+        claim: claim,
+        sheet: sheet,
+        savedScoreVal: hasSaved ? Number(savedScoreVal) : null,
+        graderLabel: graderLabel || '',
+        isClaimedByOther: isClaimedByOther,
+        isClaimedByMe: isClaimedByMe,
+        isGradedByOther: isGradedByOther,
+        isGradedByMe: isGradedByMe,
+      };
+    }
+
+    function buildTeamOptionText(r, idx) {
+      const stText = (r.students || []).map(function (s) { return s.name; }).join(', ');
+      const info = getTeamLiveStatus(r.id);
+      let tag = ' [รอตรวจ]';
+      if (info.isClaimedByOther) {
+        tag = ' [⏳ กำลังตรวจโดย ' + info.claim.judgeName + ']';
+      } else if (info.isClaimedByMe) {
+        tag = ' [● คุณกำลังตรวจ]';
+      } else if (info.savedScoreVal !== null) {
+        tag = ' [✓ ตรวจแล้ว ' + info.savedScoreVal.toFixed(2) + ' โดย ' + (info.graderLabel || '-') + ']';
+      }
+      return (idx + 1) + '. ' + getSchoolName(r.schoolId) + ' — ' + stText + tag;
+    }
+
+    function buildLiveBannerInnerHtml() {
+      const info = getTeamLiveStatus(selectedRegId);
+      if (info.isClaimedByOther) {
+        const modeTxt = info.claim.mode === 'scan' ? 'สแกน OMR' : (info.claim.mode === 'manual' ? 'กรอกคะแนน' : 'คีย์คำตอบ');
+        return '<div style="padding:8px 14px;background:#fff1f2;border-bottom:1px solid #fecdd3;color:#9f1239;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+          '<span>⚠️ ขณะนี้ <strong>&quot;' + escHtml(info.claim.judgeName || 'กรรมการท่านอื่น') + '&quot;</strong> กำลังตรวจทีมนี้อยู่ (' + escHtml(modeTxt) + ')</span>' +
+          '<span style="font-size:11px;font-weight:600;color:#be123c;">ระบบจะแจ้งเตือนยืนยันก่อนบันทึกทับ</span>' +
+        '</div>';
+      }
+      if (info.isGradedByOther) {
+        return '<div style="padding:8px 14px;background:#fffbeb;border-bottom:1px solid #fde68a;color:#92400e;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+          '<span>ℹ️ ทีมนี้ถูกตรวจและบันทึกคะแนนแล้ว โดย <strong>&quot;' + escHtml(info.graderLabel || '-') + '&quot;</strong> (' + info.savedScoreVal.toFixed(2) + ' คะแนน)</span>' +
+          '<span style="font-size:11px;font-weight:600;">หากนำเข้า/บันทึกใหม่ ระบบจะถามยืนยันก่อนทับ</span>' +
+        '</div>';
+      }
+      if (info.isGradedByMe) {
+        return '<div style="padding:8px 14px;background:#ecfdf5;border-bottom:1px solid #a7f3d0;color:#065f46;font-size:12px;font-weight:700;">' +
+          '✓ คุณได้ตรวจทีมนี้แล้ว (' + info.savedScoreVal.toFixed(2) + ' คะแนน) — สามารถสแกนตรวจซ้ำเพื่ออัปเดตได้' +
+        '</div>';
+      }
+      if (info.isClaimedByMe) {
+        return '<div style="padding:8px 14px;background:#f0f9ff;border-bottom:1px solid #bae6fd;color:#0369a1;font-size:12px;font-weight:700;">' +
+          '● กำลังตรวจโดยคุณ — ระบบแจ้งสถานะให้กรรมการท่านอื่นเห็นแบบเรียลไทม์แล้ว' +
+        '</div>';
+      }
+      return '';
+    }
+
+    function notifyTeamFocus(regId) {
+      if (!regId) return;
+      if (claimedRegIdByScanner && claimedRegIdByScanner !== regId && typeof opts.onTeamBlurRelease === 'function') {
+        opts.onTeamBlurRelease(claimedRegIdByScanner);
+      }
+      claimedRegIdByScanner = regId;
+      if (typeof opts.onTeamFocusClaim === 'function') {
+        opts.onTeamFocusClaim(regId, 'scan');
+      }
+    }
+
+    function updateLiveStatusInPlace() {
+      const sel = document.getElementById('omrTeamSelect');
+      if (sel && levelRegs.length > 0) {
+        const curVal = sel.value;
+        Array.prototype.forEach.call(sel.options, function (optEl, idx) {
+          const r = levelRegs[idx];
+          if (r && optEl.value === r.id) {
+            optEl.textContent = buildTeamOptionText(r, idx);
+          }
+        });
+        sel.value = curVal;
+      }
+      const bannerEl = document.getElementById('omrLiveClaimBanner');
+      if (bannerEl) {
+        bannerEl.innerHTML = buildLiveBannerInnerHtml();
+      }
+    }
+
+    global.DharmaOmr._activeRefreshFn = function (nextClaims, nextSheets, nextScores) {
+      if (nextClaims && typeof nextClaims === 'object') liveClaims = nextClaims;
+      if (nextSheets && typeof nextSheets === 'object') liveSheets = nextSheets;
+      if (nextScores && typeof nextScores === 'object') liveScores = nextScores;
+      updateLiveStatusInPlace();
+    };
+
+    if (opts.initialTargetRegId && typeof opts.onTeamFocusClaim === 'function') {
+      opts.onTeamFocusClaim(opts.initialTargetRegId, 'scan');
+    }
 
     function stopCamera() {
       if (hudTimer !== null) {
@@ -945,6 +1080,10 @@
 
     function cleanupAndClose() {
       stopCamera();
+      global.DharmaOmr._activeRefreshFn = null;
+      if (typeof opts.onModalClose === 'function') {
+        opts.onModalClose(claimedRegIdByScanner || selectedRegId);
+      }
       if (root.parentNode) root.parentNode.removeChild(root);
     }
 
@@ -1102,8 +1241,10 @@
         const found = levelRegs.find(function (r) { return r.id === res.detectedTeamId; });
         if (found) selectedRegId = found.id;
       }
+      pendingApplyConfirm = null;
       stage = 'review';
       stopCamera();
+      if (selectedRegId) notifyTeamFocus(selectedRegId);
       renderModal();
     }
 
@@ -1145,8 +1286,7 @@
       const teamOptionsHtml = levelRegs.length === 0
         ? '<option value="">ไม่มีทีมในระดับนี้</option>'
         : levelRegs.map(function (r, idx) {
-            const stText = (r.students || []).map(function (s) { return s.name; }).join(', ');
-            return '<option value="' + escHtml(r.id) + '"' + (selectedRegId === r.id ? ' selected' : '') + '>' + (idx + 1) + '. ' + escHtml(getSchoolName(r.schoolId)) + ' — ' + escHtml(stText) + '</option>';
+            return '<option value="' + escHtml(r.id) + '"' + (selectedRegId === r.id ? ' selected' : '') + '>' + escHtml(buildTeamOptionText(r, idx)) + '</option>';
           }).join('');
 
       let bodyHtml = '';
@@ -1323,9 +1463,22 @@
               '</div>' +
               (scanResult && scanResult.detectedTeamId ? '<span class="badge badge-emerald">✓ อ่าน QR ทีมจากกระดาษตรงอัตโนมัติ</span>' : '') +
             '</div>' +
+            '<div id="omrLiveClaimBanner" style="flex-shrink:0;">' + buildLiveBannerInnerHtml() + '</div>' +
             '<input type="file" id="omrNativeCamInput" accept="image/*" capture="environment" style="display:none;" />' +
             '<input type="file" id="omrFileInput" accept="image/*" style="display:none;" />' +
             '<div class="modal-body" style="overflow-y:auto;flex:1;">' + bodyHtml + '</div>' +
+            (pendingApplyConfirm
+              ? '<div style="padding:12px 18px;background:#fff1f2;border-top:2px solid #fda4af;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;flex-shrink:0;">' +
+                  '<div style="color:#881337;font-size:12.5px;line-height:1.45;">' +
+                    '<strong>⚠️ ' + escHtml(pendingApplyConfirm.title) + '</strong>' +
+                    '<div>' + escHtml(pendingApplyConfirm.desc) + '</div>' +
+                  '</div>' +
+                  '<div class="row-wrap" style="gap:8px;">' +
+                    '<button type="button" class="btn btn-outline btn-sm" id="btnOmrCancelConfirm">ยกเลิก</button>' +
+                    '<button type="button" class="btn btn-rose btn-sm" id="btnOmrProceedOverwrite">' + escHtml(pendingApplyConfirm.actionLabel) + '</button>' +
+                  '</div>' +
+                '</div>'
+              : '') +
             '<div style="padding:12px 18px;border-top:1px solid #e2e8f0;background:#f8fafc;display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;flex-shrink:0;">' +
               (stage === 'review'
                 ? '<button type="button" class="btn btn-outline btn-sm" id="btnOmrRescan">📷 สแกน / เลือกภาพใหม่</button>'
@@ -1344,7 +1497,12 @@
       document.getElementById('dharmaOmrBackdrop').onclick = function (e) { if (e.target.id === 'dharmaOmrBackdrop') cleanupAndClose(); };
       document.getElementById('btnOmrCloseX').onclick = cleanupAndClose;
       document.getElementById('btnOmrCloseBtn').onclick = cleanupAndClose;
-      document.getElementById('omrTeamSelect').onchange = function (e) { selectedRegId = e.target.value; };
+      document.getElementById('omrTeamSelect').onchange = function (e) {
+        selectedRegId = e.target.value;
+        pendingApplyConfirm = null;
+        if (selectedRegId) notifyTeamFocus(selectedRegId);
+        updateLiveStatusInPlace();
+      };
 
       function handleFileSelected(e) {
         const file = e.target.files && e.target.files[0];
@@ -1452,20 +1610,50 @@
             void startCamera();
           };
         }
+        function tryApplyWithCheck(autoSubmit, forceOverwrite) {
+          if (!selectedRegId) return;
+          const info = getTeamLiveStatus(selectedRegId);
+          if (!forceOverwrite && (info.isClaimedByOther || info.isGradedByOther)) {
+            pendingApplyConfirm = {
+              autoSubmit: autoSubmit,
+              title: info.isClaimedByOther
+                ? ('ขณะนี้ "' + (info.claim.judgeName || 'กรรมการท่านอื่น') + '" กำลังตรวจทีมนี้อยู่!')
+                : ('ทีมนี้ถูกตรวจแล้วโดย "' + (info.graderLabel || '-') + '" (' + info.savedScoreVal.toFixed(2) + ' คะแนน)'),
+              desc: autoSubmit
+                ? 'หากยืนยัน คะแนนใหม่จากการสแกน OMR นี้จะถูกบันทึกทับข้อมูลเดิมทันที'
+                : 'หากยืนยัน ระบบจะนำคำตอบลงตารางและสลับสิทธิ์การตรวจทีมนี้มาที่คุณ',
+              actionLabel: autoSubmit ? '✓ ยืนยันบันทึกคะแนนทับ' : '✓ ยืนยันรับช่วงและนำคำตอบลงตาราง',
+            };
+            renderModal();
+            return;
+          }
+          if (typeof opts.onApply === 'function') {
+            opts.onApply(selectedRegId, editedAnswers.slice(), autoSubmit, Boolean(forceOverwrite));
+          }
+          cleanupAndClose();
+        }
+
+        if (document.getElementById('btnOmrCancelConfirm')) {
+          document.getElementById('btnOmrCancelConfirm').onclick = function () {
+            pendingApplyConfirm = null;
+            renderModal();
+          };
+        }
+        if (document.getElementById('btnOmrProceedOverwrite')) {
+          document.getElementById('btnOmrProceedOverwrite').onclick = function () {
+            const sub = pendingApplyConfirm ? pendingApplyConfirm.autoSubmit : false;
+            pendingApplyConfirm = null;
+            tryApplyWithCheck(sub, true);
+          };
+        }
         if (document.getElementById('btnOmrApplyOnly')) {
           document.getElementById('btnOmrApplyOnly').onclick = function () {
-            if (typeof opts.onApply === 'function' && selectedRegId) {
-              opts.onApply(selectedRegId, editedAnswers.slice(), false);
-            }
-            cleanupAndClose();
+            tryApplyWithCheck(false, false);
           };
         }
         if (document.getElementById('btnOmrApplySave')) {
           document.getElementById('btnOmrApplySave').onclick = function () {
-            if (typeof opts.onApply === 'function' && selectedRegId) {
-              opts.onApply(selectedRegId, editedAnswers.slice(), true);
-            }
-            cleanupAndClose();
+            tryApplyWithCheck(true, false);
           };
         }
       }
@@ -1481,5 +1669,11 @@
     detectCornersQuick: detectCornersQuick,
     scanCanvas: scanCanvas,
     openScannerModal: openScannerModal,
+    refreshLiveStatus: function (claims, sheets, scores) {
+      if (typeof global.DharmaOmr._activeRefreshFn === 'function') {
+        global.DharmaOmr._activeRefreshFn(claims, sheets, scores);
+      }
+    },
+    _activeRefreshFn: null,
   };
 })(window);

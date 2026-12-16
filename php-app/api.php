@@ -75,6 +75,15 @@ function normalizePhpPinDigits($raw): string
     );
 }
 
+function derivePhpPinFromPhoneLast6($rawPhone): string
+{
+    $digits = preg_replace('/\D/', '', normalizePhpPinDigits($rawPhone));
+    if (!is_string($digits) || strlen($digits) < 6) {
+        return '';
+    }
+    return substr($digits, -6);
+}
+
 function extractPhpJudgeQrTokenInput($raw): ?string
 {
     $trimmed = trim((string)$raw);
@@ -1382,6 +1391,15 @@ if ($method === 'GET' && $action === 'download_document') {
     ];
     $contentType = trim((string)($doc['mimeType'] ?? '')) ?: ($mimeMap[$ext] ?? 'application/octet-stream');
     $isDownload = (($_GET['download'] ?? '') === '1');
+    if ($isDownload && empty($_SERVER['HTTP_RANGE'])) {
+        if (!isset($db['documents']) || !is_array($db['documents'])) {
+            $db['documents'] = getDefaultDocuments();
+        }
+        $existingDoc = is_array($db['documents'][$key] ?? null) ? $db['documents'][$key] : $doc;
+        $existingDoc['downloadCount'] = max(0, (int)($existingDoc['downloadCount'] ?? 0)) + 1;
+        $db['documents'][$key] = $existingDoc;
+        persistDbOrFail($db);
+    }
     $defaults = getDefaultDocuments();
     $safeName = sanitizePhpDownloadFilename((string)($doc['fileName'] ?? ''), $defaults[$key]['title'], $ext);
     $asciiFallback = 'document_' . $key . '.' . $ext;
@@ -1393,6 +1411,69 @@ if ($method === 'GET' && $action === 'download_document') {
     header('Content-Disposition: ' . ($isDownload ? 'attachment' : 'inline') . '; filename="' . $asciiFallback . '"; filename*=UTF-8\'\'' . rawurlencode($safeName));
     readfile($full);
     exit;
+}
+
+if ($method === 'POST' && $action === 'track_document_preview') {
+    $body = getJsonBody();
+    $key = trim((string)($body['key'] ?? ($_GET['key'] ?? '')));
+    if (!in_array($key, DOCUMENT_KEYS, true)) {
+        jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบประเภทเอกสารที่ร้องขอ']);
+    }
+    if (!isset($db['documents']) || !is_array($db['documents'])) {
+        $db['documents'] = getDefaultDocuments();
+    }
+    $doc = $db['documents'][$key] ?? null;
+    if (!is_array($doc) || trim((string)($doc['fileUrl'] ?? '')) === '') {
+        jsonResponse(404, ['ok' => false, 'error' => 'ยังไม่มีการอัปโหลดเอกสารรายการนี้']);
+    }
+    if (array_key_exists('visible', $doc) && !$doc['visible'] && currentRole() !== 'admin') {
+        jsonResponse(403, ['ok' => false, 'error' => 'เอกสารรายการนี้ถูกปิดการแสดงผลชั่วคราว']);
+    }
+    $nextPreviewCount = max(0, (int)($doc['previewCount'] ?? 0)) + 1;
+    $doc['previewCount'] = $nextPreviewCount;
+    $db['documents'][$key] = $doc;
+    persistDbOrFail($db);
+    jsonResponse(200, [
+        'ok' => true,
+        'key' => $key,
+        'previewCount' => $nextPreviewCount,
+        'downloadCount' => max(0, (int)($doc['downloadCount'] ?? 0)),
+    ]);
+}
+
+if ($method === 'GET' && $action === 'dharma_live_sync') {
+    requireRoles(['admin', 'manager', 'judge']);
+    $role = currentRole();
+    $judge = null;
+    if ($role === 'judge') {
+        $jId = (string)($_SESSION['auth']['judgeId'] ?? '');
+        foreach (($db['judges'] ?? []) as $jdg) {
+            if (($jdg['id'] ?? '') === $jId) {
+                $judge = $jdg;
+                break;
+            }
+        }
+    }
+    $isAllowed = ($role === 'admin' || $role === 'manager' || ($role === 'judge' && $judge && ($judge['competitionId'] ?? '') === 'comp-7'));
+    if (!$isAllowed) {
+        jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะกรรมการตอบปัญหาธรรมะ ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเท่านั้น']);
+    }
+    $claims = loadPhpDharmaClaims();
+    @session_write_close();
+    $asObj = static function ($v) {
+        return (is_array($v) && count($v) === 0) ? new stdClass() : $v;
+    };
+    jsonResponse(200, [
+        'ok' => true,
+        'serverTime' => gmdate('c'),
+        'dharmaQuizClaims' => $asObj($claims),
+        'dharmaQuizSheets' => $asObj($db['dharmaQuizSheets'] ?? []),
+        'scores' => $asObj($db['scores'] ?? []),
+        'scoreCriteriaDetails' => $asObj($db['scoreCriteriaDetails'] ?? []),
+        'checkIns' => $asObj($db['checkIns'] ?? []),
+        'absentRegs' => $asObj($db['absentRegs'] ?? []),
+        'evalMeta' => $asObj($db['evalMeta'] ?? []),
+    ]);
 }
 
 if ($method !== 'POST') {
@@ -1465,6 +1546,8 @@ if ($action === 'upload_document') {
         'fileSize' => $saved['fileSize'],
         'updatedAt' => date('c'),
         'visible' => $currentVisible,
+        'downloadCount' => 0,
+        'previewCount' => 0,
     ];
     persistDbOrFail($db);
     if ($oldUrl !== '' && $oldUrl !== $saved['fileUrl']) {
@@ -1884,6 +1967,19 @@ switch ($action) {
     }
 
     case 'logout': {
+        $prevAuth = $_SESSION['auth'] ?? [];
+        $prevRole = (string)($prevAuth['role'] ?? 'guest');
+        $prevJudge = null;
+        if ($prevRole === 'judge' && !empty($prevAuth['judgeId'])) {
+            foreach (($db['judges'] ?? []) as $jdg) {
+                if (($jdg['id'] ?? '') === $prevAuth['judgeId']) {
+                    $prevJudge = $jdg;
+                    break;
+                }
+            }
+        }
+        $prevActor = resolvePhpDharmaActor($prevAuth, $prevJudge);
+        releasePhpDharmaClaimsByActor($prevActor['actorId']);
         session_regenerate_id(true);
         $_SESSION['auth'] = [
             'role' => 'guest',
@@ -2148,6 +2244,7 @@ switch ($action) {
             $db['dharmaQuizSheets'][$regId]
         );
         removeRegFromPhpCompetitionOrders($db, $regId);
+        deletePhpDharmaClaimsByRegIds([$regId]);
         persistDbOrFail($db);
         foreach ($removedUploads as $oldPath) {
             deleteLocalUploadIfUnused($oldPath, $db);
@@ -2233,6 +2330,7 @@ switch ($action) {
 
         $nowIso = gmdate('c');
         $updatedBy = (string)($_SESSION['auth']['displayName'] ?? '');
+        $clearedClaimIds = [];
         foreach ($targetRegs as $reg) {
             $id = (string)($reg['id'] ?? '');
             if ($id === '') continue;
@@ -2248,6 +2346,7 @@ switch ($action) {
                     $db['dharmaQuizSheets'][$id]
                 );
                 removeRegFromPhpCompetitionOrders($db, $id);
+                $clearedClaimIds[] = $id;
             } elseif ($status === 'checked_in') {
                 unset($db['absentRegs'][$id]);
                 $db['checkIns'][$id] = [
@@ -2257,7 +2356,11 @@ switch ($action) {
                 ];
             } else {
                 unset($db['absentRegs'][$id], $db['checkIns'][$id]);
+                $clearedClaimIds[] = $id;
             }
+        }
+        if (count($clearedClaimIds) > 0) {
+            deletePhpDharmaClaimsByRegIds($clearedClaimIds);
         }
 
         persistDbOrFail($db);
@@ -2594,6 +2697,9 @@ switch ($action) {
         $password = trim((string)($body['password'] ?? ''));
         $pin = normalizePhpPinDigits($body['pin'] ?? '');
         $name = trim((string)($body['name'] ?? ''));
+        $rawPhone = trim((string)($body['phone'] ?? ''));
+        $phone = function_exists('mb_substr') ? mb_substr($rawPhone, 0, 30, 'UTF-8') : substr($rawPhone, 0, 30);
+        $phoneLast6 = derivePhpPinFromPhoneLast6($phone);
         $position = trim((string)($body['position'] ?? 'กรรมการตัดสิน')) ?: 'กรรมการตัดสิน';
         $compId = trim((string)($body['competitionId'] ?? 'comp-1'));
         $level = trim((string)($body['level'] ?? ''));
@@ -2633,8 +2739,12 @@ switch ($action) {
             foreach ($db['judges'] as $idx => $jdg) {
                 if (($jdg['id'] ?? '') === $id) {
                     $oldJudgePhoto = (string)($jdg['photoUrl'] ?? '');
+                    $prevPhone = trim((string)($jdg['phone'] ?? ''));
+                    $autoPinFromChangedPhone = ($pin === '' && $phone !== '' && $phone !== $prevPhone) ? $phoneLast6 : '';
+                    $resolvedPin = $pin !== '' ? $pin : $autoPinFromChangedPhone;
                     $db['judges'][$idx]['username'] = $username;
                     $db['judges'][$idx]['name'] = $name;
+                    $db['judges'][$idx]['phone'] = $phone;
                     $db['judges'][$idx]['position'] = $position;
                     $db['judges'][$idx]['competitionId'] = $compId;
                     $db['judges'][$idx]['level'] = $level;
@@ -2647,11 +2757,11 @@ switch ($action) {
                     if (empty($db['judges'][$idx]['qrToken'])) {
                         $db['judges'][$idx]['qrToken'] = generateJudgeQrToken();
                     }
-                    if ($pin !== '') {
-                        $db['judges'][$idx]['pinHash'] = password_hash($pin, PASSWORD_DEFAULT);
+                    if ($resolvedPin !== '') {
+                        $db['judges'][$idx]['pinHash'] = password_hash($resolvedPin, PASSWORD_DEFAULT);
                         clearPhpJudgePinFailures($id);
                     } elseif (empty($db['judges'][$idx]['pinHash'])) {
-                        $db['judges'][$idx]['pinHash'] = password_hash('1234', PASSWORD_DEFAULT);
+                        $db['judges'][$idx]['pinHash'] = password_hash($phoneLast6 !== '' ? $phoneLast6 : '1234', PASSWORD_DEFAULT);
                     }
                     $updated = true;
                     break;
@@ -2665,18 +2775,20 @@ switch ($action) {
             if ($password === '') {
                 $password = '1234';
             }
+            $initialPin = $pin !== '' ? $pin : ($phoneLast6 !== '' ? $phoneLast6 : '1234');
             $db['judges'][] = [
                 'id' => 'jdg-' . bin2hex(random_bytes(4)),
                 'username' => $username,
                 'passwordHash' => password_hash($password, PASSWORD_DEFAULT),
                 'name' => $name,
+                'phone' => $phone,
                 'position' => $position,
                 'competitionId' => $compId,
                 'level' => $level,
                 'schoolId' => $schoolId,
                 'photoUrl' => $photoUrl,
                 'qrToken' => generateJudgeQrToken(),
-                'pinHash' => password_hash($pin !== '' ? $pin : '1234', PASSWORD_DEFAULT),
+                'pinHash' => password_hash($initialPin, PASSWORD_DEFAULT),
             ];
             $msg = 'เพิ่มกรรมการตัดสินเรียบร้อยแล้ว';
         }
@@ -3227,7 +3339,58 @@ switch ($action) {
         foreach ($db['registrations'] as $r) {
             $regMap[(string)$r['id']] = $r;
         }
+        $schoolNameMap = [];
+        foreach (($db['schools'] ?? []) as $sch) {
+            $schoolNameMap[(string)($sch['id'] ?? '')] = (string)($sch['name'] ?? 'ทีมนี้');
+        }
+        $confirmOverwrite = !empty($body['confirmOverwrite']);
+        $actor = resolvePhpDharmaActor($_SESSION['auth'], $judge);
 
+        if ($compId === 'comp-7' && !$confirmOverwrite) {
+            $liveClaims = loadPhpDharmaClaims();
+            foreach ($entries as $entry) {
+                if (!is_array($entry)) continue;
+                $regId = trim((string)($entry['registrationId'] ?? ''));
+                $reg = $regMap[$regId] ?? null;
+                if (!$reg || ($reg['competitionId'] ?? '') !== $compId || ($reg['level'] ?? '') !== $level) continue;
+                if (!empty($db['absentRegs'][$regId]) || !empty($db['recusedJudges'][$regId][$judgeId])) continue;
+                $rawCritScores = is_array($entry['criteria'] ?? null) ? $entry['criteria'] : [];
+                $rawVal = $rawCritScores['correctAnswers'] ?? null;
+                if ($rawVal === '' || $rawVal === null || !is_numeric($rawVal)) continue;
+
+                $activeClaim = $liveClaims[$regId] ?? null;
+                if (is_array($activeClaim) && ($activeClaim['actorId'] ?? '') !== $actor['actorId']) {
+                    $schName = $schoolNameMap[(string)($reg['schoolId'] ?? '')] ?? 'ทีมนี้';
+                    jsonResponse(409, [
+                        'ok' => false,
+                        'conflict' => true,
+                        'conflictType' => 'in_progress',
+                        'registrationId' => $regId,
+                        'claim' => $activeClaim,
+                        'error' => 'ไม่สามารถบันทึกทับได้: ขณะนี้ "' . ($activeClaim['judgeName'] ?? 'กรรมการท่านอื่น') . '" กำลังตรวจ "' . $schName . '" อยู่',
+                        'state' => buildClientPayload($db, $_SESSION['auth']),
+                    ]);
+                }
+                $existing = findPhpExistingDharmaGrader($db, $regId);
+                if (!empty($existing['hasGraded']) && ($existing['actorId'] ?? '') !== $actor['actorId']) {
+                    $schName = $schoolNameMap[(string)($reg['schoolId'] ?? '')] ?? 'ทีมนี้';
+                    $scoreText = $existing['score'] !== null ? number_format((float)$existing['score'], 2, '.', '') : '-';
+                    jsonResponse(409, [
+                        'ok' => false,
+                        'conflict' => true,
+                        'conflictType' => 'already_graded',
+                        'registrationId' => $regId,
+                        'existingGraderName' => $existing['graderName'],
+                        'existingScore' => $existing['score'],
+                        'existingMethod' => $existing['method'],
+                        'error' => '"' . $schName . '" ถูกตรวจและบันทึกคะแนนแล้วโดย "' . $existing['graderName'] . '" (' . $scoreText . ' คะแนน) ต้องการบันทึกทับหรือไม่?',
+                        'state' => buildClientPayload($db, $_SESSION['auth']),
+                    ]);
+                }
+            }
+        }
+
+        $dharmaTouchedRegIds = [];
         foreach ($entries as $entry) {
             if (!is_array($entry)) {
                 continue;
@@ -3268,6 +3431,9 @@ switch ($action) {
                 }
             }
             if ($hasAny) {
+                if ($total > 100.0) {
+                    jsonResponse(400, ['ok' => false, 'error' => 'คะแนนรวมต้องไม่เกิน 100 คะแนน']);
+                }
                 $totalRounded = round($total, 2);
                 if ($isTwoRound) {
                     if (!isset($db['roundScores'][$regId]) || !is_array($db['roundScores'][$regId])) {
@@ -3303,6 +3469,7 @@ switch ($action) {
                     $db['scores'][$regId] = [$judgeId => $totalRounded];
                     $db['scoreCriteriaDetails'][$regId] = [$judgeId => $detailOut];
                     unset($db['dharmaQuizSheets'][$regId]);
+                    $dharmaTouchedRegIds[] = $regId;
                 } else {
                     if (!isset($db['scores'][$regId]) || !is_array($db['scores'][$regId])) {
                         $db['scores'][$regId] = [];
@@ -3323,6 +3490,9 @@ switch ($action) {
             'approved' => $currentApproved,
         ]);
         persistDbOrFail($db);
+        if (count($dharmaTouchedRegIds) > 0) {
+            deletePhpDharmaClaimsByRegIds($dharmaTouchedRegIds);
+        }
         $msg = $isTwoRound
             ? ('บันทึกคะแนน' . ($reqRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก') . 'เรียบร้อยแล้ว (อัปเดตผลคะแนนล่าสุดสำหรับประกาศผลแล้ว)')
             : 'บันทึกคะแนนตัดสินเรียบร้อยแล้ว';
@@ -3360,7 +3530,67 @@ switch ($action) {
         foreach ($db['registrations'] as $r) {
             $regMap[(string)$r['id']] = $r;
         }
+        $schoolNameMap = [];
+        foreach (($db['schools'] ?? []) as $sch) {
+            $schoolNameMap[(string)($sch['id'] ?? '')] = (string)($sch['name'] ?? 'ทีมนี้');
+        }
+        $confirmOverwrite = !empty($body['confirmOverwrite']);
+        $actor = resolvePhpDharmaActor($_SESSION['auth'], null);
 
+        if ($isDharmaQuiz && !$confirmOverwrite) {
+            $liveClaims = loadPhpDharmaClaims();
+            foreach ($entries as $entry) {
+                if (!is_array($entry)) continue;
+                $regId = trim((string)($entry['registrationId'] ?? ''));
+                $reg = $regMap[$regId] ?? null;
+                if (!$reg || ($reg['competitionId'] ?? '') !== $compId || trim((string)($reg['level'] ?? '')) !== trim($level)) continue;
+                if (!empty($db['absentRegs'][$regId])) continue;
+                $jScores = is_array($entry['judgeScores'] ?? null) ? $entry['judgeScores'] : [];
+                foreach ($jScores as $jId => $rawVal) {
+                    $jIdStr = (string)$jId;
+                    $isDharmaDirectKey = ($jIdStr === 'admin' || $jIdStr === '__direct__');
+                    if (!$isDharmaDirectKey && !isset($validJudgeIds[$jIdStr])) continue;
+                    $isBlank = ($rawVal === '' || $rawVal === null);
+                    $existing = findPhpExistingDharmaGrader($db, $regId);
+                    $nextRounded = (!$isBlank && is_numeric($rawVal)) ? round((float)$rawVal, 2) : null;
+                    $valueChanged = $isBlank
+                        ? !empty($existing['hasGraded'])
+                        : (empty($existing['hasGraded']) || $existing['score'] === null || abs((float)$existing['score'] - (float)$nextRounded) > 0.001);
+                    if (!$valueChanged) continue;
+
+                    $activeClaim = $liveClaims[$regId] ?? null;
+                    if (is_array($activeClaim) && ($activeClaim['actorId'] ?? '') !== $actor['actorId']) {
+                        $schName = $schoolNameMap[(string)($reg['schoolId'] ?? '')] ?? 'ทีมนี้';
+                        jsonResponse(409, [
+                            'ok' => false,
+                            'conflict' => true,
+                            'conflictType' => 'in_progress',
+                            'registrationId' => $regId,
+                            'claim' => $activeClaim,
+                            'error' => 'ไม่สามารถบันทึกทับได้: ขณะนี้ "' . ($activeClaim['judgeName'] ?? 'กรรมการท่านอื่น') . '" กำลังตรวจ "' . $schName . '" อยู่',
+                            'state' => buildClientPayload($db, $_SESSION['auth']),
+                        ]);
+                    }
+                    if (!empty($existing['hasGraded']) && ($existing['actorId'] ?? '') !== '' && ($existing['actorId'] ?? '') !== $actor['actorId']) {
+                        $schName = $schoolNameMap[(string)($reg['schoolId'] ?? '')] ?? 'ทีมนี้';
+                        $scoreText = $existing['score'] !== null ? number_format((float)$existing['score'], 2, '.', '') : '-';
+                        jsonResponse(409, [
+                            'ok' => false,
+                            'conflict' => true,
+                            'conflictType' => 'already_graded',
+                            'registrationId' => $regId,
+                            'existingGraderName' => $existing['graderName'],
+                            'existingScore' => $existing['score'],
+                            'existingMethod' => $existing['method'],
+                            'error' => '"' . $schName . '" ถูกตรวจและบันทึกแล้วโดย "' . $existing['graderName'] . '" (' . $scoreText . ' คะแนน) ต้องการบันทึกทับหรือไม่?',
+                            'state' => buildClientPayload($db, $_SESSION['auth']),
+                        ]);
+                    }
+                }
+            }
+        }
+
+        $dharmaTouchedRegIds = [];
         foreach ($entries as $entry) {
             if (!is_array($entry)) continue;
             $regId = trim((string)($entry['registrationId'] ?? ''));
@@ -3406,15 +3636,27 @@ switch ($action) {
             } elseif ($isDharmaQuiz) {
                 foreach ($jScores as $jId => $rawVal) {
                     $jIdStr = (string)$jId;
-                    if ($jIdStr !== '__direct__' && !isset($validJudgeIds[$jIdStr])) continue;
-                    if (!empty($excludedJudges[$jIdStr])) continue;
+                    $isDharmaDirectKey = ($jIdStr === 'admin' || $jIdStr === '__direct__');
+                    if (!$isDharmaDirectKey && !isset($validJudgeIds[$jIdStr])) continue;
+                    if (!$isDharmaDirectKey && !empty($excludedJudges[$jIdStr])) continue;
                     if ($rawVal === '' || $rawVal === null) {
                         unset($db['scores'][$regId], $db['scoreCriteriaDetails'][$regId], $db['dharmaQuizSheets'][$regId]);
+                        $dharmaTouchedRegIds[] = $regId;
                     } elseif (is_numeric($rawVal)) {
                         $val = round(max(0.0, min(100.0, (float)$rawVal)), 2);
-                        $db['scores'][$regId] = [$jIdStr => $val];
-                        $db['scoreCriteriaDetails'][$regId] = [$jIdStr => ['correctAnswers' => $val]];
-                        unset($db['dharmaQuizSheets'][$regId]);
+                        $existingBefore = findPhpExistingDharmaGrader($db, $regId);
+                        $scoreChanged = empty($existingBefore['hasGraded'])
+                            || $existingBefore['score'] === null
+                            || abs((float)$existingBefore['score'] - $val) > 0.001;
+                        if ($scoreChanged || empty($existingBefore['hasGraded'])) {
+                            $targetGraderId = $isDharmaDirectKey
+                                ? (currentRole() === 'manager' ? 'manager' : 'admin')
+                                : $jIdStr;
+                            $db['scores'][$regId] = [$targetGraderId => $val];
+                            $db['scoreCriteriaDetails'][$regId] = [$targetGraderId => ['correctAnswers' => $val]];
+                            unset($db['dharmaQuizSheets'][$regId]);
+                        }
+                        $dharmaTouchedRegIds[] = $regId;
                     }
                 }
             } else {
@@ -3440,6 +3682,9 @@ switch ($action) {
             'approved' => false,
         ]);
         persistDbOrFail($db);
+        if ($isDharmaQuiz && count($dharmaTouchedRegIds) > 0) {
+            deletePhpDharmaClaimsByRegIds($dharmaTouchedRegIds);
+        }
         jsonResponse(200, ['ok' => true, 'message' => 'บันทึกผลคะแนนการแข่งขันเรียบร้อยแล้ว', 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
@@ -3593,6 +3838,47 @@ switch ($action) {
         if ($graded['answeredCount'] === 0) {
             jsonResponse(400, ['ok' => false, 'error' => 'กรุณาคีย์คำตอบอย่างน้อย 1 ข้อก่อนตรวจและบันทึกคะแนน']);
         }
+        $confirmOverwrite = !empty($body['confirmOverwrite']);
+        $preventDuplicateSameGrader = !empty($body['preventDuplicateSameGrader']);
+        $actor = resolvePhpDharmaActor($_SESSION['auth'], $judge);
+        if (!$confirmOverwrite) {
+            $schName = 'ทีมนี้';
+            foreach (($db['schools'] ?? []) as $s) {
+                if (($s['id'] ?? '') === ($reg['schoolId'] ?? '')) {
+                    $schName = (string)($s['name'] ?? 'ทีมนี้');
+                    break;
+                }
+            }
+            $liveClaims = loadPhpDharmaClaims();
+            $activeClaim = $liveClaims[$regId] ?? null;
+            if (is_array($activeClaim) && ($activeClaim['actorId'] ?? '') !== $actor['actorId']) {
+                jsonResponse(409, [
+                    'ok' => false,
+                    'conflict' => true,
+                    'conflictType' => 'in_progress',
+                    'registrationId' => $regId,
+                    'claim' => $activeClaim,
+                    'error' => 'ไม่สามารถบันทึกทับได้: ขณะนี้ "' . ($activeClaim['judgeName'] ?? 'กรรมการท่านอื่น') . '" กำลังตรวจ "' . $schName . '" อยู่',
+                    'state' => buildClientPayload($db, $_SESSION['auth']),
+                ]);
+            }
+            $existing = findPhpExistingDharmaGrader($db, $regId);
+            if (!empty($existing['hasGraded']) && ((($existing['actorId'] ?? '') !== '' && ($existing['actorId'] ?? '') !== $actor['actorId']) || $preventDuplicateSameGrader)) {
+                $scoreText = $existing['score'] !== null ? number_format((float)$existing['score'], 2, '.', '') : '-';
+                jsonResponse(409, [
+                    'ok' => false,
+                    'conflict' => true,
+                    'conflictType' => 'already_graded',
+                    'registrationId' => $regId,
+                    'existingGraderName' => $existing['graderName'],
+                    'existingScore' => $existing['score'],
+                    'existingMethod' => $existing['method'],
+                    'existingGradedAt' => $existing['gradedAt'],
+                    'error' => '"' . $schName . '" ถูกตรวจและบันทึกคะแนนแล้วโดย "' . $existing['graderName'] . '" (' . $scoreText . ' คะแนน) ต้องการบันทึกทับหรือไม่?',
+                    'state' => buildClientPayload($db, $_SESSION['auth']),
+                ]);
+            }
+        }
         $levelJudges = [];
         $validLevelJudgeIds = [];
         $chairmanId = '';
@@ -3629,6 +3915,7 @@ switch ($action) {
             'pointsPerQuestion' => (float)$cfg['pointsPerQuestion'],
             'score' => $graded['score'],
             'gradedByJudgeId' => $graderId,
+            'gradedByActorId' => $actor['actorId'],
             'gradedByName' => $graderName,
             'gradedAt' => gmdate('c'),
         ];
@@ -3644,12 +3931,172 @@ switch ($action) {
             'approved' => !empty($prevMeta['approved']),
         ]);
         persistDbOrFail($db);
+        deletePhpDharmaClaimsByRegIds([$regId]);
         jsonResponse(200, [
             'ok' => true,
             'message' => 'ตรวจกระดาษคำตอบเรียบร้อย: ตอบถูก ' . $graded['correctCount'] . '/' . (int)$cfg['questionCount'] . ' ข้อ (' . $graded['score'] . ' คะแนน)',
             'sheet' => $sheetRecord,
             'state' => buildClientPayload($db, $_SESSION['auth']),
         ]);
+    }
+
+    case 'claim_dharma_quiz_team': {
+        requireRoles(['admin', 'manager', 'judge']);
+        $role = currentRole();
+        $judge = null;
+        if ($role === 'judge') {
+            $jId = (string)($_SESSION['auth']['judgeId'] ?? '');
+            foreach (($db['judges'] ?? []) as $jdg) {
+                if (($jdg['id'] ?? '') === $jId) {
+                    $judge = $jdg;
+                    break;
+                }
+            }
+        }
+        $isAllowed = ($role === 'admin' || $role === 'manager' || ($role === 'judge' && $judge && ($judge['competitionId'] ?? '') === 'comp-7'));
+        if (!$isAllowed) {
+            jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะกรรมการตอบปัญหาธรรมะ ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเท่านั้น']);
+        }
+        $regId = trim((string)($body['registrationId'] ?? ''));
+        $reg = null;
+        foreach (($db['registrations'] ?? []) as $r) {
+            if (($r['id'] ?? '') === $regId) {
+                $reg = $r;
+                break;
+            }
+        }
+        if (!$reg || ($reg['competitionId'] ?? '') !== 'comp-7') {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลทีมผู้เข้าแข่งขันกิจกรรมตอบปัญหาธรรมะ']);
+        }
+        if ($role === 'judge' && $judge && trim((string)($reg['level'] ?? '')) !== trim((string)($judge['level'] ?? ''))) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ท่านไม่ได้รับมอบหมายให้ตรวจระดับชั้นนี้']);
+        }
+        $metaKey = 'comp-7__' . (string)($reg['level'] ?? '');
+        if (!empty($db['evalMeta'][$metaKey]['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว']);
+        }
+        if (!empty($db['absentRegs'][$regId])) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ทีมนี้ถูกแจ้งไม่เข้าร่วมแข่งขันแล้ว']);
+        }
+        if ($role === 'judge' && $judge) {
+            $jId = (string)$judge['id'];
+            if (!empty($db['recusedJudges'][$regId][$jId])) {
+                jsonResponse(403, ['ok' => false, 'error' => 'ท่านถูกจำกัดสิทธิ์ในการตรวจทีมนี้']);
+            }
+            $chkRec = $db['checkIns'][$regId] ?? null;
+            $isCheckedIn = is_array($chkRec) && (!empty($chkRec['checkedIn']) || ($chkRec['status'] ?? '') === 'checked_in');
+            if (!$isCheckedIn) {
+                jsonResponse(400, ['ok' => false, 'error' => 'นักเรียน / โรงเรียน ยังไม่ได้ลงทะเบียน กรุณาลงทะเบียนกับเจ้าหน้าที่']);
+            }
+        }
+
+        $actor = resolvePhpDharmaActor($_SESSION['auth'], $judge);
+        $forceTakeover = !empty($body['forceTakeover']);
+        $modeRaw = (string)($body['mode'] ?? 'sheet');
+        $mode = ($modeRaw === 'scan') ? 'scan' : (($modeRaw === 'manual') ? 'manual' : 'sheet');
+        $schName = 'ทีมนี้';
+        foreach (($db['schools'] ?? []) as $s) {
+            if (($s['id'] ?? '') === ($reg['schoolId'] ?? '')) {
+                $schName = (string)($s['name'] ?? 'ทีมนี้');
+                break;
+            }
+        }
+
+        $outcome = withLockedPhpDharmaClaims(function (&$claims, &$shouldSave) use ($regId, $actor, $forceTakeover, $mode) {
+            $existingClaim = $claims[$regId] ?? null;
+            if (is_array($existingClaim) && ($existingClaim['actorId'] ?? '') !== $actor['actorId'] && !$forceTakeover) {
+                return ['conflict' => true, 'claim' => $existingClaim, 'claims' => $claims];
+            }
+            $nowMs = (int)round(microtime(true) * 1000);
+            $nowIso = gmdate('c');
+            $nextClaim = [
+                'registrationId' => $regId,
+                'actorId' => $actor['actorId'],
+                'judgeId' => $actor['judgeId'],
+                'judgeName' => $actor['judgeName'],
+                'mode' => $mode,
+                'claimedAt' => (is_array($existingClaim) && ($existingClaim['actorId'] ?? '') === $actor['actorId']) ? (string)($existingClaim['claimedAt'] ?? $nowIso) : $nowIso,
+                'updatedAt' => $nowIso,
+                'expiresAt' => $nowMs + getPhpDharmaClaimsTtlMs(),
+            ];
+            $claims[$regId] = $nextClaim;
+            $shouldSave = true;
+            return ['conflict' => false, 'claim' => $nextClaim, 'claims' => $claims];
+        });
+
+        $asObj = static function ($v) {
+            return (is_array($v) && count($v) === 0) ? new stdClass() : $v;
+        };
+        if (!empty($outcome['conflict'])) {
+            $c = $outcome['claim'];
+            jsonResponse(409, [
+                'ok' => false,
+                'conflict' => true,
+                'conflictType' => 'in_progress',
+                'registrationId' => $regId,
+                'claim' => $c,
+                'error' => 'ขณะนี้ "' . ($c['judgeName'] ?? 'กรรมการท่านอื่น') . '" กำลังตรวจ "' . $schName . '" อยู่',
+                'dharmaQuizClaims' => $asObj($outcome['claims']),
+            ]);
+        }
+        jsonResponse(200, [
+            'ok' => true,
+            'claim' => $outcome['claim'],
+            'dharmaQuizClaims' => $asObj($outcome['claims']),
+        ]);
+    }
+
+    case 'release_dharma_quiz_team': {
+        requireRoles(['admin', 'manager', 'judge']);
+        $role = currentRole();
+        $judge = null;
+        if ($role === 'judge') {
+            $jId = (string)($_SESSION['auth']['judgeId'] ?? '');
+            foreach (($db['judges'] ?? []) as $jdg) {
+                if (($jdg['id'] ?? '') === $jId) {
+                    $judge = $jdg;
+                    break;
+                }
+            }
+        }
+        $isAllowed = ($role === 'admin' || $role === 'manager' || ($role === 'judge' && $judge && ($judge['competitionId'] ?? '') === 'comp-7'));
+        if (!$isAllowed) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์ดำเนินการ']);
+        }
+        $actor = resolvePhpDharmaActor($_SESSION['auth'], $judge);
+        $releaseAllMine = !empty($body['releaseAllMine']);
+        $ids = [];
+        if (is_array($body['registrationIds'] ?? null)) {
+            foreach ($body['registrationIds'] as $x) {
+                $s = trim((string)$x);
+                if ($s !== '') $ids[] = $s;
+            }
+        } elseif (!empty($body['registrationId'])) {
+            $s = trim((string)$body['registrationId']);
+            if ($s !== '') $ids[] = $s;
+        }
+        $claimsAfter = withLockedPhpDharmaClaims(function (&$claims, &$shouldSave) use ($actor, $releaseAllMine, $ids) {
+            if ($releaseAllMine) {
+                foreach ($claims as $rid => $c) {
+                    if (($c['actorId'] ?? '') === $actor['actorId']) {
+                        unset($claims[$rid]);
+                        $shouldSave = true;
+                    }
+                }
+            } else {
+                foreach ($ids as $rid) {
+                    if (isset($claims[$rid]) && ($claims[$rid]['actorId'] ?? '') === $actor['actorId']) {
+                        unset($claims[$rid]);
+                        $shouldSave = true;
+                    }
+                }
+            }
+            return $claims;
+        });
+        $asObj = static function ($v) {
+            return (is_array($v) && count($v) === 0) ? new stdClass() : $v;
+        };
+        jsonResponse(200, ['ok' => true, 'dharmaQuizClaims' => $asObj($claimsAfter)]);
     }
 
     case 'toggle_judge_recuse': {
@@ -3873,6 +4320,7 @@ switch ($action) {
                 $db['dharmaQuizSheets'][$regId]
             );
             removeRegFromPhpCompetitionOrders($db, $regId);
+            deletePhpDharmaClaimsByRegIds([$regId]);
             $msg = 'บันทึกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว';
         } else {
             unset($db['absentRegs'][$regId]);
@@ -4044,10 +4492,22 @@ switch ($action) {
             }
         }
         $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
-        $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
-            'status' => $approved ? 'completed' : 'judging',
-            'approved' => $approved,
-        ]);
+        if ($approved) {
+            $wasAlreadyApproved = !empty($prevMeta['approved']);
+            $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
+                'status' => 'completed',
+                'approved' => true,
+                'approvedAt' => ($wasAlreadyApproved && !empty($prevMeta['approvedAt'])) ? (string)$prevMeta['approvedAt'] : date('c'),
+                'approvedBy' => ($wasAlreadyApproved && !empty($prevMeta['approvedBy'])) ? (string)$prevMeta['approvedBy'] : ((string)($_SESSION['auth']['displayName'] ?? 'ผู้ดูแลระบบ')),
+            ]);
+        } else {
+            $nextMeta = array_merge($prevMeta, [
+                'status' => 'judging',
+                'approved' => false,
+            ]);
+            unset($nextMeta['approvedAt'], $nextMeta['approvedBy']);
+            $db['evalMeta'][$metaKey] = $nextMeta;
+        }
         persistDbOrFail($db);
         jsonResponse(200, [
             'ok' => true,
@@ -4153,11 +4613,14 @@ switch ($action) {
                 $qrToken = preg_match('/^[A-Za-z0-9_-]{12,128}$/', $candQr)
                     ? $candQr
                     : ($prevJudgeQrTokens[$id] ?? generateJudgeQrToken());
+                $rawRestoredPhone = trim((string)($j['phone'] ?? ''));
+                $restoredPhone = function_exists('mb_substr') ? mb_substr($rawRestoredPhone, 0, 30, 'UTF-8') : substr($rawRestoredPhone, 0, 30);
                 $nextJudges[] = [
                     'id' => $id,
                     'username' => $uname,
                     'passwordHash' => $passHash,
                     'name' => trim((string)($j['name'] ?? '')),
+                    'phone' => $restoredPhone,
                     'position' => trim((string)($j['position'] ?? 'กรรมการตัดสิน')),
                     'competitionId' => trim((string)($j['competitionId'] ?? 'comp-1')),
                     'level' => trim((string)($j['level'] ?? '')),

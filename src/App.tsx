@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
   Home,
   UserPlus,
@@ -85,7 +85,8 @@ import {
 import { QrCheckinScannerModal } from './components/QrCheckinScannerModal';
 import { JudgeQrLoginModal, type JudgeQrLookupProfile } from './components/JudgeQrLoginModal';
 import { buildDharmaOmrPrintableHtml } from './utils/dharmaOmr';
-import { DharmaOmrScannerModal } from './components/DharmaOmrScannerModal';
+import { DharmaOmrScannerModal, type DharmaOmrLiveClaimInfo } from './components/DharmaOmrScannerModal';
+import { HomeNewsTicker } from './components/HomeNewsTicker';
 
 // ============================================================================
 // 1. MASTER DATA, TYPES & CONSTANTS (รายการแข่งขัน 10 รายการ & ระดับชั้น)
@@ -122,6 +123,7 @@ interface JudgeItem {
   username: string;
   password: string;
   name: string;
+  phone?: string;
   position: string;
   competitionId: string;
   level: string;
@@ -243,6 +245,8 @@ interface CriterionItem {
 interface EvalMetaItem {
   status: string;
   approved: boolean;
+  approvedAt?: string;
+  approvedBy?: string;
   judgeCompleted?: boolean;
   judgeCompletedAt?: string;
   judgeCompletedBy?: string;
@@ -300,8 +304,29 @@ interface DharmaQuizSheetItem {
   pointsPerQuestion: number;
   score: number;
   gradedByJudgeId: string;
+  gradedByActorId?: string;
   gradedByName: string;
   gradedAt: string;
+}
+
+interface DharmaQuizClaimItem extends DharmaOmrLiveClaimInfo {
+  claimedAt: string;
+  updatedAt: string;
+}
+
+interface DharmaConflictModalState {
+  conflictType: 'in_progress' | 'already_graded';
+  registrationId: string;
+  schoolName: string;
+  studentNames: string;
+  message: string;
+  claim?: DharmaQuizClaimItem | null;
+  existingGraderName?: string;
+  existingScore?: number | null;
+  existingMethod?: string;
+  actionLabel: string;
+  onConfirm: () => Promise<void> | void;
+  onCancel?: () => void;
 }
 
 interface CompetitionDrawOrderRecord {
@@ -401,6 +426,8 @@ interface AppDocumentItem {
   fileSize: number;
   updatedAt: string;
   visible: boolean;
+  downloadCount: number;
+  previewCount: number;
 }
 
 const DOCUMENT_META_LIST: Array<{
@@ -442,12 +469,12 @@ const DOCUMENT_META_LIST: Array<{
 
 function createDefaultDocuments(): Record<DocumentKey, AppDocumentItem> {
   return {
-    suthibat: { key: 'suthibat', title: 'สูจิบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    sitemap: { key: 'sitemap', title: 'แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    schedule: { key: 'schedule', title: 'กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    orders: { key: 'orders', title: 'คำสั่ง', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    invitation: { key: 'invitation', title: 'หนังสือเชิญ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true },
-    manual: { key: 'manual', title: 'คู่มือการใช้ระบบ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true }
+    suthibat: { key: 'suthibat', title: 'สูจิบัตร', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true, downloadCount: 0, previewCount: 0 },
+    sitemap: { key: 'sitemap', title: 'แผนผังจัดงาน', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true, downloadCount: 0, previewCount: 0 },
+    schedule: { key: 'schedule', title: 'กำหนดการ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true, downloadCount: 0, previewCount: 0 },
+    orders: { key: 'orders', title: 'คำสั่ง', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true, downloadCount: 0, previewCount: 0 },
+    invitation: { key: 'invitation', title: 'หนังสือเชิญ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true, downloadCount: 0, previewCount: 0 },
+    manual: { key: 'manual', title: 'คู่มือการใช้ระบบ', fileUrl: '', fileName: '', mimeType: '', fileSize: 0, updatedAt: '', visible: true, downloadCount: 0, previewCount: 0 }
   };
 }
 
@@ -1015,7 +1042,7 @@ const buildInitialSchedules = (): Record<string, ScheduleItem> => {
         venue: `${EVENT_VENUE_TH} — ห้องที่ ${idx + 1}.${lIdx + 1}`,
         dateLabel: EVENT_DATE_TH,
         timeRange: `${String(startHour).padStart(2, '0')}.${startMin} - ${String(endHour).padStart(2, '0')}.${startMin} น.`,
-        notes: 'รายงานตัวก่อนเวลาแข่งขัน 30 นาที'
+        notes: 'รายงานตัวก่อนเวลาแข่งขัน 20 นาที'
       };
     });
   });
@@ -2554,6 +2581,11 @@ export default function App() {
   const [adminNotifApprovingKey, setAdminNotifApprovingKey] = useState<string | null>(null);
   const adminNotifRef = useRef<HTMLDivElement | null>(null);
   const prevAdminPendingKeysRef = useRef<Set<string> | null>(null);
+  const [resultNotifOpen, setResultNotifOpen] = useState<boolean>(false);
+  const [resultNotifFilter, setResultNotifFilter] = useState<'all' | 'mine'>('all');
+  const resultNotifRef = useRef<HTMLDivElement | null>(null);
+  const [seenApprovedResultsMap, setSeenApprovedResultsMap] = useState<Record<string, string>>({});
+  const prevApprovedKeysRef = useRef<{ sessionKey: string; map: Map<string, string> } | null>(null);
   const prevChairmanTieSigRef = useRef<string | null>(null);
   const [postLoginRedirect, setPostLoginRedirect] = useState<string | null>(null);
 
@@ -3226,6 +3258,11 @@ export default function App() {
     level: string;
     targetRegId?: string | null;
   } | null>(null);
+  const [dharmaQuizClaims, setDharmaQuizClaims] = useState<Record<string, DharmaQuizClaimItem>>({});
+  const [dharmaConflictModal, setDharmaConflictModal] = useState<DharmaConflictModalState | null>(null);
+  const [dharmaConflictBusy, setDharmaConflictBusy] = useState<boolean>(false);
+  const [dharmaLiveConnected, setDharmaLiveConnected] = useState<boolean>(false);
+  const [dharmaLastSyncAt, setDharmaLastSyncAt] = useState<string>('');
 
   // ---------------- UI Filters & Modals ----------------
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -3485,6 +3522,7 @@ export default function App() {
     password: string;
     pin: string;
     name: string;
+    phone: string;
     position: string;
     competitionId: string;
     level: string;
@@ -3496,6 +3534,7 @@ export default function App() {
     password: '',
     pin: '',
     name: '',
+    phone: '',
     position: 'กรรมการตัดสิน',
     competitionId: COMPETITIONS[0].id,
     level: COMPETITIONS[0].levels[0],
@@ -3552,6 +3591,7 @@ export default function App() {
     password: string;
     pin: string;
     name: string;
+    phone: string;
     position: string;
     competitionId: string;
     level: string;
@@ -3768,7 +3808,9 @@ export default function App() {
             mimeType: String(rawItem.mimeType || ''),
             fileSize: Number(rawItem.fileSize || 0),
             updatedAt: String(rawItem.updatedAt || ''),
-            visible: typeof rawItem.visible === 'boolean' ? rawItem.visible : true
+            visible: typeof rawItem.visible === 'boolean' ? rawItem.visible : true,
+            downloadCount: Math.max(0, Math.floor(Number(rawItem.downloadCount || 0))),
+            previewCount: Math.max(0, Math.floor(Number(rawItem.previewCount || 0)))
           };
         }
       });
@@ -3837,6 +3879,9 @@ export default function App() {
     if (srv.dharmaQuizSheets && typeof srv.dharmaQuizSheets === 'object') {
       setDharmaQuizSheets(srv.dharmaQuizSheets);
     }
+    if (srv.dharmaQuizClaims && typeof srv.dharmaQuizClaims === 'object') {
+      setDharmaQuizClaims(srv.dharmaQuizClaims);
+    }
     if (srv.competitionOrders && typeof srv.competitionOrders === 'object') {
       setCompetitionOrders(srv.competitionOrders as Record<string, CompetitionDrawOrderRecord>);
     }
@@ -3883,7 +3928,20 @@ export default function App() {
       );
     }
     if (!resp.ok || data?.ok === false) {
-      throw new Error(data?.error || `เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์ (${resp.status})`);
+      if (data?.state) {
+        applyAppServerState(data.state, { silentSync: true });
+      } else if (data?.dharmaQuizClaims && typeof data.dharmaQuizClaims === 'object') {
+        setDharmaQuizClaims(data.dharmaQuizClaims);
+      }
+      const apiErr = new Error(data?.error || `เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์ (${resp.status})`) as Error & {
+        status?: number;
+        conflictData?: Record<string, any>;
+      };
+      apiErr.status = resp.status;
+      if (data && typeof data === 'object') {
+        apiErr.conflictData = data;
+      }
+      throw apiErr;
     }
     if (typeof data?.token === 'string' && data.token) {
       apiTokenRef.current = data.token;
@@ -4056,6 +4114,60 @@ export default function App() {
     };
   }, [adminNotifOpen]);
 
+  useEffect(() => {
+    if (!resultNotifOpen) return;
+    const handleOutsidePointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (resultNotifRef.current && target && !resultNotifRef.current.contains(target)) {
+        setResultNotifOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setResultNotifOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [resultNotifOpen]);
+
+  const getSeenApprovedStorageKey = (role: RoleType, userId: string | null, schoolId: string | null): string => {
+    if (role === 'school') return `mb_seen_approved_results_school_${schoolId || userId || 'default'}`;
+    if (role === 'manager') return `mb_seen_approved_results_manager_${userId || 'default'}`;
+    return '';
+  };
+
+  useEffect(() => {
+    const storageKey = getSeenApprovedStorageKey(authSession.role, authSession.userId, authSession.schoolId);
+    if (!storageKey) {
+      setSeenApprovedResultsMap({});
+      setResultNotifOpen(false);
+      setResultNotifFilter('all');
+      return;
+    }
+    setResultNotifOpen(false);
+    setResultNotifFilter('all');
+    try {
+      const raw = localStorage.getItem(storageKey);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const nextMap: Record<string, string> = {};
+        Object.keys(parsed).forEach((k) => {
+          if (typeof parsed[k] === 'string') nextMap[k] = parsed[k];
+        });
+        setSeenApprovedResultsMap(nextMap);
+      } else {
+        setSeenApprovedResultsMap({});
+      }
+    } catch {
+      setSeenApprovedResultsMap({});
+    }
+  }, [authSession.role, authSession.userId, authSession.schoolId]);
+
   const currentJudge = useMemo(() => {
     if (authSession.role !== 'judge') return null;
     return judges.find((j) => j.id === authSession.judgeId) || null;
@@ -4063,9 +4175,10 @@ export default function App() {
 
   useEffect(() => {
     const isAdminPoll = authSession.role === 'admin';
+    const isSchoolOrManagerPoll = authSession.role === 'school' || authSession.role === 'manager';
     const isChairmanJudgePoll =
       authSession.role === 'judge' && isChairmanJudgePosition(currentJudge?.position);
-    if (!isAdminPoll && !isChairmanJudgePoll) {
+    if (!isAdminPoll && !isChairmanJudgePoll && !isSchoolOrManagerPoll) {
       setAdminNotifOpen(false);
       return;
     }
@@ -4124,13 +4237,81 @@ export default function App() {
     const params: string[] = [];
     if (download) params.push('download=1');
     if (version) params.push(`v=${encodeURIComponent(version)}`);
+    if (authSession.role === 'admin' && documentsMap[key]?.visible === false) {
+      const tok = apiTokenRef.current || readStoredSessionToken();
+      if (tok) params.push(`token=${encodeURIComponent(tok)}`);
+    }
     return params.length > 0 ? `${base}?${params.join('&')}` : base;
   };
 
+  const handleTrackDocumentDownloadLocal = (key: DocumentKey) => {
+    setDocumentsMap((prev) => {
+      const existing = prev[key];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [key]: {
+          ...existing,
+          downloadCount: Math.max(0, Number(existing.downloadCount || 0)) + 1
+        }
+      };
+    });
+  };
+
   const openDocumentPreview = (key: DocumentKey) => {
+    const targetDoc = documentsMap[key];
+    if (!targetDoc?.fileUrl) {
+      showToast('ยังไม่มีไฟล์เอกสารให้ดูตัวอย่าง', 'error');
+      return;
+    }
     setDocPreviewZoom(1);
     setDocPreviewPageCount(0);
     setPreviewDocumentKey(key);
+    setDocumentsMap((prev) => {
+      const existing = prev[key];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [key]: {
+          ...existing,
+          previewCount: Math.max(0, Number(existing.previewCount || 0)) + 1
+        }
+      };
+    });
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest'
+    };
+    const tok = apiTokenRef.current || readStoredSessionToken();
+    if (tok) {
+      headers.Authorization = `Bearer ${tok}`;
+      headers['X-App-Token'] = tok;
+    }
+    void fetch(getAppApiUrl(`/documents/${key}/preview`), {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({ key })
+    })
+      .then((resp) => (resp.ok ? resp.json().catch(() => null) : null))
+      .then((data) => {
+        if (!data?.ok) return;
+        setDocumentsMap((prev) => {
+          const existing = prev[key];
+          if (!existing) return prev;
+          return {
+            ...prev,
+            [key]: {
+              ...existing,
+              previewCount: Math.max(0, Math.floor(Number(data.previewCount ?? existing.previewCount))),
+              downloadCount: Math.max(0, Math.floor(Number(data.downloadCount ?? existing.downloadCount)))
+            }
+          };
+        });
+      })
+      .catch(() => {
+        // ignore transient network errors during preview tracking
+      });
   };
 
   const handleUploadDocumentFile = async (key: DocumentKey, file?: File | null) => {
@@ -4483,6 +4664,354 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleVisChange);
     };
   }, []);
+
+  const currentDharmaActorId = useMemo(() => {
+    if (authSession.role === 'judge' && authSession.judgeId) {
+      return `judge:${authSession.judgeId}`;
+    }
+    if (authSession.role === 'admin' || authSession.role === 'manager') {
+      return `${authSession.role}:${authSession.userId || authSession.role}`;
+    }
+    return '';
+  }, [authSession.role, authSession.judgeId, authSession.userId]);
+
+  const isDharmaLiveUser = useMemo(() => {
+    if (authSession.role === 'admin' || authSession.role === 'manager') return true;
+    if (authSession.role === 'judge' && authSession.judgeId) {
+      const jd = judges.find((j) => j.id === authSession.judgeId);
+      return jd?.competitionId === 'comp-7';
+    }
+    return false;
+  }, [authSession.role, authSession.judgeId, judges]);
+
+  const applyDharmaLivePayload = useCallback((payload: Record<string, any> | null | undefined) => {
+    if (!payload || typeof payload !== 'object') return;
+    if (payload.dharmaQuizClaims && typeof payload.dharmaQuizClaims === 'object') {
+      setDharmaQuizClaims(payload.dharmaQuizClaims);
+    }
+    if (payload.dharmaQuizSheets && typeof payload.dharmaQuizSheets === 'object') {
+      setDharmaQuizSheets(payload.dharmaQuizSheets);
+    }
+    if (payload.scores && typeof payload.scores === 'object') {
+      setScores(payload.scores);
+    }
+    if (payload.scoreCriteriaDetails && typeof payload.scoreCriteriaDetails === 'object') {
+      setScoreCriteriaDetails(payload.scoreCriteriaDetails);
+    }
+    if (payload.checkIns && typeof payload.checkIns === 'object') {
+      setCheckIns(payload.checkIns);
+    }
+    if (payload.absentRegs && typeof payload.absentRegs === 'object') {
+      setAbsentRegs(payload.absentRegs);
+    }
+    if (payload.evalMeta && typeof payload.evalMeta === 'object') {
+      setEvalMeta(payload.evalMeta);
+    }
+    setDharmaLastSyncAt(new Date().toISOString());
+  }, []);
+
+  const refreshDharmaLiveStatus = useCallback(async () => {
+    if (!isDharmaLiveUser) return;
+    try {
+      const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+      const activeToken = apiTokenRef.current || readStoredSessionToken();
+      if (activeToken) {
+        headers.Authorization = `Bearer ${activeToken}`;
+        headers['X-App-Token'] = activeToken;
+      }
+      const resp = await fetch(getAppApiUrl('/dharma-quiz/live-status'), {
+        credentials: 'include',
+        headers
+      });
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => null);
+      if (data?.ok) {
+        applyDharmaLivePayload(data);
+      }
+    } catch {
+      // ignore transient network errors during background sync
+    }
+  }, [applyDharmaLivePayload, isDharmaLiveUser]);
+
+  useEffect(() => {
+    if (!isDharmaLiveUser) {
+      setDharmaLiveConnected(false);
+      setDharmaQuizClaims({});
+      return;
+    }
+
+    let es: EventSource | null = null;
+    let closed = false;
+    let reconnectTimer: number | null = null;
+
+    const connectSse = () => {
+      if (closed || typeof EventSource === 'undefined') return;
+      if (es) {
+        es.close();
+        es = null;
+      }
+      const tok = apiTokenRef.current || readStoredSessionToken();
+      const streamUrl = tok
+        ? `${getAppApiUrl('/dharma-quiz/stream')}?token=${encodeURIComponent(tok)}`
+        : getAppApiUrl('/dharma-quiz/stream');
+      try {
+        es = new EventSource(streamUrl, { withCredentials: true });
+        es.onopen = () => {
+          if (!closed) setDharmaLiveConnected(true);
+        };
+        es.addEventListener('dharma-sync', (ev: MessageEvent) => {
+          if (closed) return;
+          try {
+            const parsed = JSON.parse(String(ev.data || '{}'));
+            setDharmaLiveConnected(true);
+            applyDharmaLivePayload(parsed);
+          } catch {
+            // ignore malformed event
+          }
+        });
+        es.onerror = () => {
+          if (closed) return;
+          setDharmaLiveConnected(false);
+          if (es) {
+            es.close();
+            es = null;
+          }
+          if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+          reconnectTimer = window.setTimeout(connectSse, 4000);
+        };
+      } catch {
+        setDharmaLiveConnected(false);
+      }
+    };
+
+    connectSse();
+    void refreshDharmaLiveStatus();
+
+    const fallbackPollTimer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshDharmaLiveStatus();
+      }
+    }, 15000);
+
+    const handleVis = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshDharmaLiveStatus();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVis);
+    window.addEventListener('focus', handleVis);
+
+    return () => {
+      closed = true;
+      setDharmaLiveConnected(false);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      window.clearInterval(fallbackPollTimer);
+      document.removeEventListener('visibilitychange', handleVis);
+      window.removeEventListener('focus', handleVis);
+      if (es) es.close();
+    };
+  }, [applyDharmaLivePayload, isDharmaLiveUser, refreshDharmaLiveStatus]);
+
+  const buildConflictModalFromErr = useCallback(
+    (
+      err: unknown,
+      fallbackRegId: string,
+      onConfirm: () => Promise<void> | void,
+      onCancel?: () => void
+    ): boolean => {
+      const anyErr = err as { status?: number; conflictData?: Record<string, any>; message?: string };
+      const cData = anyErr?.conflictData;
+      if (!cData || (!cData.conflict && anyErr?.status !== 409)) {
+        return false;
+      }
+      const targetRegId = String(cData.registrationId || fallbackRegId || '');
+      const regObj = registrations.find((r) => r.id === targetRegId);
+      const schName = schools.find((s) => s.id === regObj?.schoolId)?.name || 'ทีมผู้เข้าแข่งขัน';
+      const studentNames = regObj?.students.map((s) => s.name).join(', ') || '-';
+      const cType: 'in_progress' | 'already_graded' =
+        cData.conflictType === 'in_progress' ? 'in_progress' : 'already_graded';
+      setDharmaConflictModal({
+        conflictType: cType,
+        registrationId: targetRegId,
+        schoolName: schName,
+        studentNames,
+        message: String(cData.error || anyErr?.message || 'พบการตรวจคะแนนชนกัน กรุณายืนยันก่อนดำเนินการ'),
+        claim: cData.claim || null,
+        existingGraderName: cData.existingGraderName,
+        existingScore: typeof cData.existingScore === 'number' ? cData.existingScore : null,
+        existingMethod: cData.existingMethod,
+        actionLabel: cType === 'in_progress' ? 'รับช่วงตรวจ / บันทึกทับ' : 'ยืนยันบันทึกคะแนนทับ',
+        onConfirm,
+        onCancel
+      });
+      return true;
+    },
+    [registrations, schools]
+  );
+
+  const claimDharmaTeam = useCallback(
+    async (
+      regId: string,
+      mode: 'sheet' | 'scan' | 'manual',
+      opts?: {
+        forceTakeover?: boolean;
+        silentConflict?: boolean;
+        onTakeoverConfirmed?: () => void;
+        onConflictCancel?: () => void;
+      }
+    ): Promise<boolean> => {
+      if (!isDharmaLiveUser || !regId) return false;
+      if (!opts?.forceTakeover) {
+        const cur = dharmaQuizClaims[regId];
+        if (
+          cur &&
+          cur.actorId === currentDharmaActorId &&
+          cur.mode === mode &&
+          Number(cur.expiresAt || 0) - Date.now() > 35000
+        ) {
+          return true;
+        }
+      }
+      try {
+        const res = await appApiCall<{ dharmaQuizClaims?: Record<string, DharmaQuizClaimItem> }>(
+          '/dharma-quiz/claim',
+          { registrationId: regId, mode, forceTakeover: Boolean(opts?.forceTakeover) }
+        );
+        if (res?.dharmaQuizClaims && typeof res.dharmaQuizClaims === 'object') {
+          setDharmaQuizClaims(res.dharmaQuizClaims);
+        }
+        return true;
+      } catch (err) {
+        if (!opts?.silentConflict) {
+          const handled = buildConflictModalFromErr(
+            err,
+            regId,
+            async () => {
+              const ok = await claimDharmaTeam(regId, mode, { forceTakeover: true });
+              if (ok && opts?.onTakeoverConfirmed) {
+                opts.onTakeoverConfirmed();
+              }
+            },
+            opts?.onConflictCancel
+          );
+          if (!handled) {
+            // ignore non-conflict network errors when claiming opportunistically
+          }
+        }
+        return false;
+      }
+    },
+    [buildConflictModalFromErr, currentDharmaActorId, dharmaQuizClaims, isDharmaLiveUser]
+  );
+
+  const releaseDharmaTeam = useCallback(
+    async (regIds: string | string[], releaseAllMine = false) => {
+      if (!isDharmaLiveUser) return;
+      try {
+        const payload = releaseAllMine
+          ? { releaseAllMine: true }
+          : Array.isArray(regIds)
+          ? { registrationIds: regIds }
+          : { registrationId: regIds };
+        const res = await appApiCall<{ dharmaQuizClaims?: Record<string, DharmaQuizClaimItem> }>(
+          '/dharma-quiz/release',
+          payload
+        );
+        if (res?.dharmaQuizClaims && typeof res.dharmaQuizClaims === 'object') {
+          setDharmaQuizClaims(res.dharmaQuizClaims);
+        }
+      } catch {
+        // ignore release failures; TTL auto-expires
+      }
+    },
+    [isDharmaLiveUser]
+  );
+
+  const activeLocalDharmaClaims = useMemo(() => {
+    if (!isDharmaLiveUser) return [] as Array<{ regId: string; mode: 'sheet' | 'scan' | 'manual' }>;
+    const map = new Map<string, 'sheet' | 'scan' | 'manual'>();
+    const dharmaRegIds = new Set(registrations.filter((r) => r.competitionId === 'comp-7').map((r) => r.id));
+
+    Object.entries(unlockedScoreCards).forEach(([rid, unlocked]) => {
+      if (unlocked && dharmaRegIds.has(rid)) {
+        map.set(rid, dharmaModeByReg[rid] === 'sheet' ? 'sheet' : 'manual');
+      }
+    });
+    Object.entries(dharmaSheetDrafts).forEach(([rid, arr]) => {
+      if (dharmaRegIds.has(rid) && Array.isArray(arr) && arr.some(Boolean)) {
+        map.set(rid, 'sheet');
+      }
+    });
+    if (dharmaAdminGradeRegId && dharmaRegIds.has(dharmaAdminGradeRegId)) {
+      map.set(dharmaAdminGradeRegId, 'sheet');
+    }
+    if (dharmaOmrScannerOpen?.targetRegId && dharmaRegIds.has(dharmaOmrScannerOpen.targetRegId)) {
+      map.set(dharmaOmrScannerOpen.targetRegId, 'scan');
+    }
+    return Array.from(map.entries()).map(([regId, mode]) => ({ regId, mode }));
+  }, [
+    dharmaAdminGradeRegId,
+    dharmaModeByReg,
+    dharmaOmrScannerOpen?.targetRegId,
+    dharmaSheetDrafts,
+    isDharmaLiveUser,
+    registrations,
+    unlockedScoreCards
+  ]);
+
+  useEffect(() => {
+    if (!isDharmaLiveUser) return;
+    const heartbeatTimer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || activeLocalDharmaClaims.length === 0) return;
+      activeLocalDharmaClaims.forEach(({ regId, mode }) => {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest'
+        };
+        const tok = apiTokenRef.current || readStoredSessionToken();
+        if (tok) {
+          headers.Authorization = `Bearer ${tok}`;
+          headers['X-App-Token'] = tok;
+        }
+        void fetch(getAppApiUrl('/dharma-quiz/claim'), {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({ registrationId: regId, mode, forceTakeover: false })
+        }).catch(() => {});
+      });
+    }, 25000);
+
+    const handlePageHide = () => {
+      if (!currentDharmaActorId) return;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest'
+      };
+      const tok = apiTokenRef.current || readStoredSessionToken();
+      if (tok) {
+        headers.Authorization = `Bearer ${tok}`;
+        headers['X-App-Token'] = tok;
+      }
+      try {
+        void fetch(getAppApiUrl('/dharma-quiz/release'), {
+          method: 'POST',
+          credentials: 'include',
+          keepalive: true,
+          headers,
+          body: JSON.stringify({ releaseAllMine: true })
+        });
+      } catch {
+        // ignore
+      }
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      window.clearInterval(heartbeatTimer);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [activeLocalDharmaClaims, currentDharmaActorId, isDharmaLiveUser]);
 
   useEffect(() => {
     if (!dharmaPrintMenuOpen) return;
@@ -4880,6 +5409,170 @@ export default function App() {
     } finally {
       setAdminNotifApprovingKey(null);
     }
+  };
+
+  const approvedResultNotificationSummary = useMemo(() => {
+    const items: Array<{
+      metaKey: string;
+      comp: CompetitionItem;
+      level: string;
+      approvedAt?: string;
+      approvedBy?: string;
+      stamp: string;
+      totalTeams: number;
+      isUnread: boolean;
+      mySchoolParticipated: boolean;
+      mySchoolSummaryLabel?: string;
+    }> = [];
+    let totalCategories = 0;
+    const isSchool = authSession.role === 'school' && Boolean(authSession.schoolId);
+
+    COMPETITIONS.forEach((comp) => {
+      comp.levels.forEach((lvl) => {
+        totalCategories += 1;
+        const normalizedLvl = lvl.trim();
+        const metaKey = `${comp.id}__${normalizedLvl}`;
+        const meta =
+          evalMeta[metaKey] ||
+          evalMeta[`${comp.id}__${lvl}`] || { status: 'pending', approved: false };
+        if (!meta.approved) return;
+
+        const levelRegs = registrations.filter(
+          (r) => r.competitionId === comp.id && r.level.trim() === normalizedLvl
+        );
+        const stamp = meta.approvedAt || 'approved';
+        const isUnread = seenApprovedResultsMap[metaKey] !== stamp;
+
+        let mySchoolParticipated = false;
+        let mySchoolSummaryLabel: string | undefined;
+        if (isSchool) {
+          const myRegs = levelRegs.filter((r) => r.schoolId === authSession.schoolId);
+          if (myRegs.length > 0) {
+            mySchoolParticipated = true;
+            const rankedSummaries = myRegs
+              .map((r) => {
+                const info = rankedEntryByRegId[r.id];
+                if (!info || info.isAbsent) return { rank: 999, label: 'ไม่เข้าร่วมแข่งขัน' };
+                if (!info.hasScore) return { rank: 998, label: 'เข้าร่วมแข่งขัน' };
+                const medal = getMedalTier(info.score, true);
+                const rankPart = info.rankNum ? `ลำดับที่ ${info.rankNum}` : '';
+                return {
+                  rank: info.rankNum ?? 990,
+                  label: rankPart ? `${medal.label} • ${rankPart}` : medal.label
+                };
+              })
+              .sort((a, b) => a.rank - b.rank);
+            mySchoolSummaryLabel = rankedSummaries[0]?.label;
+          }
+        }
+
+        items.push({
+          metaKey,
+          comp,
+          level: lvl,
+          approvedAt: meta.approvedAt,
+          approvedBy: meta.approvedBy,
+          stamp,
+          totalTeams: levelRegs.length,
+          isUnread,
+          mySchoolParticipated,
+          mySchoolSummaryLabel
+        });
+      });
+    });
+
+    items.sort((a, b) => {
+      const ta = a.approvedAt ? Date.parse(a.approvedAt) || 0 : 0;
+      const tb = b.approvedAt ? Date.parse(b.approvedAt) || 0 : 0;
+      if (tb !== ta) return tb - ta;
+      if (a.mySchoolParticipated !== b.mySchoolParticipated) {
+        return a.mySchoolParticipated ? -1 : 1;
+      }
+      return 0;
+    });
+
+    const unreadItems = items.filter((it) => it.isUnread);
+    const mineItems = items.filter((it) => it.mySchoolParticipated);
+
+    return {
+      items,
+      unreadItems,
+      mineItems,
+      totalCategories,
+      approvedCategories: items.length
+    };
+  }, [evalMeta, registrations, seenApprovedResultsMap, authSession.role, authSession.schoolId, rankedEntryByRegId]);
+
+  useEffect(() => {
+    const isSchoolOrManager = authSession.role === 'school' || authSession.role === 'manager';
+    if (!isSchoolOrManager) {
+      prevApprovedKeysRef.current = null;
+      return;
+    }
+    const sessionKey = `${authSession.role}::${authSession.schoolId || authSession.userId || ''}`;
+    const currentMap = new Map<string, string>();
+    approvedResultNotificationSummary.items.forEach((it) => {
+      currentMap.set(it.metaKey, it.stamp);
+    });
+
+    if (!prevApprovedKeysRef.current || prevApprovedKeysRef.current.sessionKey !== sessionKey) {
+      prevApprovedKeysRef.current = { sessionKey, map: currentMap };
+      return;
+    }
+
+    const prevMap = prevApprovedKeysRef.current.map;
+    const newlyApproved = approvedResultNotificationSummary.items.filter(
+      (it) => prevMap.get(it.metaKey) !== it.stamp
+    );
+    prevApprovedKeysRef.current = { sessionKey, map: currentMap };
+
+    if (newlyApproved.length > 0) {
+      const first = newlyApproved[0];
+      showToast(
+        `แจ้งเตือนประกาศผลคะแนน: ${first.comp.name} (${first.level})${
+          newlyApproved.length > 1 ? ` และอีก ${newlyApproved.length - 1} รายการ` : ''
+        } — ผู้ดูแลระบบอนุมัติผลแล้ว`
+      );
+    }
+  }, [authSession.role, authSession.userId, authSession.schoolId, approvedResultNotificationSummary.items]);
+
+  const persistSeenApprovedMap = (nextMap: Record<string, string>) => {
+    setSeenApprovedResultsMap(nextMap);
+    const storageKey = getSeenApprovedStorageKey(authSession.role, authSession.userId, authSession.schoolId);
+    if (storageKey) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(nextMap));
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+  };
+
+  const handleMarkApprovedNotifSeen = (metaKey: string, stamp: string) => {
+    if (seenApprovedResultsMap[metaKey] === stamp) return;
+    persistSeenApprovedMap({
+      ...seenApprovedResultsMap,
+      [metaKey]: stamp
+    });
+  };
+
+  const handleMarkAllApprovedNotifsSeen = () => {
+    const nextMap = { ...seenApprovedResultsMap };
+    approvedResultNotificationSummary.items.forEach((it) => {
+      nextMap[it.metaKey] = it.stamp;
+    });
+    persistSeenApprovedMap(nextMap);
+  };
+
+  const handleOpenApprovedResultFromNotif = (compId: string, level: string, metaKey?: string, stamp?: string) => {
+    if (metaKey && stamp) {
+      handleMarkApprovedNotifSeen(metaKey, stamp);
+    }
+    setResultNotifOpen(false);
+    setResultsModalSearch('');
+    setResultsModalMedalFilter('all');
+    setViewingResultTarget({ compId, level });
+    handleSelectMenu('results');
   };
 
   const handleOpenResultFromNotif = (compId: string, level: string) => {
@@ -5358,6 +6051,12 @@ export default function App() {
     setChairmanCompleteReviewOpen(false);
     setChairmanCompleteSubmitting(false);
     setTrophyOrderModalOpen(false);
+    setDharmaQuizClaims({});
+    setDharmaConflictModal(null);
+    setDharmaAdminGradeRegId(null);
+    setDharmaOmrScannerOpen(null);
+    setDharmaSheetDrafts({});
+    setDharmaBulkInputByReg({});
     setPostLoginRedirect(null);
     setActiveMenu('home');
     scrollPageToTop();
@@ -6585,7 +7284,7 @@ export default function App() {
 
     const periodBannerHtml = (period: 1 | 2, isCont: boolean) => {
       if (period === 1) {
-        return `<div style="background:#78350f;color:#ffffff;padding:5px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;">ช่วงที่ 1 : รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)${isCont ? ' — ต่อ' : ''}</div>`;
+        return `<div style="background:#78350f;color:#ffffff;padding:5px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;">ช่วงที่ ๑ : รางวัลชนะเลิศ ๕ กิจกรรม (โล่รางวัลประทานสมเด็จพระสังฆราชฯ)${isCont ? ' — ต่อ' : ''}</div>`;
       }
       return `<div style="background:#1e293b;color:#ffffff;padding:5px 10px;border-radius:6px;font-size:12px;font-weight:700;margin-bottom:8px;">ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ (เรียงตามลำดับการรับโล่รางวัล)${isCont ? ' — ต่อ' : ''}</div>`;
     };
@@ -8716,7 +9415,11 @@ export default function App() {
     showToast(res.message, res.ok ? 'success' : 'error');
   };
 
-  const handleSubmitDharmaSheetGrade = async (regItem: RegistrationItem, answersOverride?: DharmaChoiceCode[]) => {
+  const handleSubmitDharmaSheetGrade = async (
+    regItem: RegistrationItem,
+    answersOverride?: DharmaChoiceCode[],
+    confirmOverwrite = false
+  ) => {
     const cfg = getResolvedDharmaConfig(regItem.level);
     const answers = (answersOverride || dharmaSheetDrafts[regItem.id] || dharmaQuizSheets[regItem.id]?.answers || []).slice(0, cfg.questionCount);
     const padded = Array.from({ length: cfg.questionCount }, (_, i) => normalizeDharmaChoice(answers[i]));
@@ -8724,7 +9427,8 @@ export default function App() {
     try {
       const res = await appApiCall('/dharma-quiz/grade', {
         registrationId: regItem.id,
-        answers: padded
+        answers: padded,
+        ...(confirmOverwrite ? { confirmOverwrite: true } : {})
       });
       setUnlockedScoreCards((prev) => {
         const next = { ...prev };
@@ -8746,6 +9450,13 @@ export default function App() {
       }
       showToast(res.message || 'ตรวจกระดาษคำตอบและบันทึกคะแนนเรียบร้อยแล้ว');
     } catch (err) {
+      if (
+        buildConflictModalFromErr(err, regItem.id, () =>
+          handleSubmitDharmaSheetGrade(regItem, padded, true)
+        )
+      ) {
+        return;
+      }
       showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกผลตรวจกระดาษคำตอบได้', 'error');
     } finally {
       setIsSavingDharmaGradeId(null);
@@ -9078,108 +9789,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Website Visitor Statistics Section */}
-        {(() => {
-          const todayLabelText = (() => {
-            const raw = String(visitorStats.todayDate || '').trim();
-            if (!raw) return 'ประจำวันนี้';
-            const parsed = new Date(`${raw}T00:00:00+07:00`);
-            if (Number.isNaN(parsed.getTime())) return 'ประจำวันนี้';
-            try {
-              return parsed.toLocaleDateString('th-TH', {
-                day: 'numeric',
-                month: 'short',
-                year: 'numeric'
-              });
-            } catch {
-              return 'ประจำวันนี้';
-            }
-          })();
-
-          return (
-            <section
-              aria-label="สถิติผู้เข้าใช้งานเว็บไซต์"
-              className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-50/80 via-white to-sky-50/80 border border-amber-200/75 shadow-xs"
-            >
-              <div className="h-1 w-full bg-gradient-to-r from-amber-400 via-emerald-400 to-sky-500" />
-              <div className="p-5 sm:px-6 sm:py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <span className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-400 via-orange-500 to-amber-500 text-white flex items-center justify-center shadow-sm shadow-amber-500/20 shrink-0">
-                    <BarChart3 className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900">
-                      สถิติผู้เข้าใช้งานเว็บไซต์
-                    </h2>
-                    <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-1.5">
-                      <span>สัปดาห์ส่งเสริมพระพุทธศาสนา วันมาฆบูชา</span>
-                      <span aria-hidden="true">·</span>
-                      <span>อัปเดตผู้เข้าชมอัตโนมัติ</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-amber-200/70 lg:min-w-[540px]">
-                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="w-7 h-7 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
-                        <Globe className="w-3.5 h-3.5" />
-                      </span>
-                      <div>
-                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">เข้าชมสะสมทั้งหมด</div>
-                        <div className="text-[11px] text-slate-500 sm:hidden">ตั้งแต่เปิดระบบ</div>
-                      </div>
-                    </div>
-                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
-                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-sky-700 tabular-nums">
-                        {Number(visitorStats.totalVisits || 0).toLocaleString()}
-                      </span>
-                      <span className="text-xs font-semibold text-slate-500">ครั้ง</span>
-                    </div>
-                  </div>
-
-                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
-                        <Calendar className="w-3.5 h-3.5" />
-                      </span>
-                      <div>
-                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">เข้าชมวันนี้</div>
-                        <div className="text-[11px] text-slate-500 sm:hidden">{todayLabelText}</div>
-                      </div>
-                    </div>
-                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
-                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-amber-700 tabular-nums">
-                        {Number(visitorStats.todayVisits || 0).toLocaleString()}
-                      </span>
-                      <span className="text-xs font-semibold text-slate-500">ครั้ง</span>
-                      <span className="hidden sm:inline text-[11px] text-slate-400">· {todayLabelText}</span>
-                    </div>
-                  </div>
-
-                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
-                        <Users className="w-3.5 h-3.5" />
-                      </span>
-                      <div>
-                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">กำลังใช้งานขณะนี้</div>
-                        <div className="text-[11px] text-slate-500 sm:hidden">ออนไลน์ปัจจุบัน</div>
-                      </div>
-                    </div>
-                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
-                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-emerald-700 tabular-nums">
-                        {Number(visitorStats.onlineCount || 0).toLocaleString()}
-                      </span>
-                      <span className="text-xs font-semibold text-slate-500">คน</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </section>
-          );
-        })()}
-
         {/* Announcement Board (ข่าวสารและประกาศ) - วางถัดจากสรุป */}
         {(() => {
           const visibleAnnouncements = announcementBoard.items.filter((it) => it.visible !== false);
@@ -9405,6 +10014,108 @@ export default function App() {
                   </div>
                 </div>
               )}
+            </section>
+          );
+        })()}
+
+        {/* Website Visitor Statistics Section */}
+        {(() => {
+          const todayLabelText = (() => {
+            const raw = String(visitorStats.todayDate || '').trim();
+            if (!raw) return 'ประจำวันนี้';
+            const parsed = new Date(`${raw}T00:00:00+07:00`);
+            if (Number.isNaN(parsed.getTime())) return 'ประจำวันนี้';
+            try {
+              return parsed.toLocaleDateString('th-TH', {
+                day: 'numeric',
+                month: 'short',
+                year: 'numeric'
+              });
+            } catch {
+              return 'ประจำวันนี้';
+            }
+          })();
+
+          return (
+            <section
+              aria-label="สถิติผู้เข้าใช้งานเว็บไซต์"
+              className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-50/80 via-white to-sky-50/80 border border-amber-200/75 shadow-xs"
+            >
+              <div className="h-1 w-full bg-gradient-to-r from-amber-400 via-emerald-400 to-sky-500" />
+              <div className="p-5 sm:px-6 sm:py-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <span className="w-11 h-11 rounded-xl bg-gradient-to-br from-amber-400 via-orange-500 to-amber-500 text-white flex items-center justify-center shadow-sm shadow-amber-500/20 shrink-0">
+                    <BarChart3 className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-extrabold tracking-tight text-slate-900">
+                      สถิติผู้เข้าใช้งานเว็บไซต์
+                    </h2>
+                    <div className="text-xs text-slate-600 mt-0.5 flex flex-wrap items-center gap-1.5">
+                      <span>สัปดาห์ส่งเสริมพระพุทธศาสนา วันมาฆบูชา</span>
+                      <span aria-hidden="true">·</span>
+                      <span>อัปเดตผู้เข้าชมอัตโนมัติ</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-amber-200/70 lg:min-w-[540px]">
+                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                        <Globe className="w-3.5 h-3.5" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">เข้าชมสะสมทั้งหมด</div>
+                        <div className="text-[11px] text-slate-500 sm:hidden">ตั้งแต่เปิดระบบ</div>
+                      </div>
+                    </div>
+                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-sky-700 tabular-nums">
+                        {Number(visitorStats.totalVisits || 0).toLocaleString()}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">ครั้ง</span>
+                    </div>
+                  </div>
+
+                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                        <Calendar className="w-3.5 h-3.5" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">เข้าชมวันนี้</div>
+                        <div className="text-[11px] text-slate-500 sm:hidden">{todayLabelText}</div>
+                      </div>
+                    </div>
+                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-amber-700 tabular-nums">
+                        {Number(visitorStats.todayVisits || 0).toLocaleString()}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">ครั้ง</span>
+                      <span className="hidden sm:inline text-[11px] text-slate-400">· {todayLabelText}</span>
+                    </div>
+                  </div>
+
+                  <div className="py-2.5 sm:py-0 sm:px-5 first:pt-0 sm:first:pl-0 last:pb-0 sm:last:pr-0 flex items-center sm:block justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                        <Users className="w-3.5 h-3.5" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-600 whitespace-nowrap">กำลังใช้งานขณะนี้</div>
+                        <div className="text-[11px] text-slate-500 sm:hidden">ออนไลน์ปัจจุบัน</div>
+                      </div>
+                    </div>
+                    <div className="sm:mt-1.5 sm:pl-9 flex items-baseline gap-1.5">
+                      <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-emerald-700 tabular-nums">
+                        {Number(visitorStats.onlineCount || 0).toLocaleString()}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">คน</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </section>
           );
         })()}
@@ -10282,6 +10993,16 @@ export default function App() {
                                   className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-emerald-500"
                                 />
                               </div>
+                              <div>
+                                <label className="block text-[11px] font-bold text-slate-500">หมายเหตุ</label>
+                                <input
+                                  type="text"
+                                  value={draftItem.notes}
+                                  onChange={(e) => updateScheduleDraftField(key, 'notes', e.target.value)}
+                                  placeholder="เช่น รายงานตัวก่อนเวลาแข่งขัน 20 นาที"
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-emerald-500"
+                                />
+                              </div>
                               <div className="flex items-center justify-end gap-2 pt-1">
                                 <button
                                   type="button"
@@ -10379,6 +11100,14 @@ export default function App() {
       ? DOCUMENT_META_LIST
       : DOCUMENT_META_LIST.filter((m) => documentsMap[m.key]?.visible !== false);
     const uploadedCount = visibleMetaList.filter((m) => Boolean(documentsMap[m.key]?.fileUrl)).length;
+    const totalDownloadsCount = visibleMetaList.reduce(
+      (sum, m) => sum + Math.max(0, Number(documentsMap[m.key]?.downloadCount || 0)),
+      0
+    );
+    const totalPreviewsCount = visibleMetaList.reduce(
+      (sum, m) => sum + Math.max(0, Number(documentsMap[m.key]?.previewCount || 0)),
+      0
+    );
 
     return (
       <div className="space-y-6">
@@ -10393,14 +11122,28 @@ export default function App() {
                 ดาวน์โหลดเอกสารประกอบการแข่งขัน
               </h2>
               <p className="text-sm text-emerald-100 max-w-2xl">
-                ท่านสามารถกด <strong>ดูตัวอย่าง (Preview)</strong> เพื่อเปิดอ่านเอกสารในหน้าจอนี้ก่อนกดดาวน์โหลดใช้งาน
+                แยกดูตัวอย่างเอกสารและนับสถิติการดาวน์โหลด/เข้าดูตัวอย่างครบถ้วนเป็นรายเอกสารแต่ละรายการ
                 {isAdmin ? ' • ท่านเข้าสู่ระบบในฐานะผู้ดูแลระบบ สามารถอัปโหลด เปลี่ยน ลบ หรือกำหนดการมองเห็นแต่ละรายการได้ทันที' : ''}
               </p>
             </div>
-            <div className="shrink-0 rounded-2xl bg-white/10 border border-white/20 px-4 py-3 text-center">
-              <div className="text-xs text-emerald-100">เอกสารพร้อมดาวน์โหลด</div>
-              <div className="text-2xl font-extrabold text-amber-300 mt-0.5">
-                {uploadedCount} / {visibleMetaList.length}
+            <div className="shrink-0 flex flex-wrap items-center gap-2.5">
+              <div className="rounded-2xl bg-white/10 border border-white/20 px-4 py-3 text-center">
+                <div className="text-xs text-emerald-100">เอกสารพร้อมใช้งาน</div>
+                <div className="text-2xl font-extrabold text-amber-300 mt-0.5 tabular-nums">
+                  {uploadedCount} / {visibleMetaList.length}
+                </div>
+              </div>
+              <div className="rounded-2xl bg-white/10 border border-white/20 px-4 py-3 text-center">
+                <div className="text-xs text-emerald-100">ดาวน์โหลดรวม</div>
+                <div className="text-2xl font-extrabold text-white mt-0.5 tabular-nums">
+                  {totalDownloadsCount.toLocaleString()} <span className="text-xs font-bold text-emerald-100">ครั้ง</span>
+                </div>
+              </div>
+              <div className="rounded-2xl bg-white/10 border border-white/20 px-4 py-3 text-center">
+                <div className="text-xs text-emerald-100">ดูตัวอย่างรวม</div>
+                <div className="text-2xl font-extrabold text-sky-200 mt-0.5 tabular-nums">
+                  {totalPreviewsCount.toLocaleString()} <span className="text-xs font-bold text-emerald-100">ครั้ง</span>
+                </div>
               </div>
             </div>
           </div>
@@ -10420,6 +11163,8 @@ export default function App() {
             const isVisible = doc?.visible !== false;
             const isPdf = doc?.mimeType === 'application/pdf' || /\.pdf$/i.test(doc?.fileUrl || '');
             const isBusy = uploadingDocumentKey === meta.key;
+            const dlCount = Math.max(0, Number(doc?.downloadCount || 0));
+            const pvCount = Math.max(0, Number(doc?.previewCount || 0));
 
             return (
               <div
@@ -10509,7 +11254,7 @@ export default function App() {
                           <div className="min-w-0 flex-1">
                             <div className="text-xs font-bold text-slate-800 truncate">{doc.fileName || meta.title}</div>
                             <div className="text-[11px] text-rose-700 font-semibold mt-0.5">
-                              คลิกเพื่อเปิดดูตัวอย่างเอกสาร PDF ก่อนดาวน์โหลด
+                              คลิกเพื่อดูตัวอย่างเอกสาร "{meta.title}"
                             </div>
                           </div>
                           <Eye className="w-4 h-4 text-rose-600 shrink-0" />
@@ -10524,15 +11269,35 @@ export default function App() {
                           {isPdf ? 'PDF' : 'รูปภาพ'} • {formatDocumentBytes(doc.fileSize)}
                         </span>
                       </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-slate-200/70">
+                        <div className="rounded-xl bg-emerald-50/90 border border-emerald-200 px-2.5 py-1.5 flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                            <Download className="w-3 h-3" />
+                            <span>ดาวน์โหลด</span>
+                          </span>
+                          <span className="text-xs font-extrabold text-emerald-800 tabular-nums">
+                            {dlCount.toLocaleString()} ครั้ง
+                          </span>
+                        </div>
+                        <div className="rounded-xl bg-sky-50/90 border border-sky-200 px-2.5 py-1.5 flex items-center justify-between gap-1.5">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-700">
+                            <Eye className="w-3 h-3" />
+                            <span>ดูตัวอย่าง</span>
+                          </span>
+                          <span className="text-xs font-extrabold text-sky-800 tabular-nums">
+                            {pvCount.toLocaleString()} ครั้ง
+                          </span>
+                        </div>
+                      </div>
+
                       {doc.updatedAt && (
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-slate-400 text-right">
                           อัปเดตล่าสุด:{' '}
                           {new Date(doc.updatedAt).toLocaleDateString('th-TH', {
                             year: 'numeric',
                             month: 'short',
-                            day: 'numeric',
-                            hour: '2-digit',
-                            minute: '2-digit'
+                            day: 'numeric'
                           })}
                         </div>
                       )}
@@ -10554,12 +11319,13 @@ export default function App() {
                       className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs sm:text-sm font-bold py-2.5 px-3 transition cursor-pointer disabled:cursor-not-allowed"
                     >
                       <Eye className="w-4 h-4" />
-                      <span>ดูตัวอย่าง</span>
+                      <span>ดูตัวอย่างเอกสาร</span>
                     </button>
                     {hasFile ? (
                       <a
                         href={getDocumentEndpoint(meta.key, true)}
                         download={doc.fileName || `${meta.title}`}
+                        onClick={() => handleTrackDocumentDownloadLocal(meta.key)}
                         className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold py-2.5 px-3 transition shadow-sm"
                       >
                         <Download className="w-4 h-4" />
@@ -10628,6 +11394,84 @@ export default function App() {
             );
           })}
         </div>
+        )}
+
+        {visibleMetaList.length > 0 && (
+          <div className="rounded-3xl bg-white border border-slate-200/80 p-4 sm:p-5 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm sm:text-base font-extrabold text-slate-800 flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-emerald-600" />
+                <span>สถิติการดาวน์โหลดและดูตัวอย่าง แยกเป็นแต่ละเอกสาร</span>
+              </h3>
+              <span className="text-xs text-slate-500">อัปเดตแยกรายเอกสารอัตโนมัติทุกครั้งที่มีการเปิดดูตัวอย่างหรือดาวน์โหลด</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+              {visibleMetaList.map((meta) => {
+                const doc = documentsMap[meta.key];
+                const hasFile = Boolean(doc?.fileUrl);
+                const dlCount = Math.max(0, Number(doc?.downloadCount || 0));
+                const pvCount = Math.max(0, Number(doc?.previewCount || 0));
+                return (
+                  <div
+                    key={meta.key}
+                    className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 transition ${
+                      hasFile
+                        ? 'border-emerald-200/80 bg-gradient-to-br from-emerald-50/50 via-white to-sky-50/40'
+                        : 'border-slate-200 bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-xs font-extrabold text-slate-800 truncate">{meta.title}</span>
+                        <span
+                          className={`shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                            hasFile ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'
+                          }`}
+                        >
+                          {hasFile ? 'พร้อม' : 'รอไฟล์'}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 pt-1">
+                        <div className="rounded-xl bg-white border border-emerald-100 px-2 py-1.5 text-center">
+                          <div className="text-[10px] font-semibold text-slate-500">ดาวน์โหลด</div>
+                          <div className="text-sm font-extrabold text-emerald-700 tabular-nums">{dlCount.toLocaleString()}</div>
+                        </div>
+                        <div className="rounded-xl bg-white border border-sky-100 px-2 py-1.5 text-center">
+                          <div className="text-[10px] font-semibold text-slate-500">ดูตัวอย่าง</div>
+                          <div className="text-sm font-extrabold text-sky-700 tabular-nums">{pvCount.toLocaleString()}</div>
+                        </div>
+                      </div>
+                    </div>
+                    {hasFile ? (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openDocumentPreview(meta.key)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold py-1.5 px-2 transition cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>ดูตัวอย่าง</span>
+                        </button>
+                        <a
+                          href={getDocumentEndpoint(meta.key, true)}
+                          download={doc.fileName || meta.title}
+                          onClick={() => handleTrackDocumentDownloadLocal(meta.key)}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold py-1.5 px-2 transition"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>โหลด</span>
+                        </a>
+                      </div>
+                    ) : (
+                      <div className="text-[10.5px] text-center text-slate-400 font-semibold py-1">
+                        ยังไม่มีไฟล์เอกสาร
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         )}
       </div>
     );
@@ -14482,7 +15326,7 @@ export default function App() {
                       <span>แจ้งลำดับเข้ารับโล่รางวัล ลำดับที่ 1–5 (ทุกกิจกรรม ทุกระดับ)</span>
                     </h3>
                     <p className="text-xs text-slate-500 mt-1">
-                      กำหนดจองเลขลำดับเข้ารับโล่รางวัลล่วงหน้าครบทั้ง {trophySchedule.totalReservedCount} ลำดับ (ช่วงที่ 1 ชนะเลิศ 5 กิจกรรมหลัก ลำดับ 1–15 • ช่วงที่ 2 ลำดับที่เหลือ 16–{trophySchedule.totalReservedCount})
+                      กำหนดจองเลขลำดับเข้ารับโล่รางวัลล่วงหน้าครบทั้ง {trophySchedule.totalReservedCount} ลำดับ (ช่วงที่ ๑ : รางวัลชนะเลิศ ๕ กิจกรรม (โล่รางวัลประทานสมเด็จพระสังฆราชฯ) ลำดับ 1–15 • ช่วงที่ 2 ลำดับที่เหลือ 16–{trophySchedule.totalReservedCount})
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -14577,7 +15421,7 @@ export default function App() {
                       {period1Slots.length > 0 && (
                         <div className="space-y-2">
                           <div className="rounded-xl bg-amber-900 text-white px-4 py-2 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2">
-                            <span>ช่วงที่ 1 : รางวัลชนะเลิศ 5 กิจกรรมหลัก (ทุกระดับ)</span>
+                            <span>ช่วงที่ ๑ : รางวัลชนะเลิศ ๕ กิจกรรม (โล่รางวัลประทานสมเด็จพระสังฆราชฯ)</span>
                             <span className="text-amber-200 text-xs">
                               จำนวน {period1Slots.length} ลำดับ
                             </span>
@@ -15961,7 +16805,7 @@ export default function App() {
                 className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs sm:text-sm outline-none focus:border-amber-500 cursor-pointer"
               >
                 <option value="all">ช่วงพิธีรับโล่: ทั้งหมด</option>
-                <option value="1">ช่วงที่ 1 : ชนะเลิศ 5 กิจกรรมหลัก (1–15)</option>
+                <option value="1">ช่วงที่ ๑ : รางวัลชนะเลิศ ๕ กิจกรรม (โล่รางวัลประทานสมเด็จพระสังฆราชฯ) (1–15)</option>
                 <option value="2">ช่วงที่ 2 : ลำดับที่เหลือ (16–{globalTrophySchedule.totalReservedCount})</option>
               </select>
 
@@ -18511,6 +19355,9 @@ export default function App() {
     };
 
     const setDraftCell = (regId: string, judgeId: string, val: string) => {
+      if (isDharmaQuiz && val.trim() !== '') {
+        void claimDharmaTeam(regId, 'manual', { silentConflict: true });
+      }
       setScoreEntryDraft((prev) => ({
         ...prev,
         [regId]: {
@@ -18520,7 +19367,7 @@ export default function App() {
       }));
     };
 
-    const handleSaveScoreRows = async (targetRegs: RegistrationItem[]) => {
+    const handleSaveScoreRows = async (targetRegs: RegistrationItem[], confirmOverwrite = false) => {
       if (isApproved) {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถบันทึกหรือแก้ไขคะแนนได้', 'error');
         return;
@@ -18560,20 +19407,33 @@ export default function App() {
         return { registrationId: reg.id, judgeScores: judgeScoresPayload };
       });
 
-      const res = await appApiCall('/admin/scores/save', {
-        competitionId: selectedComp.id,
-        level: resolvedLevel,
-        round: isTwoRound ? scoreEntryRound : undefined,
-        entries
-      });
-      setScoreEntryDraft((prev) => {
-        const next = { ...prev };
-        targetRegs.forEach((r) => {
-          delete next[r.id];
+      try {
+        const res = await appApiCall('/admin/scores/save', {
+          competitionId: selectedComp.id,
+          level: resolvedLevel,
+          round: isTwoRound ? scoreEntryRound : undefined,
+          entries,
+          ...(confirmOverwrite ? { confirmOverwrite: true } : {})
         });
-        return next;
-      });
-      showToast(res.message || 'บันทึกผลคะแนนการแข่งขันเรียบร้อยแล้ว');
+        setScoreEntryDraft((prev) => {
+          const next = { ...prev };
+          targetRegs.forEach((r) => {
+            delete next[r.id];
+          });
+          return next;
+        });
+        showToast(res.message || 'บันทึกผลคะแนนการแข่งขันเรียบร้อยแล้ว');
+      } catch (err) {
+        if (
+          isDharmaQuiz &&
+          buildConflictModalFromErr(err, targetRegs[0]?.id || '', () =>
+            handleSaveScoreRows(targetRegs, true)
+          )
+        ) {
+          return;
+        }
+        throw err;
+      }
     };
 
     const handleSaveSingleRow = async (reg: RegistrationItem) => {
@@ -19059,9 +19919,21 @@ export default function App() {
                             </div>
                           )}
                         </td>
-                        {isDharmaQuiz ? (
+                        {isDharmaQuiz ? (() => {
+                          const rawClaim = dharmaQuizClaims[reg.id];
+                          const activeClaim =
+                            rawClaim && Number(rawClaim.expiresAt || 0) > Date.now() ? rawClaim : null;
+                          const claimedByOther = Boolean(
+                            activeClaim && (!currentDharmaActorId || activeClaim.actorId !== currentDharmaActorId)
+                          );
+                          return (
                           <>
                             <td className="py-3 px-3 text-xs">
+                              {claimedByOther && activeClaim && (
+                                <div className="mb-1 inline-flex items-center gap-1 rounded-full bg-rose-100 border border-rose-300 text-rose-800 px-2 py-0.5 text-[10px] font-extrabold animate-pulse">
+                                  <span>กำลังตรวจโดย {activeClaim.judgeName}</span>
+                                </div>
+                              )}
                               {dharmaSheet ? (
                                 <div className="space-y-0.5">
                                   <div className="font-bold text-emerald-700 tabular-nums">
@@ -19074,9 +19946,9 @@ export default function App() {
                                   <div className="font-bold text-sky-700">กรอกคะแนนปกติ</div>
                                   <div className="text-[11px] text-slate-500">โดย {dharmaDirectJudgeName}</div>
                                 </div>
-                              ) : (
+                              ) : !claimedByOther ? (
                                 <span className="text-[11px] text-slate-400">รอตรวจ / กรอกคะแนน</span>
-                              )}
+                              ) : null}
                             </td>
                             <td className="py-3 px-2.5 text-center">
                               <input
@@ -19091,12 +19963,15 @@ export default function App() {
                                 className={`w-24 rounded-xl border px-2.5 py-1.5 text-center text-sm font-bold outline-none ${
                                   isApproved
                                     ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                                    : claimedByOther
+                                    ? 'bg-rose-50 border-rose-300 focus:border-rose-500'
                                     : 'bg-white border-slate-200 focus:border-emerald-500'
                                 }`}
                               />
                             </td>
                           </>
-                        ) : (
+                          );
+                        })() : (
                           scoreEntryJudges.map((j) => {
                             const isRestrictedJudge = Boolean(
                               recusedJudges[reg.id]?.[j.id] || isJudgeOwnSchoolRestricted(j, reg)
@@ -19136,7 +20011,12 @@ export default function App() {
                             {isDharmaQuiz && (
                               <button
                                 type="button"
-                                onClick={() => setDharmaAdminGradeRegId(reg.id)}
+                                onClick={() => {
+                                  setDharmaAdminGradeRegId(reg.id);
+                                  if (!isApproved) {
+                                    void claimDharmaTeam(reg.id, 'sheet', { silentConflict: true });
+                                  }
+                                }}
                                 className="inline-flex items-center gap-1 rounded-xl border border-sky-300 bg-sky-50 hover:bg-sky-100 text-sky-800 px-2.5 py-1.5 text-xs font-bold cursor-pointer"
                               >
                                 <ClipboardCheck className="w-3.5 h-3.5" />
@@ -19264,6 +20144,7 @@ export default function App() {
           password: adminJudgeForm.password.trim(),
           pin: cleanPin || undefined,
           name: adminJudgeForm.name.trim(),
+          phone: adminJudgeForm.phone.trim(),
           position: adminJudgeForm.position.trim() || 'กรรมการตัดสิน',
           competitionId: adminJudgeForm.competitionId,
           level: adminJudgeForm.level,
@@ -19276,6 +20157,7 @@ export default function App() {
           password: '',
           pin: '',
           name: '',
+          phone: '',
           position: 'กรรมการตัดสิน',
           competitionId: COMPETITIONS[0].id,
           level: COMPETITIONS[0].levels[0],
@@ -20476,6 +21358,18 @@ export default function App() {
                     <div className="text-xs text-slate-500 truncate">
                       {hasFile ? `${doc.fileName} (${formatDocumentBytes(doc.fileSize)})` : 'รองรับไฟล์ PDF หรือรูปภาพ'}
                     </div>
+                    {hasFile && (
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold tabular-nums">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 px-2 py-0.5">
+                          <Download className="w-3 h-3" />
+                          <span>ดาวน์โหลด {Number(doc.downloadCount || 0).toLocaleString()} ครั้ง</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 border border-sky-200 text-sky-700 px-2 py-0.5">
+                          <Eye className="w-3 h-3" />
+                          <span>ดูตัวอย่าง {Number(doc.previewCount || 0).toLocaleString()} ครั้ง</span>
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <label className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold py-2 px-3 cursor-pointer">
@@ -20501,8 +21395,17 @@ export default function App() {
                           className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold py-2 px-2.5 cursor-pointer"
                         >
                           <Eye className="w-3.5 h-3.5" />
-                          <span>พรีวิว</span>
+                          <span>ดูตัวอย่าง</span>
                         </button>
+                        <a
+                          href={getDocumentEndpoint(meta.key, true)}
+                          download={doc.fileName || meta.title}
+                          onClick={() => handleTrackDocumentDownloadLocal(meta.key)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold py-2 px-2.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>ดาวน์โหลด</span>
+                        </a>
                         <button
                           type="button"
                           disabled={isBusy}
@@ -20722,21 +21625,44 @@ export default function App() {
               />
               <input
                 type="text"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder={adminJudgeForm.id ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR 4–6 หลัก (เริ่มต้น 1234)'}
-                value={adminJudgeForm.pin}
+                placeholder="ชื่อ-นามสกุล กรรมการ"
+                value={adminJudgeForm.name}
+                onChange={(e) => setAdminJudgeForm((p) => ({ ...p, name: e.target.value }))}
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+              />
+              <input
+                type="tel"
+                inputMode="tel"
+                maxLength={30}
+                placeholder="เบอร์โทร (ตั้ง PIN 6 ตัวท้ายอัตโนมัติ)"
+                value={adminJudgeForm.phone}
                 onChange={(e) => {
-                  const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
-                  setAdminJudgeForm((p) => ({ ...p, pin: clean }));
+                  const nextPhone = e.target.value;
+                  setAdminJudgeForm((p) => {
+                    const prevDigits = normalizeAsciiDigits(p.phone).replace(/\D/g, '');
+                    const prevAuto = prevDigits.length >= 6 ? prevDigits.slice(-6) : '';
+                    const nextDigits = normalizeAsciiDigits(nextPhone).replace(/\D/g, '');
+                    const nextAuto = nextDigits.length >= 6 ? nextDigits.slice(-6) : '';
+                    const shouldSyncPin = p.pin === '' || p.pin === prevAuto;
+                    return {
+                      ...p,
+                      phone: nextPhone,
+                      pin: shouldSyncPin ? nextAuto : p.pin,
+                    };
+                  });
                 }}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
               />
               <input
                 type="text"
-                placeholder="ชื่อ-นามสกุล กรรมการ"
-                value={adminJudgeForm.name}
-                onChange={(e) => setAdminJudgeForm((p) => ({ ...p, name: e.target.value }))}
+                inputMode="numeric"
+                maxLength={6}
+                placeholder={adminJudgeForm.id ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR (อัตโนมัติจากเบอร์ 6 ตัวท้าย)'}
+                value={adminJudgeForm.pin}
+                onChange={(e) => {
+                  const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
+                  setAdminJudgeForm((p) => ({ ...p, pin: clean }));
+                }}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
               />
               <select
@@ -20779,7 +21705,7 @@ export default function App() {
               <select
                 value={adminJudgeForm.schoolId}
                 onChange={(e) => setAdminJudgeForm((p) => ({ ...p, schoolId: e.target.value }))}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500 sm:col-span-2 lg:col-span-3"
                 title="ระบุสังกัดโรงเรียนของกรรมการ เพื่อจำกัดสิทธิ์ไม่ให้ลงคะแนนทีมโรงเรียนตนเองอัตโนมัติ (ยกเว้นกิจกรรมตอบปัญหาธรรมะ)"
               >
                 <option value="">สังกัดโรงเรียน (ถ้ามี / ไม่ระบุ)</option>
@@ -20857,6 +21783,7 @@ export default function App() {
                         password: '',
                         pin: '',
                         name: '',
+                        phone: '',
                         position: 'กรรมการตัดสิน',
                         competitionId: COMPETITIONS[0].id,
                         level: COMPETITIONS[0].levels[0],
@@ -20910,6 +21837,11 @@ export default function App() {
                           )}
                           <div>
                             <div>{j.name}</div>
+                            {j.phone && (
+                              <div className="text-[11px] font-medium text-slate-500">
+                                โทร: {j.phone}
+                              </div>
+                            )}
                             {judgeSchool && (
                               <div className="text-[11px] font-medium text-emerald-700">
                                 สังกัด: {judgeSchool.name}
@@ -20935,6 +21867,7 @@ export default function App() {
                           onClick={() =>
                             setAdminJudgeEditModal({
                               ...j,
+                              phone: j.phone || '',
                               schoolId: j.schoolId || '',
                               password: '',
                               pin: '',
@@ -21517,6 +22450,13 @@ export default function App() {
         openUncheckedCheckinModal(targetReg);
         return;
       }
+      if (isDharmaQuiz) {
+        if (rawVal.trim() !== '') {
+          void claimDharmaTeam(regId, 'manual');
+        } else {
+          void releaseDharmaTeam(regId);
+        }
+      }
       if (rawVal === '') {
         setDraftCriteriaScores((prev) => ({
           ...prev,
@@ -21547,8 +22487,7 @@ export default function App() {
       }));
     };
 
-    const handleSaveScores = async (e: React.FormEvent) => {
-      e.preventDefault();
+    const submitJudgeScoresRequest = async (confirmOverwrite = false) => {
       if (isApprovedByAdmin) {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้', 'error');
         return;
@@ -21567,6 +22506,14 @@ export default function App() {
           continue;
         }
         hasEligibleActiveTeam = true;
+        if (isDharmaQuiz) {
+          const hasSavedForTeam = Boolean(
+            dharmaQuizSheets[r.id] || Object.keys(scores[r.id] || {}).length > 0
+          );
+          if (hasSavedForTeam && !unlockedScoreCards[r.id]) {
+            continue;
+          }
+        }
         const isRowCheckedIn = Boolean(checkIns[r.id]?.checkedIn);
         const { total, hasAny } = computeRowTotal(r.id);
         if (!isRowCheckedIn) {
@@ -21613,7 +22560,8 @@ export default function App() {
       try {
         await appApiCall('/judge/scores', {
           entries,
-          ...(isTwoRound ? { round: judgeScoringRound } : {})
+          ...(isTwoRound ? { round: judgeScoringRound } : {}),
+          ...(confirmOverwrite ? { confirmOverwrite: true } : {})
         });
         if (newlySavedIds.length > 0) {
           setUnlockedScoreCards((prev) => {
@@ -21632,11 +22580,24 @@ export default function App() {
             : 'บันทึกคะแนนเรียบร้อยแล้ว'
         );
       } catch (err) {
+        if (
+          isDharmaQuiz &&
+          buildConflictModalFromErr(err, entries[0]?.registrationId || '', () =>
+            submitJudgeScoresRequest(true)
+          )
+        ) {
+          return;
+        }
         showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกคะแนนได้', 'error');
       }
     };
 
-    const handleSaveSingleTeamScore = async (regItem: RegistrationItem) => {
+    const handleSaveScores = async (e: React.FormEvent) => {
+      e.preventDefault();
+      await submitJudgeScoresRequest(false);
+    };
+
+    const handleSaveSingleTeamScore = async (regItem: RegistrationItem, confirmOverwrite = false) => {
       if (isApprovedByAdmin) {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้', 'error');
         return;
@@ -21684,7 +22645,8 @@ export default function App() {
               criteria: draftCriteriaScores[regItem.id] || {}
             }
           ],
-          ...(isTwoRound ? { round: judgeScoringRound } : {})
+          ...(isTwoRound ? { round: judgeScoringRound } : {}),
+          ...(confirmOverwrite ? { confirmOverwrite: true } : {})
         });
         setUnlockedScoreCards((prev) => {
           const next = { ...prev };
@@ -21699,6 +22661,14 @@ export default function App() {
             : `บันทึกคะแนนของ "${teamLabel}" เรียบร้อยแล้ว`
         );
       } catch (err) {
+        if (
+          isDharmaQuiz &&
+          buildConflictModalFromErr(err, regItem.id, () =>
+            handleSaveSingleTeamScore(regItem, true)
+          )
+        ) {
+          return;
+        }
         showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกคะแนนได้', 'error');
       }
     };
@@ -21708,6 +22678,68 @@ export default function App() {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้', 'error');
         return;
       }
+      if (!isDharmaQuiz) {
+        setUnlockedScoreCards((prev) => ({
+          ...prev,
+          [regId]: true
+        }));
+        return;
+      }
+      const mode: 'sheet' | 'manual' = dharmaModeByReg[regId] === 'sheet' || dharmaQuizSheets[regId] ? 'sheet' : 'manual';
+      const activeClaim = dharmaQuizClaims[regId];
+      if (
+        activeClaim &&
+        Number(activeClaim.expiresAt || 0) > Date.now() &&
+        activeClaim.actorId !== currentDharmaActorId
+      ) {
+        const regObj = assignedRegs.find((x) => x.id === regId);
+        const schName = schools.find((s) => s.id === regObj?.schoolId)?.name || 'ทีมนี้';
+        setDharmaConflictModal({
+          conflictType: 'in_progress',
+          registrationId: regId,
+          schoolName: schName,
+          studentNames: regObj?.students.map((s) => s.name).join(', ') || '-',
+          claim: activeClaim,
+          message: `ขณะนี้ "${activeClaim.judgeName}" กำลังตรวจทีมนี้อยู่ ต้องการรับช่วงแก้ไข/ตรวจแทนหรือไม่?`,
+          actionLabel: 'รับช่วงแก้ไขแทน',
+          onConfirm: async () => {
+            const ok = await claimDharmaTeam(regId, mode, { forceTakeover: true });
+            if (ok) {
+              setUnlockedScoreCards((prev) => ({ ...prev, [regId]: true }));
+            }
+          }
+        });
+        return;
+      }
+      const savedSheet = dharmaQuizSheets[regId];
+      const savedEntry = Object.entries(scores[regId] || {})[0];
+      const existingActor =
+        savedSheet?.gradedByActorId ||
+        (savedSheet?.gradedByJudgeId ? `judge:${savedSheet.gradedByJudgeId}` : savedEntry?.[0] ? `judge:${savedEntry[0]}` : '');
+      if (existingActor && existingActor !== currentDharmaActorId) {
+        const regObj = assignedRegs.find((x) => x.id === regId);
+        const schName = schools.find((s) => s.id === regObj?.schoolId)?.name || 'ทีมนี้';
+        const graderLabel =
+          savedSheet?.gradedByName ||
+          (savedEntry?.[0] ? judges.find((j) => j.id === savedEntry[0])?.name || savedEntry[0] : 'กรรมการท่านอื่น');
+        const scoreVal = savedSheet ? savedSheet.score : savedEntry ? Number(savedEntry[1]) : null;
+        setDharmaConflictModal({
+          conflictType: 'already_graded',
+          registrationId: regId,
+          schoolName: schName,
+          studentNames: regObj?.students.map((s) => s.name).join(', ') || '-',
+          existingGraderName: graderLabel,
+          existingScore: scoreVal,
+          message: `ทีมนี้ถูกตรวจและบันทึกคะแนนแล้วโดย "${graderLabel}" (${scoreVal !== null ? scoreVal.toFixed(2) : '-'} คะแนน) ต้องการปลดล็อกเพื่อแก้ไขทับหรือไม่?`,
+          actionLabel: 'ปลดล็อกเพื่อแก้ไข',
+          onConfirm: async () => {
+            await claimDharmaTeam(regId, mode, { forceTakeover: true });
+            setUnlockedScoreCards((prev) => ({ ...prev, [regId]: true }));
+          }
+        });
+        return;
+      }
+      void claimDharmaTeam(regId, mode);
       setUnlockedScoreCards((prev) => ({
         ...prev,
         [regId]: true
@@ -22627,6 +23659,70 @@ export default function App() {
           </div>
         )}
 
+        {isDharmaQuiz && (() => {
+          const nowMs = Date.now();
+          const activeClaimsList = orderedAssignedRegs
+            .map((r) => {
+              const c = dharmaQuizClaims[r.id];
+              if (!c || Number(c.expiresAt || 0) <= nowMs) return null;
+              return { reg: r, claim: c };
+            })
+            .filter(Boolean) as Array<{ reg: RegistrationItem; claim: DharmaQuizClaimItem }>;
+          const gradedCount = orderedAssignedRegs.filter(
+            (r) => !absentRegs[r.id] && (Boolean(dharmaQuizSheets[r.id]) || Object.keys(scores[r.id] || {}).length > 0)
+          ).length;
+          return (
+            <div className="rounded-2xl bg-gradient-to-r from-sky-50 via-cyan-50 to-emerald-50 border border-sky-200 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span
+                  className={`inline-flex w-2.5 h-2.5 rounded-full shrink-0 ${
+                    dharmaLiveConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+                  }`}
+                />
+                <div>
+                  <div className="text-xs sm:text-sm font-extrabold text-slate-800">
+                    ซิงค์สถานะการตรวจแบบเรียลไทม์ ({dharmaLiveConnected ? 'เชื่อมต่อสดอัตโนมัติ' : 'กำลังซิงค์ข้อมูล'})
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    ตรวจแล้ว <strong>{gradedCount}</strong>/{orderedAssignedRegs.length} ทีม • กำลังตรวจอยู่ขณะนี้{' '}
+                    <strong className="text-sky-700">{activeClaimsList.length}</strong> ทีม
+                    {dharmaLastSyncAt
+                      ? ` • อัปเดตล่าสุด ${new Date(dharmaLastSyncAt).toLocaleTimeString('th-TH', { hour12: false })}`
+                      : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeClaimsList.slice(0, 4).map(({ reg, claim }) => {
+                  const sName = schools.find((s) => s.id === reg.schoolId)?.name || '-';
+                  const isMine = claim.actorId === currentDharmaActorId;
+                  return (
+                    <span
+                      key={reg.id}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold border ${
+                        isMine
+                          ? 'bg-sky-100 text-sky-900 border-sky-300'
+                          : 'bg-rose-100 text-rose-900 border-rose-300'
+                      }`}
+                    >
+                      <span className="truncate max-w-[130px]">{sName}</span>
+                      <span>· {isMine ? 'คุณกำลังตรวจ' : claim.judgeName}</span>
+                    </span>
+                  );
+                })}
+                <button
+                  type="button"
+                  onClick={() => void refreshDharmaLiveStatus()}
+                  className="inline-flex items-center gap-1 rounded-xl border border-sky-200 bg-white hover:bg-sky-50 text-sky-800 px-3 py-1.5 text-xs font-bold cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>ซิงค์ทันที</span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         <form onSubmit={handleSaveScores} className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
           {filteredAssignedRegs.length === 0 ? (
             <div className="text-center py-8 text-sm text-slate-400">
@@ -22671,9 +23767,30 @@ export default function App() {
                 const finalSavedByJudge = isTwoRound
                   ? roundScores[r.id]?.final?.[currentJudge.id]
                   : undefined;
+                const dharmaActiveClaimRaw = isDharmaQuiz ? dharmaQuizClaims[r.id] : undefined;
+                const dharmaActiveClaim =
+                  dharmaActiveClaimRaw && Number(dharmaActiveClaimRaw.expiresAt || 0) > Date.now()
+                    ? dharmaActiveClaimRaw
+                    : undefined;
+                const isClaimedByOther = Boolean(
+                  dharmaActiveClaim && dharmaActiveClaim.actorId !== currentDharmaActorId
+                );
+                const isClaimedByMe = Boolean(
+                  dharmaActiveClaim && dharmaActiveClaim.actorId === currentDharmaActorId
+                );
+                const dharmaModeLabel =
+                  dharmaActiveClaim?.mode === 'scan'
+                    ? 'สแกน OMR'
+                    : dharmaActiveClaim?.mode === 'manual'
+                    ? 'กรอกคะแนน'
+                    : 'คีย์กระดาษคำตอบ';
                 const isEditingRow = Boolean(unlockedScoreCards[r.id]) && !isApprovedByAdmin;
                 const isInputDisabled =
-                  isApprovedByAdmin || isAbsent || isRecused || (hasSavedScore && !isEditingRow);
+                  isApprovedByAdmin ||
+                  isAbsent ||
+                  isRecused ||
+                  isClaimedByOther ||
+                  (hasSavedScore && !isEditingRow);
                 const activeDharmaMode: 'sheet' | 'manual' = isDharmaQuiz
                   ? dharmaModeByReg[r.id] ||
                     (dharmaSavedSheet ? 'sheet' : hasSavedScore ? 'manual' : dharmaLevelKeyCount > 0 ? 'sheet' : 'manual')
@@ -22701,6 +23818,8 @@ export default function App() {
                         ? 'border-rose-200 bg-rose-50/40'
                         : isRecused
                         ? 'border-amber-300 bg-amber-50/50'
+                        : isClaimedByOther
+                        ? 'border-rose-300 bg-rose-50/35 ring-1 ring-rose-200'
                         : tiedGroup
                         ? 'border-rose-300 bg-rose-50/35 ring-1 ring-rose-200'
                         : isOwnSchool
@@ -22730,6 +23849,18 @@ export default function App() {
                               }`}
                             >
                               {isCheckedIn ? 'ลงทะเบียนรายงานตัวแล้ว' : 'ยังไม่รายงานตัว'}
+                            </span>
+                          )}
+                          {isDharmaQuiz && isClaimedByOther && dharmaActiveClaim && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-rose-600 text-white shadow-2xs">
+                              <span className="w-2 h-2 rounded-full bg-white animate-ping" />
+                              <span>กำลังตรวจโดย {dharmaActiveClaim.judgeName} ({dharmaModeLabel})</span>
+                            </span>
+                          )}
+                          {isDharmaQuiz && isClaimedByMe && !isClaimedByOther && (
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-sky-600 text-white">
+                              <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                              <span>คุณกำลังตรวจทีมนี้อยู่</span>
                             </span>
                           )}
                           {isDharmaQuiz && hasSavedScore && (
@@ -22878,6 +24009,71 @@ export default function App() {
                       </div>
                     )}
 
+                    {!isAbsent && !isRecused && isDharmaQuiz && isClaimedByOther && dharmaActiveClaim && (
+                      <div className="rounded-xl bg-rose-50 border border-rose-300 px-4 py-3 text-xs sm:text-sm font-semibold text-rose-950 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                          <span>
+                            ขณะนี้ <strong>{dharmaActiveClaim.judgeName}</strong> กำลังตรวจทีมนี้อยู่ ({dharmaModeLabel}) ระบบล็อกช่องกรอกชั่วคราวเพื่อป้องกันการตรวจซ้ำซ้อน
+                          </span>
+                        </div>
+                        {!isApprovedByAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const targetMode: 'sheet' | 'manual' = activeDharmaMode === 'sheet' ? 'sheet' : 'manual';
+                              setDharmaConflictModal({
+                                conflictType: 'in_progress',
+                                registrationId: r.id,
+                                schoolName: sch?.name || 'ทีมนี้',
+                                studentNames: r.students.map((s) => s.name).join(', ') || '-',
+                                claim: dharmaActiveClaim,
+                                message: `ขณะนี้ "${dharmaActiveClaim.judgeName}" กำลังตรวจทีมนี้อยู่ (${dharmaModeLabel}) ต้องการรับช่วงตรวจแทนหรือไม่?`,
+                                actionLabel: 'รับช่วงตรวจแทน',
+                                onConfirm: async () => {
+                                  const ok = await claimDharmaTeam(r.id, targetMode, { forceTakeover: true });
+                                  if (ok) {
+                                    setUnlockedScoreCards((prev) => ({ ...prev, [r.id]: true }));
+                                  }
+                                }
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 text-xs font-bold cursor-pointer shrink-0"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            <span>รับช่วงตรวจแทน</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {!isAbsent && !isRecused && isDharmaQuiz && isClaimedByMe && !isClaimedByOther && !isApprovedByAdmin && (
+                      <div className="rounded-xl bg-sky-50 border border-sky-200 px-3.5 py-2 text-xs font-bold text-sky-900 flex flex-wrap items-center justify-between gap-2">
+                        <span>ระบบกำลังแสดงสถานะ &quot;กำลังตรวจโดยคุณ&quot; ให้กรรมการท่านอื่นเห็นแบบเรียลไทม์ เพื่อป้องกันการตรวจชนกัน</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void releaseDharmaTeam(r.id);
+                            setDharmaSheetDrafts((p) => {
+                              if (!p[r.id]) return p;
+                              const next = { ...p };
+                              delete next[r.id];
+                              return next;
+                            });
+                            setDharmaBulkInputByReg((p) => {
+                              if (!Object.prototype.hasOwnProperty.call(p, r.id)) return p;
+                              const next = { ...p };
+                              delete next[r.id];
+                              return next;
+                            });
+                          }}
+                          className="rounded-lg border border-sky-300 bg-white hover:bg-sky-100 text-sky-800 px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+                        >
+                          ปล่อยสิทธิ์ตรวจ
+                        </button>
+                      </div>
+                    )}
+
                     {!isAbsent && !isRecused && isDharmaQuiz && dharmaLevelConfig && (
                       <div className="space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -22914,7 +24110,14 @@ export default function App() {
                                     openUncheckedCheckinModal(r);
                                     return;
                                   }
-                                  setDharmaOmrScannerOpen({ level: currentJudge.level, targetRegId: r.id });
+                                  void claimDharmaTeam(r.id, 'scan', {
+                                    onTakeoverConfirmed: () =>
+                                      setDharmaOmrScannerOpen({ level: currentJudge.level, targetRegId: r.id })
+                                  }).then((ok) => {
+                                    if (ok) {
+                                      setDharmaOmrScannerOpen({ level: currentJudge.level, targetRegId: r.id });
+                                    }
+                                  });
                                 }}
                                 className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 text-xs font-bold cursor-pointer shadow-xs"
                               >
@@ -22965,6 +24168,11 @@ export default function App() {
                                   setDharmaBulkInputByReg((p) => ({ ...p, [r.id]: txt }));
                                   const parsed = parseDharmaAnswerString(txt, dharmaLevelConfig.questionCount);
                                   setDharmaSheetDrafts((p) => ({ ...p, [r.id]: parsed }));
+                                  if (parsed.some(Boolean)) {
+                                    void claimDharmaTeam(r.id, 'sheet');
+                                  } else {
+                                    void releaseDharmaTeam(r.id);
+                                  }
                                 }}
                                 placeholder={
                                   !isCheckedIn
@@ -22984,6 +24192,7 @@ export default function App() {
                                       [r.id]: Array.from({ length: dharmaLevelConfig.questionCount }, () => '')
                                     }));
                                     setDharmaBulkInputByReg((p) => ({ ...p, [r.id]: '' }));
+                                    void releaseDharmaTeam(r.id);
                                   }}
                                   className="rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-3 py-2 text-xs font-bold cursor-pointer shrink-0"
                                 >
@@ -23014,6 +24223,11 @@ export default function App() {
                                     dharmaLevelConfig.questionCount
                                   )
                                 }));
+                                if (nextArr.some(Boolean)) {
+                                  void claimDharmaTeam(r.id, 'sheet');
+                                } else {
+                                  void releaseDharmaTeam(r.id);
+                                }
                               }
                             })}
 
@@ -26707,6 +27921,7 @@ export default function App() {
                       password: adminJudgeEditModal.password.trim(),
                       pin: cleanPin || undefined,
                       name: adminJudgeEditModal.name.trim(),
+                      phone: adminJudgeEditModal.phone.trim(),
                       position: adminJudgeEditModal.position.trim() || 'กรรมการตัดสิน',
                       competitionId: adminJudgeEditModal.competitionId,
                       level: adminJudgeEditModal.level,
@@ -26747,7 +27962,50 @@ export default function App() {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">PIN สแกน QR 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อ-นามสกุล กรรมการ *</label>
+                    <input
+                      type="text"
+                      required
+                      value={adminJudgeEditModal.name}
+                      onChange={(e) =>
+                        setAdminJudgeEditModal((p) => (p ? { ...p, name: e.target.value } : null))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">
+                      เบอร์โทรศัพท์ (ตั้ง PIN 6 ตัวท้ายอัตโนมัติ)
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={30}
+                      value={adminJudgeEditModal.phone}
+                      onChange={(e) => {
+                        const nextPhone = e.target.value;
+                        setAdminJudgeEditModal((p) => {
+                          if (!p) return null;
+                          const prevDigits = normalizeAsciiDigits(p.phone).replace(/\D/g, '');
+                          const prevAuto = prevDigits.length >= 6 ? prevDigits.slice(-6) : '';
+                          const nextDigits = normalizeAsciiDigits(nextPhone).replace(/\D/g, '');
+                          const nextAuto = nextDigits.length >= 6 ? nextDigits.slice(-6) : '';
+                          const shouldSyncPin = p.pin === '' || p.pin === prevAuto;
+                          return {
+                            ...p,
+                            phone: nextPhone,
+                            pin: shouldSyncPin ? nextAuto : p.pin,
+                          };
+                        });
+                      }}
+                      placeholder="เช่น 0812345678"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">
+                      PIN สแกน QR 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)
+                    </label>
                     <input
                       type="text"
                       inputMode="numeric"
@@ -26757,19 +28015,7 @@ export default function App() {
                         const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
                         setAdminJudgeEditModal((p) => (p ? { ...p, pin: clean } : null));
                       }}
-                      placeholder="เช่น 1234"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อ-นามสกุล กรรมการ *</label>
-                    <input
-                      type="text"
-                      required
-                      value={adminJudgeEditModal.name}
-                      onChange={(e) =>
-                        setAdminJudgeEditModal((p) => (p ? { ...p, name: e.target.value } : null))
-                      }
+                      placeholder="อัตโนมัติจากเบอร์ 6 ตัวท้าย หรือกำหนดเอง"
                       className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
                     />
                   </div>
@@ -27711,9 +28957,20 @@ export default function App() {
         const sch = schools.find((s) => s.id === regItem.schoolId);
         const isMetaApproved = Boolean(evalMeta[`comp-7__${regItem.level}`]?.approved);
         const hasKey = cfg.answerKey.some(Boolean);
+        const closeAdminModal = () => {
+          if (isSavingDharmaGradeId) return;
+          void releaseDharmaTeam(regItem.id);
+          setDharmaAdminGradeRegId(null);
+        };
+        const rawAdminClaim = dharmaQuizClaims[regItem.id];
+        const activeAdminClaim =
+          rawAdminClaim && Number(rawAdminClaim.expiresAt || 0) > Date.now() ? rawAdminClaim : null;
+        const adminClaimedByOther = Boolean(
+          activeAdminClaim && (!currentDharmaActorId || activeAdminClaim.actorId !== currentDharmaActorId)
+        );
         return (
           <div
-            onClick={() => !isSavingDharmaGradeId && setDharmaAdminGradeRegId(null)}
+            onClick={closeAdminModal}
             className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 sm:p-6 animate-fadeIn"
           >
             <div
@@ -27730,13 +28987,21 @@ export default function App() {
                 <button
                   type="button"
                   disabled={Boolean(isSavingDharmaGradeId)}
-                  onClick={() => setDharmaAdminGradeRegId(null)}
+                  onClick={closeAdminModal}
                   className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
               <div className="p-5 overflow-y-auto space-y-4 flex-1">
+                {adminClaimedByOther && activeAdminClaim && (
+                  <div className="rounded-xl bg-rose-50 border border-rose-300 px-4 py-3 text-xs font-bold text-rose-900 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span>
+                      ขณะนี้ <strong>{activeAdminClaim.judgeName}</strong> กำลังตรวจทีมนี้อยู่แบบเรียลไทม์ ระบบจะแจ้งเตือนก่อนบันทึกทับ
+                    </span>
+                  </div>
+                )}
                 {!hasKey && (
                   <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-bold text-amber-900">
                     ยังไม่ได้ตั้งค่าเฉลยคำตอบสำหรับระดับชั้นนี้ กรุณากดปุ่ม &quot;ตั้งค่ากระดาษคำตอบ &amp; เฉลย&quot; ก่อนบันทึกผลตรวจ
@@ -27826,7 +29091,7 @@ export default function App() {
               <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex justify-end gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setDharmaAdminGradeRegId(null)}
+                  onClick={closeAdminModal}
                   className="rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
                 >
                   ปิด
@@ -27857,7 +29122,13 @@ export default function App() {
         return (
           <DharmaOmrScannerModal
             isOpen
-            onClose={() => setDharmaOmrScannerOpen(null)}
+            onClose={() => {
+              const targetId = dharmaOmrScannerOpen.targetRegId;
+              if (targetId && !dharmaSheetDrafts[targetId]?.some(Boolean)) {
+                void releaseDharmaTeam(targetId);
+              }
+              setDharmaOmrScannerOpen(null);
+            }}
             level={dharmaOmrScannerOpen.level}
             questionCount={cfg.questionCount}
             pointsPerQuestion={cfg.pointsPerQuestion}
@@ -27866,7 +29137,21 @@ export default function App() {
             registrations={dharmaLevelRegs}
             schools={schools}
             initialTargetRegId={dharmaOmrScannerOpen.targetRegId}
-            onApplyAnswers={(targetRegId, scannedAnswers, autoSubmit) => {
+            dharmaQuizClaims={dharmaQuizClaims}
+            dharmaQuizSheets={dharmaQuizSheets}
+            scores={scores}
+            judges={judges}
+            currentActorId={currentDharmaActorId}
+            onTeamFocusClaim={(regId, prevRegId) => {
+              if (prevRegId && prevRegId !== regId && !dharmaSheetDrafts[prevRegId]?.some(Boolean)) {
+                void releaseDharmaTeam(prevRegId);
+              }
+              if (regId) {
+                setDharmaOmrScannerOpen((prev) => (prev ? { ...prev, targetRegId: regId } : prev));
+                void claimDharmaTeam(regId, 'scan', { silentConflict: true });
+              }
+            }}
+            onApplyAnswers={(targetRegId, scannedAnswers, autoSubmit, confirmOverwrite) => {
               const targetReg = dharmaLevelRegs.find((r) => r.id === targetRegId);
               if (!targetReg) return;
               if (authSession.role === 'judge' && !checkIns[targetReg.id]?.checkedIn) {
@@ -27889,14 +29174,111 @@ export default function App() {
               }));
               setUnlockedScoreCards((p) => ({ ...p, [targetReg.id]: true }));
               if (autoSubmit) {
-                void handleSubmitDharmaSheetGrade(targetReg, padded);
+                void handleSubmitDharmaSheetGrade(targetReg, padded, Boolean(confirmOverwrite));
               } else {
+                void claimDharmaTeam(targetReg.id, 'sheet', { forceTakeover: Boolean(confirmOverwrite), silentConflict: true });
                 showToast('นำเข้าคำตอบจากการสแกน OMR ลงตารางเรียบร้อยแล้ว กรุณาตรวจสอบและกดบันทึกคะแนน');
               }
             }}
           />
         );
       })()}
+
+      {/* Dharma Quiz Live Collision & Overwrite Confirmation Modal */}
+      {dharmaConflictModal && (
+        <div
+          onClick={() => {
+            if (!dharmaConflictBusy) {
+              dharmaConflictModal.onCancel?.();
+              setDharmaConflictModal(null);
+            }
+          }}
+          className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4 animate-fadeIn"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl border border-rose-200"
+          >
+            <div className="bg-gradient-to-r from-rose-600 to-amber-600 px-6 py-4 text-white flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-6 h-6 text-amber-200 shrink-0" />
+                <div>
+                  <h3 className="text-base font-extrabold leading-tight">
+                    {dharmaConflictModal.conflictType === 'in_progress'
+                      ? 'แจ้งเตือน: มีกรรมการกำลังตรวจทีมนี้อยู่'
+                      : 'แจ้งเตือน: ทีมนี้มีคะแนนบันทึกไว้แล้ว'}
+                  </h3>
+                  <div className="text-[11px] text-rose-100">ระบบป้องกันการตรวจซ้ำซ้อนและบันทึกทับผลคะแนน</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={dharmaConflictBusy}
+                onClick={() => {
+                  dharmaConflictModal.onCancel?.();
+                  setDharmaConflictModal(null);
+                }}
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1.5 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 text-xs space-y-1">
+                <div className="font-extrabold text-slate-900 text-sm">{dharmaConflictModal.schoolName}</div>
+                <div className="text-slate-600">ผู้เข้าแข่งขัน: {dharmaConflictModal.studentNames}</div>
+                {dharmaConflictModal.claim && (
+                  <div className="pt-1 font-bold text-rose-700">
+                    ผู้กำลังตรวจ: {dharmaConflictModal.claim.judgeName}
+                  </div>
+                )}
+                {dharmaConflictModal.existingGraderName && (
+                  <div className="pt-1 font-bold text-amber-800">
+                    ตรวจเสร็จแล้วโดย: {dharmaConflictModal.existingGraderName}
+                    {typeof dharmaConflictModal.existingScore === 'number'
+                      ? ` (${dharmaConflictModal.existingScore.toFixed(2)} คะแนน)`
+                      : ''}
+                  </div>
+                )}
+              </div>
+              <p className="text-sm font-semibold text-slate-800 leading-relaxed">
+                {dharmaConflictModal.message}
+              </p>
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  disabled={dharmaConflictBusy}
+                  onClick={() => {
+                    dharmaConflictModal.onCancel?.();
+                    setDharmaConflictModal(null);
+                  }}
+                  className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold px-4 py-2 text-sm cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={dharmaConflictBusy}
+                  onClick={async () => {
+                    const cb = dharmaConflictModal.onConfirm;
+                    setDharmaConflictBusy(true);
+                    setDharmaConflictModal(null);
+                    try {
+                      await cb();
+                    } finally {
+                      setDharmaConflictBusy(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-extrabold px-5 py-2 text-sm shadow-sm cursor-pointer"
+                >
+                  {dharmaConflictBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                  <span>{dharmaConflictModal.actionLabel}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Edit Certificate Number Override Modal */}
       {certOverrideEditModal && (
@@ -28038,9 +29420,6 @@ export default function App() {
         (() => {
         const previewDoc = documentsMap[previewDocumentKey];
         const previewIsPdf = previewDoc.mimeType === 'application/pdf' || /\.pdf$/i.test(previewDoc.fileUrl || '');
-        const availableDocs = DOCUMENT_META_LIST.filter(
-          (m) => Boolean(documentsMap[m.key]?.fileUrl) && (authSession.role === 'admin' || documentsMap[m.key]?.visible !== false)
-        );
         const inlineUrl = getDocumentEndpoint(previewDoc.key, false, previewDoc.updatedAt);
         const downloadUrl = getDocumentEndpoint(previewDoc.key, true);
 
@@ -28061,29 +29440,11 @@ export default function App() {
                       ตัวอย่างเอกสาร: {previewDoc.title}
                     </h3>
                     <div className="text-[11px] text-emerald-100 truncate">
-                      {previewDoc.fileName || previewDoc.title} ({previewIsPdf ? `PDF${docPreviewPageCount > 0 ? ` • ${docPreviewPageCount} หน้า` : ''}` : 'รูปภาพ'} • {formatDocumentBytes(previewDoc.fileSize)})
+                      {previewDoc.fileName || previewDoc.title} ({previewIsPdf ? `PDF${docPreviewPageCount > 0 ? ` • ${docPreviewPageCount} หน้า` : ''}` : 'รูปภาพ'} • {formatDocumentBytes(previewDoc.fileSize)} • ดาวน์โหลดแล้ว {Number(previewDoc.downloadCount || 0).toLocaleString()} ครั้ง • ดูตัวอย่างแล้ว {Number(previewDoc.previewCount || 0).toLocaleString()} ครั้ง)
                     </div>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {availableDocs.length > 1 && (
-                    <div className="hidden md:flex flex-wrap items-center gap-1 rounded-xl bg-white/10 p-1">
-                      {availableDocs.map((m) => (
-                        <button
-                          key={m.key}
-                          type="button"
-                          onClick={() => openDocumentPreview(m.key)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                            m.key === previewDoc.key
-                              ? 'bg-white text-emerald-900 shadow-sm'
-                              : 'text-emerald-100 hover:bg-white/15'
-                          }`}
-                        >
-                          {m.title}
-                        </button>
-                      ))}
-                    </div>
-                  )}
                   <div className="flex items-center gap-1 rounded-xl bg-white/15 px-2 py-1">
                     <button
                       type="button"
@@ -28112,6 +29473,7 @@ export default function App() {
                   <a
                     href={downloadUrl}
                     download={previewDoc.fileName || previewDoc.title}
+                    onClick={() => handleTrackDocumentDownloadLocal(previewDoc.key)}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-900 px-4 py-2 text-xs sm:text-sm font-bold shadow-sm transition"
                   >
                     <Download className="w-4 h-4" />
@@ -28140,6 +29502,7 @@ export default function App() {
                     libSrc={resolvedPdfLibSrc}
                     authToken={apiTokenRef.current || readStoredSessionToken()}
                     onPagesLoaded={setDocPreviewPageCount}
+                    onDownloadClick={() => handleTrackDocumentDownloadLocal(previewDoc.key)}
                   />
                 ) : (
                   <div className="flex-1 overflow-auto p-4 sm:p-6 flex items-start justify-center">
@@ -28717,6 +30080,244 @@ export default function App() {
             </div>
           )}
 
+          {(authSession.role === 'school' || authSession.role === 'manager') && (() => {
+            const unreadCount = approvedResultNotificationSummary.unreadItems.length;
+            const visibleNotifItems =
+              authSession.role === 'school' && resultNotifFilter === 'mine'
+                ? approvedResultNotificationSummary.mineItems
+                : approvedResultNotificationSummary.items;
+
+            return (
+              <div ref={resultNotifRef} className="relative z-50">
+                <button
+                  type="button"
+                  onClick={() => setResultNotifOpen((prev) => !prev)}
+                  aria-label="แจ้งเตือนประกาศผลคะแนนที่ผู้ดูแลระบบอนุมัติแล้ว"
+                  className={`inline-flex items-center gap-1.5 sm:gap-2 rounded-xl px-2.5 sm:px-3.5 py-2 text-xs font-bold transition cursor-pointer ${
+                    unreadCount > 0
+                      ? 'bg-amber-400 hover:bg-amber-300 text-slate-950 border-2 border-amber-100 shadow-lg ring-2 ring-amber-300/60'
+                      : 'bg-white/15 hover:bg-white/25 text-white border border-white/25'
+                  }`}
+                >
+                  {unreadCount > 0 ? (
+                    <>
+                      <span className="relative flex h-2.5 w-2.5 shrink-0">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-600 opacity-85" />
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-rose-600" />
+                      </span>
+                      <BellRing className="w-4 h-4 shrink-0 text-slate-900" />
+                      <span className="hidden sm:inline font-extrabold">ประกาศผลแล้ว</span>
+                      <span className="sm:hidden font-extrabold">ผลใหม่</span>
+                      <span className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-extrabold shadow-xs">
+                        {unreadCount}
+                      </span>
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0 hidden sm:inline text-slate-800" />
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="w-4 h-4 shrink-0" />
+                      <span className="hidden md:inline font-semibold">แจ้งเตือนผล</span>
+                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-white/20 text-white text-[10px] font-bold">
+                        {approvedResultNotificationSummary.approvedCategories}
+                      </span>
+                    </>
+                  )}
+                </button>
+
+                {resultNotifOpen && (
+                  <div className="fixed sm:absolute left-3 right-3 sm:left-auto sm:right-0 top-16 sm:top-auto sm:mt-2 sm:w-[440px] rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden text-slate-800 z-50">
+                    <div
+                      className={`px-4 py-3 border-b flex items-start justify-between gap-2 ${
+                        unreadCount > 0
+                          ? 'bg-gradient-to-r from-amber-50 via-emerald-50/70 to-white border-amber-200'
+                          : 'bg-slate-50 border-slate-100'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                          {unreadCount > 0 ? (
+                            <BellRing className="w-4 h-4 text-amber-600 shrink-0" />
+                          ) : (
+                            <Trophy className="w-4 h-4 text-emerald-600 shrink-0" />
+                          )}
+                          <span>แจ้งเตือนการประกาศผลคะแนน</span>
+                        </div>
+                        <p className="text-[11.5px] text-slate-600 mt-0.5 leading-snug">
+                          {approvedResultNotificationSummary.approvedCategories > 0
+                            ? unreadCount > 0
+                              ? `ผู้ดูแลระบบอนุมัติประกาศผลใหม่ ${unreadCount} รายการ (รวมประกาศผลแล้ว ${approvedResultNotificationSummary.approvedCategories}/${approvedResultNotificationSummary.totalCategories} รายการ)`
+                              : `ผู้ดูแลระบบอนุมัติประกาศผลแล้ว ${approvedResultNotificationSummary.approvedCategories}/${approvedResultNotificationSummary.totalCategories} รายการ`
+                            : 'ยังไม่มีรายการแข่งขันที่ผู้ดูแลระบบอนุมัติประกาศผลคะแนน'}
+                        </p>
+                        {authSession.role === 'school' && approvedResultNotificationSummary.items.length > 0 && (
+                          <div className="mt-2 inline-flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setResultNotifFilter('all')}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                                resultNotifFilter === 'all'
+                                  ? 'bg-white text-emerald-800 shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-800'
+                              }`}
+                            >
+                              ทั้งหมด ({approvedResultNotificationSummary.items.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setResultNotifFilter('mine')}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                                resultNotifFilter === 'mine'
+                                  ? 'bg-white text-emerald-800 shadow-2xs'
+                                  : 'text-slate-600 hover:text-slate-800'
+                              }`}
+                            >
+                              ของโรงเรียน ({approvedResultNotificationSummary.mineItems.length})
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setResultNotifOpen(false)}
+                        aria-label="ปิดหน้าต่างแจ้งเตือนผลคะแนน"
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+                      {visibleNotifItems.length === 0 ? (
+                        <div className="px-4 py-7 text-center space-y-2">
+                          <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-500 border border-slate-200 flex items-center justify-center mx-auto">
+                            <Trophy className="w-5 h-5" />
+                          </div>
+                          <div className="text-xs font-bold text-slate-700">
+                            {authSession.role === 'school' && resultNotifFilter === 'mine'
+                              ? 'ยังไม่มีรายการที่โรงเรียนของท่านเข้าร่วมที่ประกาศผลแล้ว'
+                              : 'ยังไม่มีการประกาศผลคะแนนที่อนุมัติแล้ว'}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            ระบบจะแจ้งเตือนให้อัตโนมัติทันทีเมื่อผู้ดูแลระบบอนุมัติประกาศผล
+                          </div>
+                        </div>
+                      ) : (
+                        visibleNotifItems.map((item) => {
+                          const formattedTime = formatAdminNotifTime(item.approvedAt);
+                          return (
+                            <div
+                              key={item.metaKey}
+                              className={`px-4 py-3 transition space-y-2 ${
+                                item.isUnread ? 'bg-amber-50/55 hover:bg-amber-50' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-xs sm:text-sm font-bold text-slate-900 leading-snug flex flex-wrap items-center gap-1.5">
+                                    <span>{item.comp.name}</span>
+                                    {item.isUnread && (
+                                      <span className="inline-flex items-center rounded-full bg-rose-600 text-white px-2 py-0.5 text-[10px] font-extrabold">
+                                        ใหม่
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11.5px] text-slate-600 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span className="font-semibold text-emerald-700">{item.level}</span>
+                                    <span>• {item.totalTeams} ทีม</span>
+                                  </div>
+                                </div>
+                                <span className="shrink-0 inline-flex items-center gap-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 px-2 py-0.5 text-[10.5px] font-bold">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  <span>ประกาศผลแล้ว</span>
+                                </span>
+                              </div>
+
+                              {item.mySchoolParticipated && (
+                                <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-sky-50 border border-sky-200 px-2.5 py-1 text-[11px] font-bold text-sky-800">
+                                  <School className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                                  <span>โรงเรียนของท่านเข้าร่วม</span>
+                                  {item.mySchoolSummaryLabel && (
+                                    <span className="text-amber-700">• {item.mySchoolSummaryLabel}</span>
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="text-[11px] text-slate-500 flex flex-wrap items-center justify-between gap-1">
+                                <span>
+                                  อนุมัติโดย: <strong className="text-slate-700">{item.approvedBy || 'ผู้ดูแลระบบ'}</strong>
+                                </span>
+                                {formattedTime && <span>{formattedTime}</span>}
+                              </div>
+
+                              <div className="flex items-center gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleOpenApprovedResultFromNotif(
+                                      item.comp.id,
+                                      item.level,
+                                      item.metaKey,
+                                      item.stamp
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 text-[11px] font-bold shadow-2xs transition cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>ดูผลคะแนน</span>
+                                </button>
+                                {item.isUnread && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkApprovedNotifSeen(item.metaKey, item.stamp)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>รับทราบ</span>
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div className="bg-slate-50 border-t border-slate-100 px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      {unreadCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={handleMarkAllApprovedNotifsSeen}
+                          className="inline-flex items-center gap-1 font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>รับทราบทั้งหมด</span>
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold text-slate-500">
+                          ประกาศผล {approvedResultNotificationSummary.approvedCategories}/
+                          {approvedResultNotificationSummary.totalCategories} รายการ
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleMarkAllApprovedNotifsSeen();
+                          setResultNotifOpen(false);
+                          setResultsApprovalFilter('approved');
+                          handleSelectMenu('results');
+                        }}
+                        className="inline-flex items-center gap-1 font-bold text-emerald-700 hover:text-emerald-800 hover:underline cursor-pointer"
+                      >
+                        <span>ไปหน้าประกาศผลคะแนน</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {authSession.role === 'judge' &&
             currentJudge &&
             isChairmanJudgePosition(currentJudge.position) &&
@@ -28826,14 +30427,7 @@ export default function App() {
               <Megaphone className="w-3.5 h-3.5 shrink-0" />
               <span>ข่าวสาร</span>
             </div>
-            <div className="news-ticker-viewport flex-1 min-w-0 overflow-hidden">
-              <div className="news-ticker-track text-xs sm:text-sm font-semibold text-amber-950">
-                <div className="news-ticker-item">{newsTicker.text}</div>
-                <div className="news-ticker-item" aria-hidden="true">
-                  {newsTicker.text}
-                </div>
-              </div>
-            </div>
+            <HomeNewsTicker text={newsTicker.text} />
           </div>
         </div>
       )}
