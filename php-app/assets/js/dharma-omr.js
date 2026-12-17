@@ -228,6 +228,7 @@
     if (!txt) return null;
     if (txt.indexOf('DHARMA_TEAM:') === 0) return txt.slice('DHARMA_TEAM:'.length).trim() || null;
     if (txt.indexOf('TEAM:') === 0) return txt.slice('TEAM:'.length).trim() || null;
+    if (/^MAKHA70:REG:/i.test(txt)) return txt.slice('MAKHA70:REG:'.length).trim() || null;
     if (global.MakhaPrint && typeof global.MakhaPrint.parseTeamQrPayload === 'function') {
       const parsed = global.MakhaPrint.parseTeamQrPayload(txt);
       if (parsed && parsed !== txt) return parsed;
@@ -237,6 +238,83 @@
       if (obj && typeof obj.regId === 'string') return obj.regId.trim() || null;
     } catch (_e) {
       // ignore
+    }
+    return null;
+  }
+
+  function decodeTeamQrFromHighResPatch(srcData, w, h, H, qrBoxMm) {
+    if (typeof global.jsQR !== 'function') return null;
+    const patchSize = 240;
+    const buf = new Uint8ClampedArray(patchSize * patchSize * 4);
+    const grayBuf = new Uint8ClampedArray(patchSize * patchSize);
+    let minLum = 255;
+    let maxLum = 0;
+
+    const uSpan = qrBoxMm.uMax - qrBoxMm.uMin;
+    const vSpan = qrBoxMm.vMax - qrBoxMm.vMin;
+
+    for (let y = 0; y < patchSize; y += 1) {
+      const v = qrBoxMm.vMin + (y / (patchSize - 1)) * vSpan;
+      for (let x = 0; x < patchSize; x += 1) {
+        const u = qrBoxMm.uMin + (x / (patchSize - 1)) * uSpan;
+        const pt = projectPoint(H, u, v);
+        const dOff = (y * patchSize + x) * 4;
+        if (pt.x >= 0 && pt.x < w - 1 && pt.y >= 0 && pt.y < h - 1) {
+          const x0 = Math.floor(pt.x);
+          const y0 = Math.floor(pt.y);
+          const fx = pt.x - x0;
+          const fy = pt.y - y0;
+          const i00 = (y0 * w + x0) * 4;
+          const i10 = i00 + 4;
+          const i01 = i00 + w * 4;
+          const i11 = i01 + 4;
+          const w00 = (1 - fx) * (1 - fy);
+          const w10 = fx * (1 - fy);
+          const w01 = (1 - fx) * fy;
+          const w11 = fx * fy;
+          const r = Math.round(srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11);
+          const g = Math.round(srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11);
+          const b = Math.round(srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11);
+          buf[dOff] = r;
+          buf[dOff + 1] = g;
+          buf[dOff + 2] = b;
+          buf[dOff + 3] = 255;
+          const lum = (r * 77 + g * 150 + b * 29) >> 8;
+          grayBuf[y * patchSize + x] = lum;
+          if (lum < minLum) minLum = lum;
+          if (lum > maxLum) maxLum = lum;
+        } else {
+          buf[dOff] = 255;
+          buf[dOff + 1] = 255;
+          buf[dOff + 2] = 255;
+          buf[dOff + 3] = 255;
+          grayBuf[y * patchSize + x] = 255;
+        }
+      }
+    }
+
+    const directRes = global.jsQR(buf, patchSize, patchSize, { inversionAttempts: 'attemptBoth' });
+    if (directRes && directRes.data) {
+      const parsed = parseTeamQrText(directRes.data);
+      if (parsed) return parsed;
+    }
+
+    const range = maxLum - minLum;
+    if (range > 25) {
+      const stretched = new Uint8ClampedArray(patchSize * patchSize * 4);
+      for (let i = 0; i < patchSize * patchSize; i += 1) {
+        const val = Math.max(0, Math.min(255, Math.round(((grayBuf[i] - minLum) * 255) / range)));
+        const off = i * 4;
+        stretched[off] = val;
+        stretched[off + 1] = val;
+        stretched[off + 2] = val;
+        stretched[off + 3] = 255;
+      }
+      const stretchedRes = global.jsQR(stretched, patchSize, patchSize, { inversionAttempts: 'attemptBoth' });
+      if (stretchedRes && stretchedRes.data) {
+        const parsed = parseTeamQrText(stretchedRes.data);
+        if (parsed) return parsed;
+      }
     }
     return null;
   }
@@ -649,6 +727,11 @@
     }
 
     if (!corners) {
+      let fallbackQrId = null;
+      if (typeof global.jsQR === 'function') {
+        const rawQr = global.jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+        if (rawQr && rawQr.data) fallbackQrId = parseTeamQrText(rawQr.data);
+      }
       return {
         ok: false,
         message: 'ไม่พบจุดมาร์ก 4 มุมครบทั้ง 4 จุด กรุณาจัดกระดาษให้อยู่ในกรอบแสงสว่างเพียงพอ หรือปรับมุมทั้ง 4 จุดด้วยตนเอง',
@@ -659,7 +742,7 @@
         questions: [],
         flaggedIndices: [],
         answeredCount: 0,
-        detectedTeamId: null,
+        detectedTeamId: fallbackQrId,
         warpedPreviewDataUrl: null,
       };
     }
@@ -841,6 +924,15 @@
             detectedTeamId = parseTeamQrText(qrRes.data);
           }
         }
+        if (!detectedTeamId) {
+          detectedTeamId = decodeTeamQrFromHighResPatch(srcData, w, h, H, layout.qrBoxMm);
+        }
+        if (!detectedTeamId) {
+          const rawQr = global.jsQR(srcData, w, h, { inversionAttempts: 'attemptBoth' });
+          if (rawQr && rawQr.data) {
+            detectedTeamId = parseTeamQrText(rawQr.data);
+          }
+        }
       }
 
       const pxRadius = Math.max(4, (layout.bubbleRadiusMm / layout.spanXMm) * (outW / (1 + 2 * padU)));
@@ -901,6 +993,9 @@
     const labels = choiceStyle === 'num' ? { A: '1', B: '2', C: '3', D: '4' } : { A: 'ก', B: 'ข', C: 'ค', D: 'ง' };
     const answerKey = Array.isArray(opts.answerKey) ? opts.answerKey : [];
     const levelRegs = Array.isArray(opts.registrations) ? opts.registrations : [];
+    const allCompRegs = Array.isArray(opts.allCompRegistrations) && opts.allCompRegistrations.length > 0
+      ? opts.allCompRegistrations
+      : levelRegs;
     const getSchoolName = typeof opts.getSchoolName === 'function' ? opts.getSchoolName : function () { return '-'; };
     const judgesList = Array.isArray(opts.judges) ? opts.judges : [];
     const currentActorId = String(opts.currentActorId || '');
@@ -920,8 +1015,10 @@
     const quickCanvas = document.createElement('canvas');
     const sourceCanvas = document.createElement('canvas');
 
-    let selectedRegId = opts.initialTargetRegId || (levelRegs[0] ? levelRegs[0].id : '');
-    let claimedRegIdByScanner = opts.initialTargetRegId || '';
+    let activeLockedTargetId = opts.initialTargetRegId || null;
+    let selectedRegId = activeLockedTargetId || '';
+    let claimedRegIdByScanner = activeLockedTargetId || '';
+    let teamDetectNotice = null;
     let stage = 'capture';
     let reviewTab = 'warped';
     let sourceImageDataUrl = null;
@@ -992,35 +1089,68 @@
     }
 
     function buildLiveBannerInnerHtml() {
+      const detectBannerParts = [];
+      if (teamDetectNotice && teamDetectNotice.kind === 'wrong_level') {
+        detectBannerParts.push(
+          '<div style="padding:8px 14px;background:#fff1f2;border-bottom:1px solid #fecdd3;color:#9f1239;font-size:12px;font-weight:700;">' +
+            '⚠️ QR บนกระดาษนี้เป็นของ <strong>' + escHtml(teamDetectNotice.teamLabel) + '</strong> (ระดับ <strong>' + escHtml(teamDetectNotice.actualLevel) + '</strong>) ไม่ตรงกับระดับ <strong>' + escHtml(level) + '</strong> ที่เปิดสแกนอยู่' +
+          '</div>'
+        );
+      } else if (teamDetectNotice && teamDetectNotice.kind === 'mismatch_locked') {
+        detectBannerParts.push(
+          '<div style="padding:8px 14px;background:#fffbeb;border-bottom:1px solid #fde68a;color:#78350f;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+            '<span>⚠️ คำเตือน: QR บนกระดาษเป็นของ <strong>' + escHtml(teamDetectNotice.teamLabel) + '</strong> ไม่ตรงกับทีมที่เลือกตรวจอยู่</span>' +
+            '<button type="button" class="btn btn-amber btn-xs" id="btnOmrSwitchToQrTeam">สลับไปทีมตาม QR (' + escHtml(teamDetectNotice.teamLabel) + ')</button>' +
+          '</div>'
+        );
+      } else if (teamDetectNotice && teamDetectNotice.kind === 'not_found_qr' && stage === 'review' && !selectedRegId) {
+        detectBannerParts.push(
+          '<div style="padding:8px 14px;background:#fffbeb;border-bottom:1px solid #fde68a;color:#92400e;font-size:12px;font-weight:700;">' +
+            '⚠️ ไม่พบ QR ทีมบนกระดาษใบนี้ (อาจเป็นกระดาษคำตอบเปล่า หรือมุม QR ไม่ชัด) — กรุณาเลือกทีมจากช่อง "ทีมที่ตรวจ" ด้านบน' +
+          '</div>'
+        );
+      }
+
       const info = getTeamLiveStatus(selectedRegId);
       if (info.isClaimedByOther) {
         const modeTxt = info.claim.mode === 'scan' ? 'สแกน OMR' : (info.claim.mode === 'manual' ? 'กรอกคะแนน' : 'คีย์คำตอบ');
-        return '<div style="padding:8px 14px;background:#fff1f2;border-bottom:1px solid #fecdd3;color:#9f1239;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-          '<span>⚠️ ขณะนี้ <strong>&quot;' + escHtml(info.claim.judgeName || 'กรรมการท่านอื่น') + '&quot;</strong> กำลังตรวจทีมนี้อยู่ (' + escHtml(modeTxt) + ')</span>' +
-          '<span style="font-size:11px;font-weight:600;color:#be123c;">ระบบจะแจ้งเตือนยืนยันก่อนบันทึกทับ</span>' +
-        '</div>';
+        detectBannerParts.push(
+          '<div style="padding:8px 14px;background:#fff1f2;border-bottom:1px solid #fecdd3;color:#9f1239;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+            '<span>⚠️ ขณะนี้ <strong>&quot;' + escHtml(info.claim.judgeName || 'กรรมการท่านอื่น') + '&quot;</strong> กำลังตรวจทีมนี้อยู่ (' + escHtml(modeTxt) + ')</span>' +
+            '<span style="font-size:11px;font-weight:600;color:#be123c;">ระบบจะแจ้งเตือนยืนยันก่อนบันทึกทับ</span>' +
+          '</div>'
+        );
+      } else if (info.isGradedByOther) {
+        detectBannerParts.push(
+          '<div style="padding:8px 14px;background:#fffbeb;border-bottom:1px solid #fde68a;color:#92400e;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+            '<span>ℹ️ ทีมนี้ถูกตรวจและบันทึกคะแนนแล้ว โดย <strong>&quot;' + escHtml(info.graderLabel || '-') + '&quot;</strong> (' + info.savedScoreVal.toFixed(2) + ' คะแนน)</span>' +
+            '<span style="font-size:11px;font-weight:600;">หากนำเข้า/บันทึกใหม่ ระบบจะถามยืนยันก่อนทับ</span>' +
+          '</div>'
+        );
+      } else if (info.isGradedByMe) {
+        detectBannerParts.push(
+          '<div style="padding:8px 14px;background:#ecfdf5;border-bottom:1px solid #a7f3d0;color:#065f46;font-size:12px;font-weight:700;">' +
+            '✓ คุณได้ตรวจทีมนี้แล้ว (' + info.savedScoreVal.toFixed(2) + ' คะแนน) — สามารถสแกนตรวจซ้ำเพื่ออัปเดตได้' +
+          '</div>'
+        );
+      } else if (info.isClaimedByMe) {
+        detectBannerParts.push(
+          '<div style="padding:8px 14px;background:#f0f9ff;border-bottom:1px solid #bae6fd;color:#0369a1;font-size:12px;font-weight:700;">' +
+            '● กำลังตรวจโดยคุณ — ระบบแจ้งสถานะให้กรรมการท่านอื่นเห็นแบบเรียลไทม์แล้ว' +
+          '</div>'
+        );
       }
-      if (info.isGradedByOther) {
-        return '<div style="padding:8px 14px;background:#fffbeb;border-bottom:1px solid #fde68a;color:#92400e;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
-          '<span>ℹ️ ทีมนี้ถูกตรวจและบันทึกคะแนนแล้ว โดย <strong>&quot;' + escHtml(info.graderLabel || '-') + '&quot;</strong> (' + info.savedScoreVal.toFixed(2) + ' คะแนน)</span>' +
-          '<span style="font-size:11px;font-weight:600;">หากนำเข้า/บันทึกใหม่ ระบบจะถามยืนยันก่อนทับ</span>' +
-        '</div>';
-      }
-      if (info.isGradedByMe) {
-        return '<div style="padding:8px 14px;background:#ecfdf5;border-bottom:1px solid #a7f3d0;color:#065f46;font-size:12px;font-weight:700;">' +
-          '✓ คุณได้ตรวจทีมนี้แล้ว (' + info.savedScoreVal.toFixed(2) + ' คะแนน) — สามารถสแกนตรวจซ้ำเพื่ออัปเดตได้' +
-        '</div>';
-      }
-      if (info.isClaimedByMe) {
-        return '<div style="padding:8px 14px;background:#f0f9ff;border-bottom:1px solid #bae6fd;color:#0369a1;font-size:12px;font-weight:700;">' +
-          '● กำลังตรวจโดยคุณ — ระบบแจ้งสถานะให้กรรมการท่านอื่นเห็นแบบเรียลไทม์แล้ว' +
-        '</div>';
-      }
-      return '';
+      return detectBannerParts.join('');
     }
 
     function notifyTeamFocus(regId) {
-      if (!regId) return;
+      if (!regId) {
+        if (claimedRegIdByScanner && typeof opts.onTeamBlurRelease === 'function') {
+          opts.onTeamBlurRelease(claimedRegIdByScanner);
+        }
+        claimedRegIdByScanner = '';
+        return;
+      }
       if (claimedRegIdByScanner && claimedRegIdByScanner !== regId && typeof opts.onTeamBlurRelease === 'function') {
         opts.onTeamBlurRelease(claimedRegIdByScanner);
       }
@@ -1030,14 +1160,31 @@
       }
     }
 
+    function bindLiveBannerButtons() {
+      const switchBtn = document.getElementById('btnOmrSwitchToQrTeam');
+      if (switchBtn && teamDetectNotice && teamDetectNotice.kind === 'mismatch_locked') {
+        switchBtn.onclick = function () {
+          const targetId = teamDetectNotice.scannedRegId;
+          const label = teamDetectNotice.teamLabel;
+          activeLockedTargetId = null;
+          selectedRegId = targetId;
+          pendingApplyConfirm = null;
+          teamDetectNotice = { kind: 'auto', teamLabel: label };
+          notifyTeamFocus(targetId);
+          renderModal();
+        };
+      }
+    }
+
     function updateLiveStatusInPlace() {
       const sel = document.getElementById('omrTeamSelect');
       if (sel && levelRegs.length > 0) {
         const curVal = sel.value;
-        Array.prototype.forEach.call(sel.options, function (optEl, idx) {
-          const r = levelRegs[idx];
-          if (r && optEl.value === r.id) {
-            optEl.textContent = buildTeamOptionText(r, idx);
+        Array.prototype.forEach.call(sel.options, function (optEl) {
+          if (!optEl.value) return;
+          const rIdx = levelRegs.findIndex(function (item) { return item.id === optEl.value; });
+          if (rIdx !== -1) {
+            optEl.textContent = buildTeamOptionText(levelRegs[rIdx], rIdx);
           }
         });
         sel.value = curVal;
@@ -1045,6 +1192,7 @@
       const bannerEl = document.getElementById('omrLiveClaimBanner');
       if (bannerEl) {
         bannerEl.innerHTML = buildLiveBannerInnerHtml();
+        bindLiveBannerButtons();
       }
     }
 
@@ -1237,9 +1385,33 @@
         activeCornerIdx = 0;
         reviewTab = 'corners';
       }
-      if (res.detectedTeamId && !opts.initialTargetRegId) {
-        const found = levelRegs.find(function (r) { return r.id === res.detectedTeamId; });
-        if (found) selectedRegId = found.id;
+      if (res.detectedTeamId) {
+        const foundInLevel = levelRegs.find(function (r) { return r.id === res.detectedTeamId; });
+        const foundOtherLevel = !foundInLevel
+          ? allCompRegs.find(function (r) { return r.id === res.detectedTeamId && String(r.level || '').trim() !== String(level || '').trim(); })
+          : null;
+        if (!activeLockedTargetId) {
+          if (foundInLevel) {
+            selectedRegId = foundInLevel.id;
+            teamDetectNotice = { kind: 'auto', teamLabel: getSchoolName(foundInLevel.schoolId) };
+          } else if (foundOtherLevel) {
+            teamDetectNotice = { kind: 'wrong_level', teamLabel: getSchoolName(foundOtherLevel.schoolId), actualLevel: foundOtherLevel.level || '-' };
+          } else {
+            teamDetectNotice = !selectedRegId ? { kind: 'not_found_qr' } : null;
+          }
+        } else {
+          if (foundInLevel && foundInLevel.id === activeLockedTargetId) {
+            teamDetectNotice = { kind: 'auto', teamLabel: getSchoolName(foundInLevel.schoolId) };
+          } else if (foundInLevel && foundInLevel.id !== activeLockedTargetId) {
+            teamDetectNotice = { kind: 'mismatch_locked', scannedRegId: foundInLevel.id, teamLabel: getSchoolName(foundInLevel.schoolId) };
+          } else if (foundOtherLevel) {
+            teamDetectNotice = { kind: 'wrong_level', teamLabel: getSchoolName(foundOtherLevel.schoolId), actualLevel: foundOtherLevel.level || '-' };
+          } else {
+            teamDetectNotice = null;
+          }
+        }
+      } else {
+        teamDetectNotice = (!activeLockedTargetId && !selectedRegId) ? { kind: 'not_found_qr' } : null;
       }
       pendingApplyConfirm = null;
       stage = 'review';
@@ -1285,7 +1457,10 @@
       const sum = computePreviewSummary();
       const teamOptionsHtml = levelRegs.length === 0
         ? '<option value="">ไม่มีทีมในระดับนี้</option>'
-        : levelRegs.map(function (r, idx) {
+        : (!activeLockedTargetId
+            ? '<option value=""' + (!selectedRegId ? ' selected' : '') + '>-- อ่าน QR ทีมอัตโนมัติหลังสแกน / หรือเลือกทีม --</option>'
+            : '') +
+          levelRegs.map(function (r, idx) {
             return '<option value="' + escHtml(r.id) + '"' + (selectedRegId === r.id ? ' selected' : '') + '>' + escHtml(buildTeamOptionText(r, idx)) + '</option>';
           }).join('');
 
@@ -1322,9 +1497,9 @@
             '<div class="card-compact stack-sm" style="background:#f0f9ff;border-color:#bae6fd;font-size:12.5px;">' +
               '<strong style="color:#0c4a6e;">✨ คำแนะนำเพื่อความแม่นยำสูงสุด</strong>' +
               '<ul style="margin:0;padding-left:18px;line-height:1.65;color:#334155;">' +
-                '<li>ใช้กระดาษคำตอบที่พิมพ์จากปุ่ม <strong>"พิมพ์กระดาษคำตอบเปล่า"</strong> ซึ่งมีจุดมาร์กสีดำ 4 มุม</li>' +
-                '<li>ให้ผู้เข้าแข่งขันฝนวงกลมให้ทึบด้วยปากกาสีเข้มหรือดินสอ 2B</li>' +
-                '<li>วางกระดาษบนพื้นเรียบ แสงสว่างสม่ำเสมอ ไม่ให้เกิดเงาบังจุดมาร์ก</li>' +
+                '<li>ใช้กระดาษคำตอบที่สั่งพิมพ์เป็นชุดทีม (มี <strong>QR ทีม</strong> มุมขวาบน) เพื่อให้ระบบสแกนแล้ว<strong>เลือกทีมให้อัตโนมัติทันที</strong> โดยไม่ต้องเลือกทีมก่อน (หรือใช้กระดาษคำตอบเปล่าแล้วค่อยเลือกทีมภายหลังได้)</li>' +
+                '<li>ให้ผู้เข้าแข่งขันฝนวงกลมให้ทึบด้วยปากกาสีเข้มหรือดินสอ 2B และอย่าขีดทับจุดมาร์กสีดำ 4 มุม</li>' +
+                '<li>วางกระดาษบนพื้นเรียบ แสงสว่างสม่ำเสมอ ไม่ให้เกิดเงาบังจุดมาร์ก QR ทีม หรือตัวเลือก</li>' +
                 '<li>หากกล้องสดในเบราว์เซอร์ไม่คม สามารถกดปุ่ม <strong>"ถ่ายด้วยแอปกล้องมือถือ"</strong> เพื่อถ่ายภาพความละเอียดสูงได้ทันที</li>' +
               '</ul>' +
             '</div>' +
@@ -1461,7 +1636,11 @@
                 '<strong style="font-size:12.5px;">ทีมที่ตรวจ:</strong>' +
                 '<select class="select" id="omrTeamSelect" style="flex:1;min-width:220px;">' + teamOptionsHtml + '</select>' +
               '</div>' +
-              (scanResult && scanResult.detectedTeamId ? '<span class="badge badge-emerald">✓ อ่าน QR ทีมจากกระดาษตรงอัตโนมัติ</span>' : '') +
+              (teamDetectNotice && teamDetectNotice.kind === 'auto'
+                ? '<span class="badge badge-emerald">✓ อ่าน QR ทีมอัตโนมัติ: ' + escHtml(teamDetectNotice.teamLabel) + '</span>'
+                : (stage === 'capture' && !selectedRegId && !activeLockedTargetId
+                    ? '<span class="badge badge-sky">สแกนได้เลย ระบบอ่านทีมจาก QR อัตโนมัติ</span>'
+                    : '')) +
             '</div>' +
             '<div id="omrLiveClaimBanner" style="flex-shrink:0;">' + buildLiveBannerInnerHtml() + '</div>' +
             '<input type="file" id="omrNativeCamInput" accept="image/*" capture="environment" style="display:none;" />' +
@@ -1483,7 +1662,8 @@
               (stage === 'review'
                 ? '<button type="button" class="btn btn-outline btn-sm" id="btnOmrRescan">📷 สแกน / เลือกภาพใหม่</button>'
                 : '<span style="font-size:11.5px;color:#64748b;">รองรับทั้งการสแกนจากกล้องสดและภาพถ่ายจากกล้องมือถือ</span>') +
-              '<div class="row-wrap">' +
+              '<div class="row-wrap" style="align-items:center;">' +
+                ((stage === 'review' && !selectedRegId) ? '<span style="font-size:12px;font-weight:700;color:#b45309;">กรุณาเลือก "ทีมที่ตรวจ" ด้านบนเพื่อบันทึกคะแนน</span>' : '') +
                 '<button type="button" class="btn btn-outline btn-sm" id="btnOmrCloseBtn">ปิด</button>' +
                 (stage === 'review' && selectedRegId
                   ? '<button type="button" class="btn btn-sky btn-sm" id="btnOmrApplyOnly">นำคำตอบลงตาราง (ตรวจสอบต่อ)</button>' +
@@ -1497,11 +1677,19 @@
       document.getElementById('dharmaOmrBackdrop').onclick = function (e) { if (e.target.id === 'dharmaOmrBackdrop') cleanupAndClose(); };
       document.getElementById('btnOmrCloseX').onclick = cleanupAndClose;
       document.getElementById('btnOmrCloseBtn').onclick = cleanupAndClose;
+      bindLiveBannerButtons();
       document.getElementById('omrTeamSelect').onchange = function (e) {
         selectedRegId = e.target.value;
         pendingApplyConfirm = null;
-        if (selectedRegId) notifyTeamFocus(selectedRegId);
-        updateLiveStatusInPlace();
+        if (selectedRegId && teamDetectNotice && teamDetectNotice.kind === 'not_found_qr') {
+          teamDetectNotice = null;
+        }
+        notifyTeamFocus(selectedRegId);
+        if (stage === 'review') {
+          renderModal();
+        } else {
+          updateLiveStatusInPlace();
+        }
       };
 
       function handleFileSelected(e) {
@@ -1607,6 +1795,12 @@
           document.getElementById('btnOmrRescan').onclick = function () {
             stage = 'capture';
             scanResult = null;
+            teamDetectNotice = null;
+            pendingApplyConfirm = null;
+            if (!activeLockedTargetId && selectedRegId) {
+              selectedRegId = '';
+              notifyTeamFocus('');
+            }
             void startCamera();
           };
         }

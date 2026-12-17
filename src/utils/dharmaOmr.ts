@@ -327,6 +327,9 @@ export function parseDharmaTeamQrPayload(rawText: string): string | null {
   if (txt.startsWith('TEAM:')) {
     return txt.slice('TEAM:'.length).trim() || null;
   }
+  if (/^MAKHA70:REG:/i.test(txt)) {
+    return txt.slice('MAKHA70:REG:'.length).trim() || null;
+  }
   const fromCheckin = parseTeamQrPayload(txt);
   if (fromCheckin && fromCheckin !== txt) {
     return fromCheckin;
@@ -336,6 +339,88 @@ export function parseDharmaTeamQrPayload(rawText: string): string | null {
     if (parsed && typeof parsed.regId === 'string') return parsed.regId.trim() || null;
   } catch {
     // ignore
+  }
+  return null;
+}
+
+function decodeTeamQrFromHighResPatch(
+  srcData: Uint8ClampedArray,
+  w: number,
+  h: number,
+  H: number[],
+  qrBoxMm: { uMin: number; vMin: number; uMax: number; vMax: number }
+): string | null {
+  const patchSize = 240;
+  const buf = new Uint8ClampedArray(patchSize * patchSize * 4);
+  const grayBuf = new Uint8ClampedArray(patchSize * patchSize);
+  let minLum = 255;
+  let maxLum = 0;
+
+  const uSpan = qrBoxMm.uMax - qrBoxMm.uMin;
+  const vSpan = qrBoxMm.vMax - qrBoxMm.vMin;
+
+  for (let y = 0; y < patchSize; y += 1) {
+    const v = qrBoxMm.vMin + (y / (patchSize - 1)) * vSpan;
+    for (let x = 0; x < patchSize; x += 1) {
+      const u = qrBoxMm.uMin + (x / (patchSize - 1)) * uSpan;
+      const pt = projectPoint(H, u, v);
+      const dOff = (y * patchSize + x) * 4;
+      if (pt.x >= 0 && pt.x < w - 1 && pt.y >= 0 && pt.y < h - 1) {
+        const x0 = Math.floor(pt.x);
+        const y0 = Math.floor(pt.y);
+        const fx = pt.x - x0;
+        const fy = pt.y - y0;
+        const i00 = (y0 * w + x0) * 4;
+        const i10 = i00 + 4;
+        const i01 = i00 + w * 4;
+        const i11 = i01 + 4;
+        const w00 = (1 - fx) * (1 - fy);
+        const w10 = fx * (1 - fy);
+        const w01 = (1 - fx) * fy;
+        const w11 = fx * fy;
+        const r = Math.round(srcData[i00] * w00 + srcData[i10] * w10 + srcData[i01] * w01 + srcData[i11] * w11);
+        const g = Math.round(srcData[i00 + 1] * w00 + srcData[i10 + 1] * w10 + srcData[i01 + 1] * w01 + srcData[i11 + 1] * w11);
+        const b = Math.round(srcData[i00 + 2] * w00 + srcData[i10 + 2] * w10 + srcData[i01 + 2] * w01 + srcData[i11 + 2] * w11);
+        buf[dOff] = r;
+        buf[dOff + 1] = g;
+        buf[dOff + 2] = b;
+        buf[dOff + 3] = 255;
+        const lum = (r * 77 + g * 150 + b * 29) >> 8;
+        grayBuf[y * patchSize + x] = lum;
+        if (lum < minLum) minLum = lum;
+        if (lum > maxLum) maxLum = lum;
+      } else {
+        buf[dOff] = 255;
+        buf[dOff + 1] = 255;
+        buf[dOff + 2] = 255;
+        buf[dOff + 3] = 255;
+        grayBuf[y * patchSize + x] = 255;
+      }
+    }
+  }
+
+  const directRes = jsQR(buf, patchSize, patchSize, { inversionAttempts: 'attemptBoth' });
+  if (directRes?.data) {
+    const parsed = parseDharmaTeamQrPayload(directRes.data);
+    if (parsed) return parsed;
+  }
+
+  const range = maxLum - minLum;
+  if (range > 25) {
+    const stretched = new Uint8ClampedArray(patchSize * patchSize * 4);
+    for (let i = 0; i < patchSize * patchSize; i += 1) {
+      const v = Math.max(0, Math.min(255, Math.round(((grayBuf[i] - minLum) * 255) / range)));
+      const off = i * 4;
+      stretched[off] = v;
+      stretched[off + 1] = v;
+      stretched[off + 2] = v;
+      stretched[off + 3] = 255;
+    }
+    const stretchedRes = jsQR(stretched, patchSize, patchSize, { inversionAttempts: 'attemptBoth' });
+    if (stretchedRes?.data) {
+      const parsed = parseDharmaTeamQrPayload(stretchedRes.data);
+      if (parsed) return parsed;
+    }
   }
   return null;
 }
@@ -808,6 +893,11 @@ export function scanDharmaOmrCanvas(
   }
 
   if (!corners) {
+    let fallbackQrId: string | null = null;
+    const rawQr = jsQR(imgData.data, w, h, { inversionAttempts: 'attemptBoth' });
+    if (rawQr?.data) {
+      fallbackQrId = parseDharmaTeamQrPayload(rawQr.data);
+    }
     return {
       ok: false,
       message: 'ไม่พบจุดมาร์ก 4 มุมครบทั้ง 4 จุด กรุณาจัดกระดาษให้อยู่ในกรอบแสงสว่างเพียงพอ หรือปรับมุมทั้ง 4 จุดด้วยตนเอง',
@@ -818,7 +908,7 @@ export function scanDharmaOmrCanvas(
       questions: [],
       flaggedIndices: [],
       answeredCount: 0,
-      detectedTeamId: null,
+      detectedTeamId: fallbackQrId,
       warpedPreviewDataUrl: null
     };
   }
@@ -1005,6 +1095,15 @@ export function scanDharmaOmrCanvas(
       const qrRes = jsQR(qrImg.data, qw, qh, { inversionAttempts: 'attemptBoth' });
       if (qrRes?.data) {
         detectedTeamId = parseDharmaTeamQrPayload(qrRes.data);
+      }
+    }
+    if (!detectedTeamId) {
+      detectedTeamId = decodeTeamQrFromHighResPatch(srcData, w, h, H, layout.qrBoxMm);
+    }
+    if (!detectedTeamId) {
+      const rawQr = jsQR(srcData, w, h, { inversionAttempts: 'attemptBoth' });
+      if (rawQr?.data) {
+        detectedTeamId = parseDharmaTeamQrPayload(rawQr.data);
       }
     }
 

@@ -218,6 +218,7 @@ const MANAGER_ALLOWED_MENUS = [
   'schedule',
   'documents',
   'results',
+  'school-reg-summary',
   'judge-card',
   'judge-cert',
   'competition-checkin',
@@ -3316,6 +3317,9 @@ export default function App() {
   const [regSummaryStatusFilter, setRegSummaryStatusFilter] = useState<'all' | 'has_pending' | 'complete' | 'empty'>('all');
   const [regSummarySearch, setRegSummarySearch] = useState<string>('');
   const [regSummaryInspectTarget, setRegSummaryInspectTarget] = useState<{ compId: string; level: string } | null>(null);
+  const [schoolRegSummarySearch, setSchoolRegSummarySearch] = useState<string>('');
+  const [schoolRegSummaryCompFilter, setSchoolRegSummaryCompFilter] = useState<string>('all');
+  const [schoolRegSummaryStatusFilter, setSchoolRegSummaryStatusFilter] = useState<'registered' | 'all' | 'unregistered'>('registered');
   const [compManageRegMode, setCompManageRegMode] = useState<'team' | 'school'>('team');
   const [compManageCheckinFilter, setCompManageCheckinFilter] = useState<'all' | 'checked_in' | 'pending' | 'absent'>('all');
   const [compManageCheckinSearch, setCompManageCheckinSearch] = useState<string>('');
@@ -5622,6 +5626,7 @@ export default function App() {
       { id: 'school-results', baseLabel: 'ผลคะแนนของโรงเรียน', icon: Trophy, roles: ['admin', 'school'] },
       { id: 'school-settings', baseLabel: 'ตั้งค่าข้อมูลโรงเรียน', icon: Settings, roles: ['school'] },
       { id: 'results', baseLabel: 'ประกาศผลคะแนน', icon: Trophy, roles: ['guest', 'admin', 'manager', 'judge'] },
+      { id: 'school-reg-summary', baseLabel: 'สรุปการสมัครแต่ละโรงเรียน', icon: School, roles: ['admin', 'manager'] },
       { id: 'competition-checkin', baseLabel: 'ลงทะเบียนเข้าร่วมแข่งขัน', icon: ClipboardCheck, roles: ['admin', 'manager', 'registrar'] },
       { id: 'trophy-checkin', baseLabel: 'ลงทะเบียนเข้ารับโล่รางวัล', icon: Award, roles: ['admin', 'manager', 'registrar'] },
       { id: 'score-entry', baseLabel: 'บันทึกผลคะแนนการแข่งขัน', icon: Edit3, roles: ['admin', 'manager'] },
@@ -5760,6 +5765,7 @@ export default function App() {
         'register',
         'by-school',
         'by-activity',
+        'school-reg-summary',
         'student-card',
         'coach-card',
         'judge-card',
@@ -5768,6 +5774,7 @@ export default function App() {
         'school-results',
         'results',
         'competition-checkin',
+        'trophy-checkin',
         'score-entry',
         'admin-competition-manage',
         'admin-manage',
@@ -11414,59 +11421,32 @@ export default function App() {
                 return (
                   <div
                     key={meta.key}
-                    className={`rounded-2xl border p-3 flex flex-col justify-between gap-2.5 transition ${
+                    className={`rounded-2xl border p-3 space-y-2 transition ${
                       hasFile
                         ? 'border-emerald-200/80 bg-gradient-to-br from-emerald-50/50 via-white to-sky-50/40'
                         : 'border-slate-200 bg-slate-50/70'
                     }`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="text-xs font-extrabold text-slate-800 truncate">{meta.title}</span>
-                        <span
-                          className={`shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
-                            hasFile ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'
-                          }`}
-                        >
-                          {hasFile ? 'พร้อม' : 'รอไฟล์'}
-                        </span>
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-extrabold text-slate-800 truncate">{meta.title}</span>
+                      <span
+                        className={`shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                          hasFile ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500'
+                        }`}
+                      >
+                        {hasFile ? 'พร้อม' : 'รอไฟล์'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div className="rounded-xl bg-white border border-emerald-100 px-2 py-1.5 text-center">
+                        <div className="text-[10px] font-semibold text-slate-500">ดาวน์โหลด</div>
+                        <div className="text-sm font-extrabold text-emerald-700 tabular-nums">{dlCount.toLocaleString()}</div>
                       </div>
-                      <div className="grid grid-cols-2 gap-1.5 pt-1">
-                        <div className="rounded-xl bg-white border border-emerald-100 px-2 py-1.5 text-center">
-                          <div className="text-[10px] font-semibold text-slate-500">ดาวน์โหลด</div>
-                          <div className="text-sm font-extrabold text-emerald-700 tabular-nums">{dlCount.toLocaleString()}</div>
-                        </div>
-                        <div className="rounded-xl bg-white border border-sky-100 px-2 py-1.5 text-center">
-                          <div className="text-[10px] font-semibold text-slate-500">ดูตัวอย่าง</div>
-                          <div className="text-sm font-extrabold text-sky-700 tabular-nums">{pvCount.toLocaleString()}</div>
-                        </div>
+                      <div className="rounded-xl bg-white border border-sky-100 px-2 py-1.5 text-center">
+                        <div className="text-[10px] font-semibold text-slate-500">ดูตัวอย่าง</div>
+                        <div className="text-sm font-extrabold text-sky-700 tabular-nums">{pvCount.toLocaleString()}</div>
                       </div>
                     </div>
-                    {hasFile ? (
-                      <div className="grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => openDocumentPreview(meta.key)}
-                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold py-1.5 px-2 transition cursor-pointer"
-                        >
-                          <Eye className="w-3 h-3" />
-                          <span>ดูตัวอย่าง</span>
-                        </button>
-                        <a
-                          href={getDocumentEndpoint(meta.key, true)}
-                          download={doc.fileName || meta.title}
-                          onClick={() => handleTrackDocumentDownloadLocal(meta.key)}
-                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold py-1.5 px-2 transition"
-                        >
-                          <Download className="w-3 h-3" />
-                          <span>โหลด</span>
-                        </a>
-                      </div>
-                    ) : (
-                      <div className="text-[10.5px] text-center text-slate-400 font-semibold py-1">
-                        ยังไม่มีไฟล์เอกสาร
-                      </div>
-                    )}
                   </div>
                 );
               })}
@@ -12079,6 +12059,483 @@ export default function App() {
             </div>
           </div>
         )}
+      </div>
+    );
+  };
+
+  const renderSchoolRegistrationSummaryPage = () => {
+    const canView = authSession.role === 'admin' || authSession.role === 'manager';
+    if (!canView) {
+      return (
+        <div className="rounded-2xl bg-white p-8 text-center border border-slate-100 space-y-3">
+          <Lock className="w-8 h-8 text-amber-500 mx-auto" />
+          <div className="font-bold text-slate-800">
+            เมนูนี้สำหรับผู้จัดการแข่งขันและผู้ดูแลระบบเท่านั้น
+          </div>
+          <button
+            type="button"
+            onClick={() => handleSelectMenu('login')}
+            className="rounded-xl bg-amber-500 text-white px-5 py-2 text-sm font-bold cursor-pointer"
+          >
+            เข้าสู่ระบบ
+          </button>
+        </div>
+      );
+    }
+
+    const compOrderMap = new Map<string, number>();
+    COMPETITIONS.forEach((c, idx) => compOrderMap.set(c.id, idx));
+
+    const queryText = schoolRegSummarySearch.trim().toLowerCase();
+
+    const allSchoolSummaries = schools
+      .slice()
+      .sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'th'))
+      .map((sch) => {
+        const allRegs = registrations
+          .filter((r) => r.schoolId === sch.id)
+          .slice()
+          .sort((a, b) => {
+            const ca = compOrderMap.get(a.competitionId) ?? 999;
+            const cb = compOrderMap.get(b.competitionId) ?? 999;
+            if (ca !== cb) return ca - cb;
+            return String(a.level || '').localeCompare(String(b.level || ''), 'th');
+          });
+
+        const matchingCompRegs =
+          schoolRegSummaryCompFilter === 'all'
+            ? allRegs
+            : allRegs.filter((r) => r.competitionId === schoolRegSummaryCompFilter);
+
+        return {
+          school: sch,
+          allRegsCount: allRegs.length,
+          regs: matchingCompRegs
+        };
+      });
+
+    const totalRegisteredSchoolsCount = allSchoolSummaries.filter((item) => item.allRegsCount > 0).length;
+    const totalUnregisteredSchoolsCount = Math.max(0, schools.length - totalRegisteredSchoolsCount);
+
+    const filteredSummaries = allSchoolSummaries.filter((item) => {
+      if (schoolRegSummaryCompFilter !== 'all') {
+        if (item.regs.length === 0) return false;
+      } else {
+        if (schoolRegSummaryStatusFilter === 'registered' && item.allRegsCount === 0) return false;
+        if (schoolRegSummaryStatusFilter === 'unregistered' && item.allRegsCount > 0) return false;
+      }
+
+      if (!queryText) return true;
+      const schName = String(item.school.name || '').toLowerCase();
+      const schCode = String(item.school.schoolCode || '').toLowerCase();
+      if (schName.includes(queryText) || schCode.includes(queryText)) {
+        return true;
+      }
+      return item.regs.some((r) => {
+        const comp = COMPETITIONS.find((c) => c.id === r.competitionId);
+        const compName = String(comp?.name || '').toLowerCase();
+        const lvl = String(r.level || '').toLowerCase();
+        return compName.includes(queryText) || lvl.includes(queryText);
+      });
+    });
+
+    const filteredTotalRegs = filteredSummaries.reduce((sum, item) => sum + item.regs.length, 0);
+
+    const handleExportSchoolSummaryCsv = () => {
+      if (filteredSummaries.length === 0) {
+        showToast('ไม่พบข้อมูลสำหรับส่งออกไฟล์', 'error');
+        return;
+      }
+      const escCsv = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`;
+      const headers = [
+        'ลำดับ',
+        'รหัสสถานศึกษา',
+        'สถานศึกษา',
+        'สรุปจำนวน (รายการ)',
+        'ลำดับกิจกรรม',
+        'รายการกิจกรรมที่สมัครแข่งขัน',
+        'ระดับ'
+      ];
+      const lines = [headers.map(escCsv).join(',')];
+
+      filteredSummaries.forEach((item, sIdx) => {
+        const sch = item.school;
+        if (item.regs.length === 0) {
+          lines.push(
+            [
+              sIdx + 1,
+              sch.schoolCode || '',
+              sch.name || '',
+              0,
+              '-',
+              'ยังไม่มีรายการสมัครแข่งขัน',
+              '-'
+            ]
+              .map(escCsv)
+              .join(',')
+          );
+          return;
+        }
+        item.regs.forEach((reg, rIdx) => {
+          const comp = COMPETITIONS.find((c) => c.id === reg.competitionId);
+          lines.push(
+            [
+              sIdx + 1,
+              sch.schoolCode || '',
+              sch.name || '',
+              item.regs.length,
+              rIdx + 1,
+              comp?.name || '-',
+              reg.level || '-'
+            ]
+              .map(escCsv)
+              .join(',')
+          );
+        });
+      });
+
+      const csvContent = `\uFEFF${lines.join('\r\n')}`;
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'school-registration-summary.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('ส่งออกสรุปการสมัครแต่ละโรงเรียน (CSV) เรียบร้อยแล้ว');
+    };
+
+    const handlePrintSchoolSummaryList = () => {
+      if (filteredSummaries.length === 0) {
+        showToast('ไม่พบข้อมูลโรงเรียนสำหรับพิมพ์สรุป', 'error');
+        return;
+      }
+      const selectedCompLabel =
+        schoolRegSummaryCompFilter === 'all'
+          ? 'ทุกกิจกรรม'
+          : COMPETITIONS.find((c) => c.id === schoolRegSummaryCompFilter)?.name || 'กิจกรรมที่เลือก';
+
+      const rowsHtml = filteredSummaries
+        .map((item, idx) => {
+          const sch = item.school;
+          if (item.regs.length === 0) {
+            return `
+              <tr>
+                <td style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;vertical-align:top;">${idx + 1}</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;">
+                  <div style="font-weight:700;color:#0f172a;">${escapeHtml(sch.name || '-')}</div>
+                  <div style="font-size:11px;color:#475569;margin-top:2px;">รหัส: ${escapeHtml(sch.schoolCode || '-')}</div>
+                </td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;vertical-align:top;color:#64748b;">ยังไม่สมัคร</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;color:#94a3b8;font-style:italic;">ยังไม่มีรายการสมัครแข่งขัน</td>
+                <td style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;vertical-align:top;color:#94a3b8;">-</td>
+              </tr>
+            `;
+          }
+          const spanCount = item.regs.length;
+          return item.regs
+            .map((reg, rIdx) => {
+              const comp = COMPETITIONS.find((c) => c.id === reg.competitionId);
+              const firstCells =
+                rIdx === 0
+                  ? `
+                    <td rowspan="${spanCount}" style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;vertical-align:top;width:36px;">${idx + 1}</td>
+                    <td rowspan="${spanCount}" style="padding:7px 8px;border:1px solid #cbd5e1;vertical-align:top;width:210px;">
+                      <div style="font-weight:700;color:#0f172a;">${escapeHtml(sch.name || '-')}</div>
+                      <div style="font-size:11px;color:#475569;margin-top:2px;">รหัส: ${escapeHtml(sch.schoolCode || '-')}</div>
+                    </td>
+                    <td rowspan="${spanCount}" style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;vertical-align:top;width:82px;font-weight:700;color:#0f172a;">
+                      ${item.regs.length} รายการ
+                    </td>
+                  `
+                  : '';
+              return `
+                <tr>
+                  ${firstCells}
+                  <td style="padding:6px 8px;border:1px solid #cbd5e1;vertical-align:top;color:#0f172a;">
+                    <strong>${rIdx + 1}.</strong> ${escapeHtml(comp?.name || '-')}
+                  </td>
+                  <td style="padding:6px 8px;border:1px solid #cbd5e1;vertical-align:top;width:130px;color:#334155;">
+                    ${escapeHtml(reg.level || '-')}
+                  </td>
+                </tr>
+              `;
+            })
+            .join('');
+        })
+        .join('');
+
+      const htmlBody = `
+        <div style="width:210mm;min-height:297mm;background:#fff;padding:18px 20px;border:1px solid #e2e8f0;">
+          <div style="text-align:center;border-bottom:2px solid #d97706;padding-bottom:10px;margin-bottom:14px;">
+            <h2 style="margin:0;color:#78350f;font-size:18px;">สรุปการสมัครแต่ละโรงเรียน</h2>
+            <div style="font-size:13.5px;font-weight:700;margin-top:3px;color:#0f172a;">${escapeHtml(EVENT_TITLE_TH)}</div>
+            <div style="font-size:11.5px;color:#475569;margin-top:2px;">
+              กิจกรรม: ${escapeHtml(selectedCompLabel)} • จำนวน ${filteredSummaries.length} โรงเรียน • รวม ${filteredTotalRegs} รายการ
+            </div>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:12px;">
+            <thead>
+              <tr style="background:#fef3c7;color:#78350f;">
+                <th style="padding:7px 6px;border:1px solid #cbd5e1;text-align:center;width:36px;">ที่</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;width:210px;">สถานศึกษา</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:center;width:82px;">สรุปจำนวน</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;">รายการกิจกรรมที่สมัครแข่งขัน</th>
+                <th style="padding:7px 8px;border:1px solid #cbd5e1;text-align:left;width:130px;">ระดับ</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+
+      const res = openPrintableDocument('สรุปการสมัครแต่ละโรงเรียน', htmlBody, 'A4 portrait');
+      showToast(res.message, res.ok ? 'success' : 'error');
+    };
+
+    return (
+      <div className="space-y-5">
+        {/* Header Card */}
+        <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-bold text-slate-800 flex items-center gap-2.5">
+              <School className="w-6 h-6 text-amber-600 shrink-0" />
+              <span>สรุปการสมัครแต่ละโรงเรียน</span>
+            </h2>
+            <p className="text-sm text-slate-500 mt-1">
+              ตารางสรุปรายชื่อสถานศึกษา จำนวนรายการ และกิจกรรมพร้อมระดับที่สมัครแข่งขัน สำหรับผู้จัดการแข่งขันและผู้ดูแลระบบ
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportSchoolSummaryCsv}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 px-3.5 py-2 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+            >
+              <Download className="w-4 h-4 text-sky-600" />
+              <span>ส่งออก CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintSchoolSummaryList}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer"
+            >
+              <Printer className="w-4 h-4" />
+              <span>พิมพ์ตารางสรุป</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Summary KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="rounded-2xl bg-white p-4 border border-slate-200">
+            <div className="text-xs font-bold text-slate-500">โรงเรียนที่สมัครแล้ว</div>
+            <div className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
+              {totalRegisteredSchoolsCount}{' '}
+              <span className="text-xs font-semibold text-slate-500">/ {schools.length} โรงเรียน</span>
+            </div>
+            <div className="text-xs text-slate-500 mt-1 tabular-nums">
+              ยังไม่สมัคร {totalUnregisteredSchoolsCount} โรงเรียน
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-white p-4 border border-slate-200">
+            <div className="text-xs font-bold text-slate-500">สถานศึกษาที่แสดงตามตัวกรอง</div>
+            <div className="text-2xl font-extrabold text-slate-900 mt-1 tabular-nums">
+              {filteredSummaries.length}{' '}
+              <span className="text-xs font-semibold text-slate-500">โรงเรียน</span>
+            </div>
+            <div className="text-xs text-slate-500 mt-1">
+              {schoolRegSummaryCompFilter === 'all' ? 'แสดงทุกกิจกรรมที่สมัคร' : 'กรองเฉพาะกิจกรรมที่เลือก'}
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-white p-4 border border-amber-200">
+            <div className="text-xs font-bold text-amber-700">จำนวนรายการที่สมัครรวม</div>
+            <div className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">
+              {filteredTotalRegs} <span className="text-xs font-semibold text-amber-600">รายการ</span>
+            </div>
+            <div className="text-xs text-slate-500 mt-1">รวมทุกระดับในตัวกรองปัจจุบัน</div>
+          </div>
+        </div>
+
+        {/* Filters */}
+        <div className="rounded-2xl bg-white p-5 border border-slate-200 shadow-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                ค้นหาสถานศึกษา / กิจกรรม / ระดับ
+              </label>
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={schoolRegSummarySearch}
+                  onChange={(e) => setSchoolRegSummarySearch(e.target.value)}
+                  placeholder="พิมพ์ชื่อโรงเรียน รหัส กิจกรรม หรือระดับ..."
+                  className="w-full rounded-xl border border-slate-200 pl-9 pr-3 py-2 text-sm bg-slate-50 outline-none focus:border-amber-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">กรองสถานะการสมัคร</label>
+              <select
+                value={schoolRegSummaryStatusFilter}
+                onChange={(e) =>
+                  setSchoolRegSummaryStatusFilter(e.target.value as 'registered' | 'all' | 'unregistered')
+                }
+                disabled={schoolRegSummaryCompFilter !== 'all'}
+                className={`w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500 ${
+                  schoolRegSummaryCompFilter !== 'all'
+                    ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                    : 'bg-slate-50 cursor-pointer'
+                }`}
+              >
+                <option value="registered">เฉพาะโรงเรียนที่สมัครแข่งขันแล้ว ({totalRegisteredSchoolsCount})</option>
+                <option value="all">ทุกโรงเรียนทั้งหมด ({schools.length})</option>
+                <option value="unregistered">เฉพาะโรงเรียนที่ยังไม่สมัคร ({totalUnregisteredSchoolsCount})</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">กรองตามกิจกรรมการแข่งขัน</label>
+              <select
+                value={schoolRegSummaryCompFilter}
+                onChange={(e) => setSchoolRegSummaryCompFilter(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-slate-50 outline-none focus:border-amber-500 cursor-pointer"
+              >
+                <option value="all">ทุกกิจกรรม ({COMPETITIONS.length} กิจกรรม)</option>
+                {COMPETITIONS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {/* School Registration Summary Data Table */}
+        <div className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+          {filteredSummaries.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <ListChecks className="w-8 h-8 text-slate-300 mx-auto" />
+              <div className="text-sm font-bold text-slate-600">ไม่พบข้อมูลโรงเรียนตามเงื่อนไขที่ค้นหา</div>
+              <div className="text-xs text-slate-400">
+                ลองเปลี่ยนคำค้นหา สถานะการสมัคร หรือเลือกดูกิจกรรมทั้งหมด
+              </div>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-700 font-bold">
+                  <tr>
+                    <th className="py-3.5 px-3 text-center w-14 border-r border-slate-200/70">ที่</th>
+                    <th className="py-3.5 px-4 min-w-[220px] border-r border-slate-200/70">สถานศึกษา</th>
+                    <th className="py-3.5 px-3 text-center w-32 whitespace-nowrap border-r border-slate-200/70">
+                      สรุปจำนวน
+                    </th>
+                    <th className="py-3.5 px-4 min-w-[280px] border-r border-slate-200/70">
+                      รายการกิจกรรมที่สมัครแข่งขัน
+                    </th>
+                    <th className="py-3.5 px-4 min-w-[160px] whitespace-nowrap">ระดับ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredSummaries.map((item, idx) => {
+                    const sch = item.school;
+                    if (item.regs.length === 0) {
+                      return (
+                        <tr key={sch.id} className="border-b border-slate-200">
+                          <td className="py-3.5 px-3 text-center font-bold text-slate-500 align-top tabular-nums border-r border-slate-200/70">
+                            {idx + 1}
+                          </td>
+                          <td className="py-3.5 px-4 align-top border-r border-slate-200/70">
+                            <div className="font-bold text-slate-900">{sch.name || '-'}</div>
+                            <div className="text-xs text-slate-500 mt-0.5">
+                              รหัส: {sch.schoolCode || '-'}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3 text-center align-top whitespace-nowrap border-r border-slate-200/70">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-500 border border-slate-200">
+                              ยังไม่สมัคร
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-xs text-slate-400 italic border-r border-slate-200/70">
+                            ยังไม่มีรายการสมัครแข่งขัน
+                          </td>
+                          <td className="py-3.5 px-4 align-top text-xs text-slate-400">-</td>
+                        </tr>
+                      );
+                    }
+
+                    const spanCount = item.regs.length;
+                    return item.regs.map((reg, rIdx) => {
+                      const comp = COMPETITIONS.find((c) => c.id === reg.competitionId);
+                      const isLastForSchool = rIdx === spanCount - 1;
+                      return (
+                        <tr
+                          key={reg.id}
+                          className={
+                            isLastForSchool
+                              ? 'border-b-2 border-slate-200 hover:bg-amber-50/20'
+                              : 'border-b border-slate-100 hover:bg-amber-50/20'
+                          }
+                        >
+                          {rIdx === 0 && (
+                            <>
+                              <td
+                                rowSpan={spanCount}
+                                className="py-3.5 px-3 text-center font-bold text-slate-500 align-top tabular-nums border-r border-slate-200/70 bg-white"
+                              >
+                                {idx + 1}
+                              </td>
+                              <td
+                                rowSpan={spanCount}
+                                className="py-3.5 px-4 align-top border-r border-slate-200/70 bg-white"
+                              >
+                                <div className="font-bold text-slate-900">{sch.name || '-'}</div>
+                                <div className="text-xs text-slate-500 mt-0.5">
+                                  รหัส: {sch.schoolCode || '-'}
+                                </div>
+                              </td>
+                              <td
+                                rowSpan={spanCount}
+                                className="py-3.5 px-3 text-center align-top whitespace-nowrap border-r border-slate-200/70 bg-white"
+                              >
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 tabular-nums">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{item.regs.length} รายการ</span>
+                                </span>
+                              </td>
+                            </>
+                          )}
+                          <td className="py-2.5 px-4 align-top font-semibold text-slate-800 border-r border-slate-200/70">
+                            <span className="text-amber-700 tabular-nums mr-1.5">{rIdx + 1}.</span>
+                            <span>{comp?.name || '-'}</span>
+                          </td>
+                          <td className="py-2.5 px-4 align-top whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                                comp?.badgeBg || 'bg-slate-50 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {reg.level || '-'}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    });
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </div>
     );
   };
@@ -26693,6 +27150,8 @@ export default function App() {
         return renderSchoolSettingsPage();
       case 'results':
         return renderResultsPage();
+      case 'school-reg-summary':
+        return renderSchoolRegistrationSummaryPage();
       case 'competition-checkin':
         return renderCompetitionCheckinPage();
       case 'trophy-checkin':
@@ -29116,8 +29575,9 @@ export default function App() {
       {/* Dhamma Quiz 4-Corner OMR Scanner Modal */}
       {dharmaOmrScannerOpen && (() => {
         const cfg = getResolvedDharmaConfig(dharmaOmrScannerOpen.level);
-        const dharmaLevelRegs = registrations.filter(
-          (r) => r.competitionId === 'comp-7' && r.level === dharmaOmrScannerOpen.level
+        const dharmaAllCompRegs = registrations.filter((r) => r.competitionId === 'comp-7');
+        const dharmaLevelRegs = dharmaAllCompRegs.filter(
+          (r) => r.level === dharmaOmrScannerOpen.level
         );
         return (
           <DharmaOmrScannerModal
@@ -29135,6 +29595,7 @@ export default function App() {
             choiceStyle={cfg.choiceStyle}
             answerKey={cfg.answerKey}
             registrations={dharmaLevelRegs}
+            allCompRegistrations={dharmaAllCompRegs}
             schools={schools}
             initialTargetRegId={dharmaOmrScannerOpen.targetRegId}
             dharmaQuizClaims={dharmaQuizClaims}
@@ -29146,8 +29607,8 @@ export default function App() {
               if (prevRegId && prevRegId !== regId && !dharmaSheetDrafts[prevRegId]?.some(Boolean)) {
                 void releaseDharmaTeam(prevRegId);
               }
+              setDharmaOmrScannerOpen((prev) => (prev ? { ...prev, targetRegId: regId || null } : prev));
               if (regId) {
-                setDharmaOmrScannerOpen((prev) => (prev ? { ...prev, targetRegId: regId } : prev));
                 void claimDharmaTeam(regId, 'scan', { silentConflict: true });
               }
             }}

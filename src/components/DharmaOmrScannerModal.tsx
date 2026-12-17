@@ -52,6 +52,7 @@ interface DharmaOmrScannerModalProps {
   choiceStyle: DharmaOmrChoiceStyle;
   answerKey: DharmaOmrChoiceCode[];
   registrations: DharmaOmrScannerRegOption[];
+  allCompRegistrations?: DharmaOmrScannerRegOption[];
   schools: DharmaOmrScannerSchoolOption[];
   initialTargetRegId?: string | null;
   dharmaQuizClaims?: Record<string, DharmaOmrLiveClaimInfo>;
@@ -68,6 +69,13 @@ interface DharmaOmrScannerModalProps {
   ) => void;
 }
 
+type OmrTeamDetectNotice =
+  | { kind: 'auto'; teamLabel: string }
+  | { kind: 'wrong_level'; teamLabel: string; actualLevel: string }
+  | { kind: 'mismatch_locked'; scannedRegId: string; teamLabel: string }
+  | { kind: 'not_found_qr' }
+  | null;
+
 const CORNER_NAMES = ['บนซ้าย (TL)', 'บนขวา (TR)', 'ล่างขวา (BR)', 'ล่างซ้าย (BL)'];
 
 export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
@@ -79,6 +87,7 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   choiceStyle,
   answerKey,
   registrations,
+  allCompRegistrations,
   schools,
   initialTargetRegId,
   dharmaQuizClaims,
@@ -99,6 +108,8 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const prevOpenRef = useRef<boolean>(false);
+  const lockedTargetRegIdRef = useRef<string | null>(null);
+  const selectedRegIdRef = useRef<string>('');
 
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [cameraState, setCameraState] = useState<'idle' | 'starting' | 'active' | 'error'>('idle');
@@ -112,6 +123,7 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   const [reviewTab, setReviewTab] = useState<'warped' | 'corners'>('warped');
   const [sourceImageDataUrl, setSourceImageDataUrl] = useState<string | null>(null);
   const [scanResult, setScanResult] = useState<OmrScanResult | null>(null);
+  const [teamDetectNotice, setTeamDetectNotice] = useState<OmrTeamDetectNotice>(null);
   const [editedAnswers, setEditedAnswers] = useState<DharmaOmrChoiceCode[]>([]);
   const [manualCorners, setManualCorners] = useState<[OmrPoint, OmrPoint, OmrPoint, OmrPoint] | null>(null);
   const [activeCornerIdx, setActiveCornerIdx] = useState<number>(0);
@@ -310,14 +322,20 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       prevOpenRef.current = false;
+      lockedTargetRegIdRef.current = null;
+      selectedRegIdRef.current = '';
       stopCamera();
       return;
     }
     if (!prevOpenRef.current) {
       prevOpenRef.current = true;
-      const initialId = initialTargetRegId || levelRegs[0]?.id || '';
+      const lockedId = initialTargetRegId || null;
+      lockedTargetRegIdRef.current = lockedId;
+      const initialId = lockedId || '';
+      selectedRegIdRef.current = initialId;
       setStage('capture');
       setScanResult(null);
+      setTeamDetectNotice(null);
       setEditedAnswers([]);
       setManualCorners(null);
       setSourceImageDataUrl(null);
@@ -327,7 +345,7 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
         onTeamFocusClaim(initialId);
       }
     }
-  }, [initialTargetRegId, isOpen, levelRegs, onTeamFocusClaim, stopCamera]);
+  }, [initialTargetRegId, isOpen, onTeamFocusClaim, stopCamera]);
 
   useEffect(() => {
     if (isOpen && stage === 'capture') {
@@ -360,21 +378,59 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
         setActiveCornerIdx(0);
         setReviewTab('corners');
       }
-      if (res.detectedTeamId && !initialTargetRegId) {
-        const found = levelRegs.find((r) => r.id === res.detectedTeamId);
-        if (found) {
-          setPendingApplyConfirm(null);
-          setSelectedRegId((prev) => {
-            if (prev !== found.id && onTeamFocusClaim) {
-              onTeamFocusClaim(found.id, prev);
+
+      const lockedId = lockedTargetRegIdRef.current;
+      const poolAll = allCompRegistrations && allCompRegistrations.length > 0 ? allCompRegistrations : registrations;
+      if (res.detectedTeamId) {
+        const foundInLevel = levelRegs.find((r) => r.id === res.detectedTeamId);
+        const foundOtherLevel = !foundInLevel
+          ? poolAll.find((r) => r.id === res.detectedTeamId && r.level !== level)
+          : undefined;
+        if (!lockedId) {
+          if (foundInLevel) {
+            const prevId = selectedRegIdRef.current;
+            selectedRegIdRef.current = foundInLevel.id;
+            setPendingApplyConfirm(null);
+            setSelectedRegId(foundInLevel.id);
+            setTeamDetectNotice({ kind: 'auto', teamLabel: getSchoolName(foundInLevel.schoolId) });
+            if (prevId !== foundInLevel.id && onTeamFocusClaim) {
+              onTeamFocusClaim(foundInLevel.id, prevId);
             }
-            return found.id;
-          });
+          } else if (foundOtherLevel) {
+            setTeamDetectNotice({
+              kind: 'wrong_level',
+              teamLabel: getSchoolName(foundOtherLevel.schoolId),
+              actualLevel: foundOtherLevel.level
+            });
+          } else {
+            setTeamDetectNotice(!selectedRegIdRef.current ? { kind: 'not_found_qr' } : null);
+          }
+        } else {
+          if (foundInLevel && foundInLevel.id === lockedId) {
+            setTeamDetectNotice({ kind: 'auto', teamLabel: getSchoolName(foundInLevel.schoolId) });
+          } else if (foundInLevel && foundInLevel.id !== lockedId) {
+            setTeamDetectNotice({
+              kind: 'mismatch_locked',
+              scannedRegId: foundInLevel.id,
+              teamLabel: getSchoolName(foundInLevel.schoolId)
+            });
+          } else if (foundOtherLevel) {
+            setTeamDetectNotice({
+              kind: 'wrong_level',
+              teamLabel: getSchoolName(foundOtherLevel.schoolId),
+              actualLevel: foundOtherLevel.level
+            });
+          } else {
+            setTeamDetectNotice(null);
+          }
         }
+      } else {
+        setTeamDetectNotice(!lockedId && !selectedRegIdRef.current ? { kind: 'not_found_qr' } : null);
       }
+
       setStage('review');
     },
-    [initialTargetRegId, levelRegs, onTeamFocusClaim, questionCount]
+    [allCompRegistrations, getSchoolName, level, levelRegs, onTeamFocusClaim, questionCount, registrations]
   );
 
   const loadDrawableIntoSourceAndScan = useCallback(
@@ -536,9 +592,13 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
                 value={selectedRegId}
                 onChange={(e) => {
                   const nextId = e.target.value;
-                  const prevId = selectedRegId;
+                  const prevId = selectedRegIdRef.current;
+                  selectedRegIdRef.current = nextId;
                   setPendingApplyConfirm(null);
                   setSelectedRegId(nextId);
+                  if (nextId && teamDetectNotice?.kind === 'not_found_qr') {
+                    setTeamDetectNotice(null);
+                  }
                   if (onTeamFocusClaim) {
                     onTeamFocusClaim(nextId, prevId);
                   }
@@ -548,32 +608,91 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
                 {levelRegs.length === 0 ? (
                   <option value="">ไม่มีทีมในระดับนี้</option>
                 ) : (
-                  levelRegs.map((r, i) => {
-                    const info = getRegLiveInfo(r.id);
-                    const tag = info.claimedByOther
-                      ? ` [กำลังตรวจโดย ${info.activeClaim?.judgeName || 'กรรมการท่านอื่น'}]`
-                      : info.isGraded
-                      ? ` [ตรวจแล้ว ${info.savedScore !== null ? info.savedScore.toFixed(2) : ''} โดย ${info.graderName || 'กรรมการ'}]`
-                      : info.claimedByMe
-                      ? ' [กำลังตรวจโดยคุณ]'
-                      : ' [รอตรวจ]';
-                    return (
-                      <option key={r.id} value={r.id}>
-                        {i + 1}. {getSchoolName(r.schoolId)} — {r.students.map((s) => s.name).join(', ')}
-                        {tag}
-                      </option>
-                    );
-                  })
+                  <>
+                    {!lockedTargetRegIdRef.current && (
+                      <option value="">-- อ่าน QR ทีมอัตโนมัติหลังสแกน / หรือเลือกทีม --</option>
+                    )}
+                    {levelRegs.map((r, i) => {
+                      const info = getRegLiveInfo(r.id);
+                      const tag = info.claimedByOther
+                        ? ` [กำลังตรวจโดย ${info.activeClaim?.judgeName || 'กรรมการท่านอื่น'}]`
+                        : info.isGraded
+                        ? ` [ตรวจแล้ว ${info.savedScore !== null ? info.savedScore.toFixed(2) : ''} โดย ${info.graderName || 'กรรมการ'}]`
+                        : info.claimedByMe
+                        ? ' [กำลังตรวจโดยคุณ]'
+                        : ' [รอตรวจ]';
+                      return (
+                        <option key={r.id} value={r.id}>
+                          {i + 1}. {getSchoolName(r.schoolId)} — {r.students.map((s) => s.name).join(', ')}
+                          {tag}
+                        </option>
+                      );
+                    })}
+                  </>
                 )}
               </select>
             </div>
-            {scanResult?.detectedTeamId && (
+            {teamDetectNotice?.kind === 'auto' && (
               <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 border border-emerald-300 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                อ่าน QR ทีมจากกระดาษตรงอัตโนมัติ
+                อ่าน QR ทีมอัตโนมัติ: {teamDetectNotice.teamLabel}
+              </span>
+            )}
+            {stage === 'capture' && !selectedRegId && !lockedTargetRegIdRef.current && (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-sky-100 border border-sky-200 px-2.5 py-1 text-[11px] font-bold text-sky-800">
+                <ScanLine className="w-3.5 h-3.5" />
+                สแกนได้เลย ระบบอ่านทีมจาก QR อัตโนมัติ
               </span>
             )}
           </div>
+
+          {teamDetectNotice?.kind === 'wrong_level' && (
+            <div className="rounded-xl bg-rose-50 border border-rose-300 px-3 py-2 text-xs font-bold text-rose-900 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>
+                QR บนกระดาษนี้เป็นของ <strong>{teamDetectNotice.teamLabel}</strong> (ระดับ <strong>{teamDetectNotice.actualLevel}</strong>) ไม่ตรงกับระดับ <strong>{level}</strong> ที่เปิดสแกนอยู่
+              </span>
+            </div>
+          )}
+
+          {teamDetectNotice?.kind === 'mismatch_locked' && (
+            <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs font-bold text-amber-950 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  คำเตือน: QR บนกระดาษเป็นของ <strong>{teamDetectNotice.teamLabel}</strong> ไม่ตรงกับทีมที่เลือกตรวจอยู่
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = teamDetectNotice.scannedRegId;
+                  const prevId = selectedRegIdRef.current;
+                  lockedTargetRegIdRef.current = null;
+                  selectedRegIdRef.current = targetId;
+                  setSelectedRegId(targetId);
+                  setPendingApplyConfirm(null);
+                  setTeamDetectNotice({ kind: 'auto', teamLabel: teamDetectNotice.teamLabel });
+                  if (onTeamFocusClaim) {
+                    onTeamFocusClaim(targetId, prevId);
+                  }
+                }}
+                className="rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-2.5 py-1 text-[11px] font-extrabold cursor-pointer"
+              >
+                สลับไปทีมตาม QR ({teamDetectNotice.teamLabel})
+              </button>
+            </div>
+          )}
+
+          {teamDetectNotice?.kind === 'not_found_qr' && stage === 'review' && !selectedRegId && (
+            <div className="rounded-xl bg-amber-50 border border-amber-300 px-3 py-2 text-xs font-bold text-amber-900 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              <span>
+                ไม่พบ QR ทีมบนกระดาษใบนี้ (อาจเป็นกระดาษคำตอบเปล่า หรือมุม QR ไม่ชัด) — กรุณาเลือกทีมจากช่อง &quot;ทีมที่ตรวจ&quot; ด้านบน
+              </span>
+            </div>
+          )}
+
           {selectedRegId && (() => {
             const selInfo = getRegLiveInfo(selectedRegId);
             if (selInfo.claimedByOther && selInfo.activeClaim) {
@@ -760,11 +879,11 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
                 </div>
                 <ul className="space-y-2 list-disc pl-4 leading-relaxed">
                   <li>
-                    ใช้กระดาษคำตอบที่สั่งพิมพ์จากปุ่ม <strong>&quot;พิมพ์กระดาษคำตอบเปล่า&quot;</strong> ซึ่งมีจุดมาร์กสีดำ 4 มุม
+                    ใช้กระดาษคำตอบที่สั่งพิมพ์เป็นชุดทีม (มี <strong>QR ทีม</strong> มุมขวาบน) เพื่อให้ระบบสแกนแล้ว<strong>เลือกทีมให้อัตโนมัติทันที</strong> โดยไม่ต้องเลือกทีมก่อน (หรือใช้กระดาษคำตอบเปล่าแล้วค่อยเลือกทีมภายหลังได้)
                   </li>
-                  <li>ให้ผู้เข้าแข่งขันฝนวงกลมให้ทึบด้วยปากกาสีเข้มหรือดินสอ 2B</li>
+                  <li>ให้ผู้เข้าแข่งขันฝนวงกลมให้ทึบด้วยปากกาสีเข้มหรือดินสอ 2B และอย่าขีดทับจุดมาร์กสีดำ 4 มุม</li>
                   <li>
-                    วางกระดาษบนพื้นเรียบ มีแสงสว่างสม่ำเสมอ ไม่ให้เกิดเงาดำบังจุดมาร์กหรือตัวเลือก
+                    วางกระดาษบนพื้นเรียบ มีแสงสว่างสม่ำเสมอ ไม่ให้เกิดเงาดำบังจุดมาร์ก QR ทีม หรือตัวเลือก
                   </li>
                   <li>
                     หากกล้องสดในเบราว์เซอร์ไม่คมพอ สามารถกดปุ่ม <strong>&quot;ถ่ายด้วยแอปกล้องมือถือ&quot;</strong> เพื่อให้มือถือโฟกัสภาพความละเอียดสูงได้ทันที
@@ -1088,7 +1207,14 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
               onClick={() => {
                 setStage('capture');
                 setScanResult(null);
+                setTeamDetectNotice(null);
                 setPendingApplyConfirm(null);
+                if (!lockedTargetRegIdRef.current && selectedRegIdRef.current) {
+                  const prevId = selectedRegIdRef.current;
+                  selectedRegIdRef.current = '';
+                  setSelectedRegId('');
+                  onTeamFocusClaim?.('', prevId);
+                }
               }}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 px-3.5 py-2 text-xs font-bold cursor-pointer"
             >
@@ -1102,6 +1228,11 @@ export const DharmaOmrScannerModal: React.FC<DharmaOmrScannerModalProps> = ({
           )}
 
           <div className="flex flex-wrap items-center gap-2">
+            {stage === 'review' && !selectedRegId && (
+              <span className="text-xs font-bold text-amber-700 px-2">
+                กรุณาเลือก &quot;ทีมที่ตรวจ&quot; ด้านบนเพื่อบันทึกคะแนน
+              </span>
+            )}
             <button
               type="button"
               onClick={onClose}
