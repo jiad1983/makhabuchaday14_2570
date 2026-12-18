@@ -3284,6 +3284,23 @@ export function createAppStoreRouter(options: {
       return;
     }
 
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      const duplicateReg = appState.registrations.find(
+        (r) =>
+          r.id !== editingId &&
+          r.schoolId === schoolId &&
+          r.competitionId === compId &&
+          r.level === level
+      );
+      if (duplicateReg) {
+        res.status(409).json({
+          ok: false,
+          error: `โรงเรียนนี้สมัครกิจกรรม "${comp.name}" ระดับ "${level}" ไปแล้ว (จำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น)`,
+        });
+        return;
+      }
+    }
+
     let removedImages: string[] = [];
     let existingReg: AppRegistration | null = null;
     let msg = '';

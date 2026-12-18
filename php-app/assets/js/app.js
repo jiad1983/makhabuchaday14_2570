@@ -5087,7 +5087,7 @@
   function renderRegister(main) {
     const role = state.authSession.role;
     if (role !== 'admin' && role !== 'manager' && role !== 'school') {
-      main.innerHTML = '<div class="card" style="text-align:center;padding:40px;"><div style="font-size:32px;">🔒</div><h3>กรุณาเข้าสู่ระบบโรงเรียน ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเพื่อลงทะเบียนแข่งขัน</h3><button type="button" class="btn btn-primary" id="btnNeedLoginReg">เข้าสู่ระบบโรงเรียน</button></div>';
+      main.innerHTML = '<div class="card" style="text-align:center;padding:40px;"><div style="font-size:32px;">🔒</div><h3>กรุณาเข้าสู่ระบบโรงเรียน และสมัครใช้งานโรงเรียนใหม่ เพื่อสมัครเข้าร่วมแข่งขัน</h3><button type="button" class="btn btn-primary" id="btnNeedLoginReg">เข้าสู่ระบบโรงเรียน</button></div>';
       document.getElementById('btnNeedLoginReg').onclick = function () { selectMenu('login-school'); };
       return;
     }
@@ -5149,12 +5149,31 @@
       '</tr>';
     }).join('');
 
+    const isAdminOrManager = role === 'admin' || role === 'manager';
+    const resolvedRegLevel = (comp.levels || []).indexOf(f.level) >= 0 ? f.level : (comp.levels[0] || '');
+    const existingInSlot = !f.editingId && targetSchoolId
+      ? state.registrations.filter(function (r) {
+          return r.schoolId === targetSchoolId && r.competitionId === comp.id && r.level === resolvedRegLevel;
+        })
+      : [];
+    const slotNoticeHtml = existingInSlot.length > 0
+      ? (isAdminOrManager
+          ? '<div style="border:1px solid #bae6fd;background:#f0f9ff;color:#0c4a6e;padding:12px 14px;border-radius:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:13px;">' +
+              '<div><strong>โรงเรียนนี้สมัครกิจกรรม "' + esc(comp.name) + '" ระดับ "' + esc(resolvedRegLevel) + '" แล้ว ' + existingInSlot.length + ' ทีม</strong> <span style="color:#0369a1;">(สิทธิ์ผู้ดูแลระบบ/ผู้จัดการแข่งขันสามารถสมัครทีมเพิ่มให้โรงเรียนนี้ได้)</span></div>' +
+              (existingInSlot.length === 1 ? '<button type="button" class="btn btn-outline btn-xs" id="btnQuickEditSlotReg">✏ แก้ไขทีมเดิม</button>' : '') +
+            '</div>'
+          : '<div style="border:1px solid #fde68a;background:#fffbeb;color:#78350f;padding:12px 14px;border-radius:12px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:13px;">' +
+              '<div><strong>โรงเรียนนี้สมัครกิจกรรม "' + esc(comp.name) + '" ระดับ "' + esc(resolvedRegLevel) + '" ไปแล้ว</strong> <span style="color:#b45309;">(บัญชีโรงเรียนจำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น)</span></div>' +
+              '<button type="button" class="btn btn-amber btn-xs" id="btnQuickEditSlotReg">✏ แก้ไขข้อมูลทีมที่สมัครไว้</button>' +
+            '</div>')
+      : '';
+
     main.innerHTML =
       '<div class="stack">' +
         '<div class="card">' +
           '<div class="row-between" style="margin-bottom:16px;">' +
             '<div><h2 style="margin:0;">📝 ' + (f.editingId ? 'แก้ไขข้อมูลการสมัครแข่งขัน' : 'ลงทะเบียนสมัครเข้าร่วมการแข่งขัน') + '</h2>' +
-            '<p style="margin:4px 0 0;font-size:13px;color:#64748b;">กรอกข้อมูลผู้เข้าแข่งขันและครูผู้ฝึกสอนให้ครบถ้วน</p></div>' +
+            '<p style="margin:4px 0 0;font-size:13px;color:#64748b;">กรอกข้อมูลผู้เข้าแข่งขันและครูผู้ฝึกสอนให้ครบถ้วน (บัญชีโรงเรียนจำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น • ผู้ดูแลระบบและผู้จัดการแข่งขันสามารถสมัครเพิ่มได้)</p></div>' +
             (f.editingId ? '<button type="button" class="btn btn-outline btn-sm" id="btnCancelRegEdit">ยกเลิกแก้ไข</button>' : '') +
           '</div>' +
           '<form id="regFormEl" class="stack">' +
@@ -5171,6 +5190,7 @@
                 comp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (l === f.level ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') +
               '</select></div>' +
             '</div>' +
+            slotNoticeHtml +
             '<div class="stack-sm">' +
               '<div class="row-between"><label class="field-label" style="margin:0;">รายชื่อผู้เข้าแข่งขัน (' + esc(comp.type) + ') *</label>' +
                 (f.students.length < comp.teamSize ? '<button type="button" class="btn btn-amber btn-xs" id="btnAddStudent">+ เพิ่มผู้เข้าแข่งขัน</button>' : '') +
@@ -5221,7 +5241,10 @@
       if (f.students.length > nextComp.teamSize) f.students = f.students.slice(0, nextComp.teamSize);
       renderAll();
     };
-    document.getElementById('regLevelSel').onchange = function (e) { f.level = e.target.value; };
+    if (document.getElementById('btnQuickEditSlotReg') && existingInSlot[0]) {
+      document.getElementById('btnQuickEditSlotReg').onclick = function () { openCompManageEditModal(existingInSlot[0]); };
+    }
+    document.getElementById('regLevelSel').onchange = function (e) { f.level = e.target.value; renderAll(); };
     if (document.getElementById('btnAddStudent')) {
       document.getElementById('btnAddStudent').onclick = function () {
         if (f.students.length < comp.teamSize) { f.students.push({ name: '', photoUrl: '' }); renderAll(); }

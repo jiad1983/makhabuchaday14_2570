@@ -2068,15 +2068,17 @@ switch ($action) {
             jsonResponse(400, ['ok' => false, 'error' => 'รายการเพลงไทยลูกทุ่งต้องระบุชื่อเพลงรอบคัดเลือกและรอบตัดสิน']);
         }
 
-        // Duplicate check per school + competition + level
-        foreach ($db['registrations'] as $existing) {
-            if (
-                ($existing['id'] ?? '') !== $editingId
-                && ($existing['schoolId'] ?? '') === $schoolId
-                && ($existing['competitionId'] ?? '') === $compId
-                && ($existing['level'] ?? '') === $level
-            ) {
-                jsonResponse(409, ['ok' => false, 'error' => 'โรงเรียนนี้สมัครกิจกรรม "' . $comp['name'] . '" ระดับ "' . $level . '" ไปแล้ว']);
+        // Duplicate check per school + competition + level (enforced for school/registrar; admin & manager can add extra teams)
+        if (!in_array($role, ['admin', 'manager'], true)) {
+            foreach ($db['registrations'] as $existing) {
+                if (
+                    ($existing['id'] ?? '') !== $editingId
+                    && ($existing['schoolId'] ?? '') === $schoolId
+                    && ($existing['competitionId'] ?? '') === $compId
+                    && ($existing['level'] ?? '') === $level
+                ) {
+                    jsonResponse(409, ['ok' => false, 'error' => 'โรงเรียนนี้สมัครกิจกรรม "' . $comp['name'] . '" ระดับ "' . $level . '" ไปแล้ว (จำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น)']);
+                }
             }
         }
 

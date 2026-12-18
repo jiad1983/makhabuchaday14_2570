@@ -6204,6 +6204,23 @@ export default function App() {
         ? regForm.level
         : comp?.levels[0] || regForm.level;
 
+    if (authSession.role !== 'admin' && authSession.role !== 'manager') {
+      const duplicateReg = registrations.find(
+        (r) =>
+          r.id !== regForm.editingId &&
+          r.schoolId === targetSchoolId &&
+          r.competitionId === regForm.competitionId &&
+          r.level === resolvedLevel
+      );
+      if (duplicateReg) {
+        showToast(
+          `โรงเรียนนี้สมัครกิจกรรม "${comp?.name || ''}" ระดับ "${resolvedLevel}" ไปแล้ว (จำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น)`,
+          'error'
+        );
+        return;
+      }
+    }
+
     try {
       const res = await appApiCall('/registrations/save', {
         id: regForm.editingId || undefined,
@@ -6363,6 +6380,23 @@ export default function App() {
       authSession.role === 'admin' || authSession.role === 'manager' || authSession.role === 'registrar'
         ? draft.schoolId
         : authSession.schoolId || draft.schoolId;
+
+    if (authSession.role !== 'admin' && authSession.role !== 'manager') {
+      const duplicateReg = registrations.find(
+        (r) =>
+          r.id !== draft.id &&
+          r.schoolId === targetSchoolId &&
+          r.competitionId === draft.competitionId &&
+          r.level === resolvedLevel
+      );
+      if (duplicateReg) {
+        showToast(
+          `โรงเรียนนี้สมัครกิจกรรม "${comp?.name || ''}" ระดับ "${resolvedLevel}" ไปแล้ว (จำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น)`,
+          'error'
+        );
+        return;
+      }
+    }
 
     try {
       const res = await appApiCall('/registrations/save', {
@@ -10189,7 +10223,7 @@ export default function App() {
         <div className="rounded-2xl bg-white p-8 text-center border border-slate-100 space-y-3">
           <Lock className="w-8 h-8 text-amber-500 mx-auto" />
           <div className="font-bold text-slate-800">
-            กรุณาเข้าสู่ระบบโรงเรียน ผู้จัดการแข่งขัน หรือผู้ดูแลระบบเพื่อลงทะเบียนแข่งขัน
+            กรุณาเข้าสู่ระบบโรงเรียน และสมัครใช้งานโรงเรียนใหม่ เพื่อสมัครเข้าร่วมแข่งขัน
           </div>
           <button
             type="button"
@@ -10302,7 +10336,7 @@ export default function App() {
               <span>ระบบสมัครแข่งขัน</span>
             </h2>
             <p className="text-sm text-slate-500 mt-1">
-              เลือกกิจกรรม ระดับชั้น รายชื่อผู้เข้าแข่งขัน ครูผู้ฝึกสอน และอัปโหลดรูปภาพประกอบ
+              เลือกกิจกรรม ระดับชั้น รายชื่อผู้เข้าแข่งขัน ครูผู้ฝึกสอน และอัปโหลดรูปภาพประกอบ (บัญชีโรงเรียนจำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น • ผู้ดูแลระบบและผู้จัดการแข่งขันสามารถสมัครเพิ่มได้)
             </p>
           </div>
 
@@ -10388,6 +10422,56 @@ export default function App() {
               </select>
             </div>
           </div>
+
+          {(() => {
+            const resolvedRegLevel = activeComp.levels.includes(regForm.level)
+              ? regForm.level
+              : activeComp.levels[0];
+            const existingInSlot =
+              !regForm.editingId && targetSchoolId
+                ? registrations.filter(
+                    (r) =>
+                      r.schoolId === targetSchoolId &&
+                      r.competitionId === activeComp.id &&
+                      r.level === resolvedRegLevel
+                  )
+                : [];
+            if (existingInSlot.length === 0) return null;
+            if (isAdminOrManager) {
+              return (
+                <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-sky-900">
+                  <div>
+                    <strong>โรงเรียนนี้สมัครกิจกรรม &quot;{activeComp.name}&quot; ระดับ &quot;{resolvedRegLevel}&quot; แล้ว {existingInSlot.length} ทีม</strong>{' '}
+                    <span className="text-sky-700">(สิทธิ์ผู้ดูแลระบบ/ผู้จัดการแข่งขันสามารถสมัครทีมเพิ่มให้โรงเรียนนี้ได้)</span>
+                  </div>
+                  {existingInSlot.length === 1 && (
+                    <button
+                      type="button"
+                      onClick={() => prepareRegistrationForm(activeComp.id, resolvedRegLevel, existingInSlot[0])}
+                      className="self-start sm:self-center shrink-0 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-3 py-1.5 text-xs font-bold cursor-pointer"
+                    >
+                      แก้ไขทีมเดิม
+                    </button>
+                  )}
+                </div>
+              );
+            }
+            return (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs sm:text-sm text-amber-900">
+                <div>
+                  <strong>โรงเรียนนี้สมัครกิจกรรม &quot;{activeComp.name}&quot; ระดับ &quot;{resolvedRegLevel}&quot; ไปแล้ว</strong>{' '}
+                  <span className="text-amber-700">(บัญชีโรงเรียนจำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น)</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => prepareRegistrationForm(activeComp.id, resolvedRegLevel, existingInSlot[0])}
+                  className="self-start sm:self-center shrink-0 rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 text-xs font-bold cursor-pointer"
+                >
+                  แก้ไขข้อมูลทีมที่สมัครไว้
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Students Section */}
           <div className="space-y-3">
@@ -16076,6 +16160,23 @@ export default function App() {
       const resolvedLevel = selectedComp.levels.includes(compManageRegForm.level)
         ? compManageRegForm.level
         : selectedComp.levels[0];
+
+      if (authSession.role !== 'admin' && authSession.role !== 'manager') {
+        const duplicateReg = registrations.find(
+          (r) =>
+            r.id !== compManageRegForm.editingId &&
+            r.schoolId === compManageRegForm.schoolId &&
+            r.competitionId === selectedComp.id &&
+            r.level === resolvedLevel
+        );
+        if (duplicateReg) {
+          showToast(
+            `โรงเรียนนี้สมัครกิจกรรม "${selectedComp.name}" ระดับ "${resolvedLevel}" ไปแล้ว (จำกัด 1 ทีมต่อกิจกรรมต่อระดับชั้น)`,
+            'error'
+          );
+          return;
+        }
+      }
 
       try {
         const res = await appApiCall('/registrations/save', {
