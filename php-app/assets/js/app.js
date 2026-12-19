@@ -76,6 +76,17 @@
     dharmaSheetDrafts: {},
     dharmaBulkInputByReg: {},
     customCriteriaByComp: initialState.customCriteriaByComp || {},
+    isDefaultAdminPassword: Boolean(initialState.isDefaultAdminPassword),
+    supportThreads: Array.isArray(initialState.supportThreads) ? initialState.supportThreads : [],
+    supportThread: initialState.supportThread || null,
+    supportChatUnreadAdmin: Math.max(0, Number(initialState.supportChatUnreadAdmin || 0)),
+    supportChatUnreadUser: Math.max(0, Number(initialState.supportChatUnreadUser || 0)),
+    supportChatOpen: false,
+    supportChatActiveThreadId: '',
+    supportChatDraft: '',
+    supportChatGuestName: '',
+    supportChatGuestPhone: '',
+    supportChatSending: false,
 
     // UI State
     activeMenu: (initialState.authSession && initialState.authSession.role === 'manager')
@@ -217,13 +228,62 @@
     }, 3500);
   }
 
+  const SUPPORT_CHAT_TOKEN_KEY = 'mb_support_chat_token';
+
+  function hasExistingSupportChatToken() {
+    try {
+      return /^[A-Za-z0-9_-]{16,80}$/.test(localStorage.getItem(SUPPORT_CHAT_TOKEN_KEY) || '');
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function getOrCreateSupportChatToken() {
+    try {
+      const existing = localStorage.getItem(SUPPORT_CHAT_TOKEN_KEY) || '';
+      if (/^[A-Za-z0-9_-]{16,80}$/.test(existing)) return existing;
+      const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+      let generated = '';
+      if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(24);
+        window.crypto.getRandomValues(bytes);
+        for (let i = 0; i < bytes.length; i += 1) generated += chars[bytes[i] % chars.length];
+      } else {
+        for (let i = 0; i < 24; i += 1) generated += chars[Math.floor(Math.random() * chars.length)];
+      }
+      localStorage.setItem(SUPPORT_CHAT_TOKEN_KEY, generated);
+      return generated;
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function applySupportChatPayload(data) {
+    if (!data || typeof data !== 'object') return;
+    if (Array.isArray(data.supportThreads)) {
+      state.supportThreads = data.supportThreads;
+    }
+    if (data.supportThread !== undefined) {
+      state.supportThread = data.supportThread || null;
+    }
+    if (typeof data.supportChatUnreadAdmin === 'number') {
+      state.supportChatUnreadAdmin = Math.max(0, data.supportChatUnreadAdmin);
+    }
+    if (typeof data.supportChatUnreadUser === 'number') {
+      state.supportChatUnreadUser = Math.max(0, data.supportChatUnreadUser);
+    }
+  }
+
   async function apiCall(action, payload) {
+    const reqHeaders = {
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': state.csrfToken,
+    };
+    const chatTok = getOrCreateSupportChatToken();
+    if (chatTok) reqHeaders['X-Chat-Token'] = chatTok;
     const res = await fetch('api.php?action=' + encodeURIComponent(action), {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': state.csrfToken,
-      },
+      headers: reqHeaders,
       body: JSON.stringify(payload || {}),
     });
     const data = await res.json();
@@ -297,6 +357,10 @@
       state.certNumberConfig = mergeClientCertConfig(s.certNumberConfig);
       state.certConfigDraft = mergeClientCertConfig(s.certNumberConfig);
     }
+    if (typeof s.isDefaultAdminPassword === 'boolean') {
+      state.isDefaultAdminPassword = s.isDefaultAdminPassword;
+    }
+    applySupportChatPayload(s);
     state.storageStats = s.storageStats || null;
   }
 
@@ -995,6 +1059,19 @@
 
   function isTwoRoundComp(compId) {
     return compId === 'comp-3' || compId === 'comp-4';
+  }
+
+  const ALLOWED_FINALIST_LIMITS = [5, 7, 10];
+
+  function normalizeFinalistLimit(raw) {
+    const n = Number(raw);
+    return (n === 5 || n === 7 || n === 10) ? n : 10;
+  }
+
+  function getFinalistLimit(compId, level) {
+    const lvlTrim = String(level || '').trim();
+    const meta = (state.evalMeta && (state.evalMeta[compId + '__' + lvlTrim] || state.evalMeta[compId + '__' + level])) || null;
+    return normalizeFinalistLimit(meta && meta.finalistLimit);
   }
 
   function isChairmanJudgePosition(position) {
@@ -2146,6 +2223,7 @@
       return r.competitionId === compId && String(r.level || '').trim() === normalizedLevel;
     });
     const isTwoRound = isTwoRoundComp(compId);
+    const finalistLimit = isTwoRound ? getFinalistLimit(compId, normalizedLevel) : 10;
     const isDharmaQuiz = compId === 'comp-7';
 
     if (!isTwoRound) {
@@ -2294,7 +2372,7 @@
         return;
       }
 
-      const isTop10Finalist = (qRank !== null && qRank <= 10) || (!hasAnyQualifyingScores && hasFinal);
+      const isTop10Finalist = (qRank !== null && qRank <= finalistLimit) || (!hasAnyQualifyingScores && hasFinal);
       if (isTop10Finalist) {
         finalTop10.push({
           reg: item.reg,
@@ -3079,6 +3157,7 @@
       return;
     }
     const isTwoRound = isTwoRoundComp(compId);
+    const finalistLimit = isTwoRound ? getFinalistLimit(compId, normalizedLevel) : 10;
     const rankedList = buildCompetitionRankedList(compId, level);
     const visible = rankedList.filter(function (x) { return isAdminOrManager || (!x.isAbsent && x.hasScore); });
     const trophySchedule = buildTop5TrophySchedule(state.competitions);
@@ -3100,9 +3179,9 @@
       let sectionRow = '';
       if (isTwoRound && item.roundGroup !== lastGroup) {
         if (item.roundGroup === 'final_top10') {
-          sectionRow = '<tr style="background:#fef3c7;"><td colspan="' + colCount + '" style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">🏆 รอบตัดสิน — ผู้ผ่านเข้ารอบ 10 อันดับแรกจากรอบคัดเลือก (ลำดับที่ 1–10)</td></tr>';
+          sectionRow = '<tr style="background:#fef3c7;"><td colspan="' + colCount + '" style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:700;color:#78350f;">🏆 รอบตัดสิน — ผู้ผ่านเข้ารอบ ' + finalistLimit + ' อันดับแรกจากรอบคัดเลือก (ลำดับที่ 1–' + finalistLimit + ')</td></tr>';
         } else if (item.roundGroup === 'qualifying_rest') {
-          sectionRow = '<tr style="background:#f1f5f9;"><td colspan="' + colCount + '" style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:700;color:#334155;">🎵 รอบคัดเลือก (ต่อท้าย) — ผู้ไม่เข้าเกณฑ์รอบตัดสิน (ลำดับที่ 11 เป็นต้นไป)</td></tr>';
+          sectionRow = '<tr style="background:#f1f5f9;"><td colspan="' + colCount + '" style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:700;color:#334155;">🎵 รอบคัดเลือก (ต่อท้าย) — ผู้ไม่เข้าเกณฑ์รอบตัดสิน (ลำดับที่ ' + (finalistLimit + 1) + ' เป็นต้นไป)</td></tr>';
         }
         lastGroup = item.roundGroup;
       }
@@ -3132,7 +3211,7 @@
           roundNote = '<div style="font-size:10.5px;color:#475569;">รอบคัดเลือก (อันดับคัดเลือก ' + (item.qualifyingRank || '-') + ')</div>';
         } else {
           roundNote = '<div style="font-size:10.5px;color:#0369a1;">' +
-            (item.roundInfo.finalCalc.judgeCount > 0 ? 'รอบตัดสิน (1–10)' : 'เข้าเกณฑ์รอบตัดสิน (คัดเลือก 1–10)') +
+            (item.roundInfo.finalCalc.judgeCount > 0 ? 'รอบตัดสิน (1–' + finalistLimit + ')' : 'เข้าเกณฑ์รอบตัดสิน (คัดเลือก 1–' + finalistLimit + ')') +
             (item.roundInfo.qualifyingCalc.judgeCount > 0 ? ' • คัดเลือก ' + item.roundInfo.qualifyingCalc.average100.toFixed(2) : '') +
             (item.roundInfo.finalCalc.judgeCount > 0 ? ' • ตัดสิน ' + item.roundInfo.finalCalc.average100.toFixed(2) : '') +
           '</div>';
@@ -3756,7 +3835,8 @@
       .filter(function (r) { return Boolean(r) && !state.absentRegs[r.id]; });
     const sched = state.schedules[comp.id + '__' + targetLevel] || { venue: '-', timeRange: '08.30 น. เป็นต้นไป' };
     const isTwoRound = isTwoRoundComp(comp.id);
-    const roundTitle = isTwoRound ? (activeRound === 'final' ? 'รอบตัดสิน (1–10)' : 'รอบคัดเลือก') : '';
+    const finalistLimit = isTwoRound ? getFinalistLimit(comp.id, targetLevel) : 10;
+    const roundTitle = isTwoRound ? (activeRound === 'final' ? 'รอบตัดสิน (1–' + finalistLimit + ')' : 'รอบคัดเลือก') : '';
     let drawnDateText = drawRecord.drawnAt || '-';
     try {
       if (drawRecord.drawnAt) {
@@ -4439,6 +4519,7 @@
     checkRoleApprovalNotifications();
     checkChairmanTop5TieNotification();
     renderTopbarAdminNotif();
+    renderSupportChatWidget({ preserveFocus: true });
 
     const authActionsEl = document.getElementById('topbarAuthActions');
     if (role !== 'guest') {
@@ -6807,6 +6888,7 @@
     }
 
     const isTwoRound = isTwoRoundComp(compId);
+    const finalistLimit = isTwoRound ? getFinalistLimit(compId, normLvl) : 10;
     const fullRankedList = buildCompetitionRankedList(compId, level);
     const modalTieCheck = detectTop5Ties(fullRankedList);
     const list = fullRankedList.filter(function (x) {
@@ -6820,9 +6902,9 @@
       let sectionRow = '';
       if (isTwoRound && x.roundGroup !== lastGroup) {
         if (x.roundGroup === 'final_top10') {
-          sectionRow = '<tr style="background:#fffbeb;"><td colspan="5" style="font-weight:700;color:#92400e;">🏆 รอบตัดสิน — ผู้ผ่านเข้ารอบ 10 อันดับแรกจากรอบคัดเลือก (ลำดับที่ 1–10)</td></tr>';
+          sectionRow = '<tr style="background:#fffbeb;"><td colspan="5" style="font-weight:700;color:#92400e;">🏆 รอบตัดสิน — ผู้ผ่านเข้ารอบ ' + finalistLimit + ' อันดับแรกจากรอบคัดเลือก (ลำดับที่ 1–' + finalistLimit + ')</td></tr>';
         } else if (x.roundGroup === 'qualifying_rest') {
-          sectionRow = '<tr style="background:#f8fafc;"><td colspan="5" style="font-weight:700;color:#475569;">🎵 ผลรอบคัดเลือก (ต่อท้าย) — ผู้ไม่เข้าเกณฑ์รอบตัดสิน (ลำดับที่ 11 เป็นต้นไป)</td></tr>';
+          sectionRow = '<tr style="background:#f8fafc;"><td colspan="5" style="font-weight:700;color:#475569;">🎵 ผลรอบคัดเลือก (ต่อท้าย) — ผู้ไม่เข้าเกณฑ์รอบตัดสิน (ลำดับที่ ' + (finalistLimit + 1) + ' เป็นต้นไป)</td></tr>';
         }
         lastGroup = x.roundGroup;
       }
@@ -6845,7 +6927,7 @@
           roundDetails = '<div style="font-size:11px;color:#64748b;margin-top:2px;">รอบคัดเลือก (อันดับคัดเลือก ' + (x.qualifyingRank || '-') + ')</div>';
         } else {
           roundDetails = '<div style="font-size:11px;color:#0369a1;margin-top:2px;">' +
-            (x.roundInfo.finalCalc.judgeCount > 0 ? 'รอบตัดสิน (1–10)' : 'เข้าเกณฑ์รอบตัดสิน (คัดเลือก 1–10)') +
+            (x.roundInfo.finalCalc.judgeCount > 0 ? 'รอบตัดสิน (1–' + finalistLimit + ')' : 'เข้าเกณฑ์รอบตัดสิน (คัดเลือก 1–' + finalistLimit + ')') +
             (x.roundInfo.qualifyingCalc.judgeCount > 0 ? ' • คัดเลือก ' + x.roundInfo.qualifyingCalc.average100.toFixed(2) : '') +
             (x.roundInfo.finalCalc.judgeCount > 0 ? ' • ตัดสิน ' + x.roundInfo.finalCalc.average100.toFixed(2) : '') + '</div>';
         }
@@ -6873,7 +6955,7 @@
       '<div class="modal-backdrop z-results" id="resDetailBackdrop">' +
         '<div class="modal-box">' +
           '<div class="modal-header">' +
-            '<div><strong>' + esc(comp ? comp.name : '') + '</strong><div style="font-size:12px;">' + esc(level) + (isTwoRound ? ' • ประกาศผลรวม 2 รอบ (รอบตัดสิน 1–10 + รอบคัดเลือกต่อท้าย)' : '') + '</div></div>' +
+            '<div><strong>' + esc(comp ? comp.name : '') + '</strong><div style="font-size:12px;">' + esc(level) + (isTwoRound ? ' • ประกาศผลรวม 2 รอบ (รอบตัดสิน 1–' + finalistLimit + ' + รอบคัดเลือกต่อท้าย)' : '') + '</div></div>' +
             '<div class="row-wrap">' +
               '<button type="button" class="btn btn-amber btn-sm" id="btnPrintFromResModal">🖨 พิมพ์ผลการแข่งขัน</button>' +
               '<button type="button" class="btn btn-rose-solid btn-sm" id="btnCloseResModal">ปิด</button>' +
@@ -9490,7 +9572,7 @@
           '<td><strong>' + esc(sch ? sch.name : '-') + '</strong>' + (drawnPos ? ' <span class="badge badge-sky">ลำดับแข่งขัน #' + drawnPos + '</span>' : '') + '<div style="font-size:11.5px;color:#64748b;">' + esc(r.level) + '</div></td>' +
           '<td>' + esc((r.students || []).map(function (s) { return s.name; }).join(', ')) + '</td>' +
           '<td>' + (isAbs ? '<span class="badge badge-rose">ไม่เข้าร่วม</span>' : (isChk ? '<span class="badge badge-emerald">ลงทะเบียนแล้ว</span>' : '<span class="badge badge-slate">รอลงทะเบียน</span>')) + '</td>' +
-          '<td style="text-align:right;">' + (isAbs ? '<span style="color:#be123c;font-weight:700;">ไม่เข้าร่วมแข่งขัน</span>' : (hasScore ? ('<strong>' + dispScore.toFixed(2) + '</strong>' + (rInfo.isTwoRound && rInfo.activeRoundLabel ? '<div style="font-size:11px;color:#b45309;">ผลล่าสุด: ' + esc(rankedEntry.roundGroup === 'qualifying_rest' ? 'รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10)' : rInfo.activeRoundLabel) + '</div>' : '')) : 'รอคะแนน')) + '</td>' +
+          '<td style="text-align:right;">' + (isAbs ? '<span style="color:#be123c;font-weight:700;">ไม่เข้าร่วมแข่งขัน</span>' : (hasScore ? ('<strong>' + dispScore.toFixed(2) + '</strong>' + (rInfo.isTwoRound && rInfo.activeRoundLabel ? '<div style="font-size:11px;color:#b45309;">ผลล่าสุด: ' + esc(rankedEntry.roundGroup === 'qualifying_rest' ? 'รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–' + getFinalistLimit(comp.id, r.level) + ')' : rInfo.activeRoundLabel) + '</div>' : '')) : 'รอคะแนน')) + '</td>' +
         '</tr>';
       }).join('');
       tabBodyHtml =
@@ -10510,6 +10592,7 @@
     state.scoreEntryCompId = comp.id;
     state.scoreEntryLevel = resolvedLevel;
     const isTwoRound = isTwoRoundComp(comp.id);
+    const seFinalistLimit = isTwoRound ? getFinalistLimit(comp.id, resolvedLevel) : 10;
     const isDharmaQuiz = comp.id === 'comp-7';
     const activeRound = state.scoreEntryRound === 'final' ? 'final' : 'qualifying';
     const metaKey = comp.id + '__' + resolvedLevel;
@@ -10705,10 +10788,19 @@
             '<div><label class="field-label">เลือกระดับชั้น</label><select class="select" id="seLvlSel">' + comp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (l === resolvedLevel ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select></div>' +
           '</div>' +
           (isTwoRound
-            ? '<div class="row-wrap" style="padding-top:4px;">' +
-                '<span style="font-size:12.5px;font-weight:700;color:#475569;">รอบการบันทึกคะแนน:</span>' +
-                '<button type="button" class="tab-btn ' + (activeRound === 'qualifying' ? 'active-amber' : '') + '" id="btnSeRoundQual">รอบที่ 1: รอบคัดเลือก</button>' +
-                '<button type="button" class="tab-btn ' + (activeRound === 'final' ? 'active' : '') + '" id="btnSeRoundFinal">รอบที่ 2: รอบตัดสิน (ลำดับ 1–10)</button>' +
+            ? '<div class="stack-sm" style="padding-top:4px;">' +
+                '<div class="row-wrap">' +
+                  '<span style="font-size:12.5px;font-weight:700;color:#475569;">รอบการบันทึกคะแนน:</span>' +
+                  '<button type="button" class="tab-btn ' + (activeRound === 'qualifying' ? 'active-amber' : '') + '" id="btnSeRoundQual">รอบที่ 1: รอบคัดเลือก</button>' +
+                  '<button type="button" class="tab-btn ' + (activeRound === 'final' ? 'active' : '') + '" id="btnSeRoundFinal">รอบที่ 2: รอบตัดสิน (ลำดับ 1–' + seFinalistLimit + ')</button>' +
+                '</div>' +
+                '<div class="row-wrap" style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:8px 12px;gap:8px;align-items:center;">' +
+                  '<span style="font-size:12px;font-weight:700;color:#78350f;">🎯 จำนวนทีมเข้ารอบตัดสินจากรอบคัดเลือก:</span>' +
+                  ALLOWED_FINALIST_LIMITS.map(function (lim) {
+                    return '<button type="button" class="btn btn-xs ' + (seFinalistLimit === lim ? 'btn-amber' : 'btn-outline') + ' btn-se-finalist-limit" data-limit="' + lim + '"' + (isApproved ? ' disabled' : '') + '>' + lim + ' ทีม</button>';
+                  }).join('') +
+                  '<span style="font-size:11.5px;color:#92400e;">' + (isApproved ? 'ล็อกแล้ว (อนุมัติผลแล้ว)' : 'ปัจจุบันคัดเลือกอันดับ 1–' + seFinalistLimit + ' เข้ารอบตัดสิน') + '</span>' +
+                '</div>' +
               '</div>'
             : '') +
           (isDharmaQuiz && dharmaCfg
@@ -10779,6 +10871,28 @@
     if (isTwoRound) {
       document.getElementById('btnSeRoundQual').onclick = function () { state.scoreEntryRound = 'qualifying'; state.scoreEntryDrafts = {}; renderAll(); };
       document.getElementById('btnSeRoundFinal').onclick = function () { state.scoreEntryRound = 'final'; state.scoreEntryDrafts = {}; renderAll(); };
+      main.querySelectorAll('.btn-se-finalist-limit').forEach(function (btn) {
+        btn.onclick = async function () {
+          if (isApproved) return;
+          const nextLimit = Number(btn.getAttribute('data-limit'));
+          if (nextLimit !== 5 && nextLimit !== 7 && nextLimit !== 10) return;
+          if (nextLimit === seFinalistLimit) return;
+          const allLimitBtns = main.querySelectorAll('.btn-se-finalist-limit');
+          allLimitBtns.forEach(function (b) { b.disabled = true; });
+          try {
+            const res = await apiCall('set_finalist_limit', {
+              competitionId: comp.id,
+              level: resolvedLevel,
+              finalistLimit: nextLimit,
+            });
+            showToast(res.message || ('กำหนดจำนวนผู้เข้ารอบตัดสินเป็น ' + nextLimit + ' ทีมเรียบร้อยแล้ว'));
+            renderAll();
+          } catch (err) {
+            showToast(err.message || 'ไม่สามารถบันทึกจำนวนทีมเข้ารอบตัดสินได้', 'error');
+            allLimitBtns.forEach(function (b) { b.disabled = false; });
+          }
+        };
+      });
     }
     if (document.getElementById('btnSePrintCompOrder')) {
       document.getElementById('btnSePrintCompOrder').onclick = function () {
@@ -10985,7 +11099,18 @@
           '</div>' +
         '</div>' +
         '<div style="font-size:12px;color:#64748b;">เลือกหัวข้อการจัดการได้จากเมนูย่อยด้านซ้าย</div>' +
-      '</div>';
+      '</div>' +
+      (state.isDefaultAdminPassword
+        ? '<div class="admin-warn-banner">' +
+            '<div>' +
+              '<div class="admin-warn-banner-title">⚠️ คำเตือนความปลอดภัย: บัญชีผู้ดูแลระบบยังคงใช้รหัสผ่านเริ่มต้น</div>' +
+              '<div class="admin-warn-banner-desc">แนะนำให้เปลี่ยนรหัสผ่านผู้ดูแลระบบทันทีในเมนู &quot;ตั้งค่าพื้นฐานระบบ&quot; ก่อนเปิดให้โรงเรียนและกรรมการใช้งานจริง</div>' +
+            '</div>' +
+            (subId !== 'system-settings'
+              ? '<button type="button" class="btn btn-rose btn-sm" id="btnJumpSystemSettingsPass">🔑 เปลี่ยนรหัสผ่านทันที</button>'
+              : '') +
+          '</div>'
+        : '');
 
     let sectionHtml = '';
     if (subId === 'permissions') {
@@ -11249,7 +11374,89 @@
           '</tbody></table></div>' +
         '</div>';
     } else {
+      const uploadedDocsCount = DOCUMENT_META.filter(function (d) { return Boolean(state.documents[d.key] && state.documents[d.key].fileUrl); }).length;
+      const totalDocsCount = DOCUMENT_META.length;
+      const bgKeysReady = ['cardLogoUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'certBgUrl'].filter(function (k) {
+        return Boolean(state.backgrounds && state.backgrounds[k] && String(state.backgrounds[k]).trim());
+      }).length;
+      const totalSchedSlots = state.competitions.reduce(function (acc, c) { return acc + (c.levels || []).length; }, 0);
+      const readySchedSlots = state.competitions.reduce(function (acc, c) {
+        return acc + (c.levels || []).filter(function (lvl) {
+          const sc = state.schedules[c.id + '__' + lvl];
+          return Boolean(sc && sc.venue && sc.timeRange);
+        }).length;
+      }, 0);
+      const accountsReady = state.schools.length > 0 && state.judges.length > 0 && state.managers.length > 0 && state.registrars.length > 0;
+      const readinessItems = [
+        {
+          key: 'admin-pass',
+          title: 'ความปลอดภัยรหัสผ่าน Admin',
+          ok: !state.isDefaultAdminPassword,
+          detail: !state.isDefaultAdminPassword ? 'เปลี่ยนรหัสผ่านจากค่าเริ่มต้นแล้ว' : 'ยังใช้รหัสผ่านเริ่มต้น ควรเปลี่ยนทันที',
+          actionSub: '',
+        },
+        {
+          key: 'accounts',
+          title: 'บัญชีผู้ใช้งานทุกบทบาท',
+          ok: accountsReady,
+          detail: 'รร. ' + state.schools.length + ' • กรรมการ ' + state.judges.length + ' • ผู้จัดการ ' + state.managers.length + ' • ลงทะเบียน ' + state.registrars.length,
+          actionSub: state.judges.length === 0 ? 'judges' : state.managers.length === 0 ? 'managers' : state.registrars.length === 0 ? 'registrars' : 'schools',
+          actionLabel: state.judges.length === 0 ? 'จัดการกรรมการ' : state.managers.length === 0 ? 'จัดการผู้จัดการ' : state.registrars.length === 0 ? 'จัดการ จนท.ลงทะเบียน' : 'จัดการโรงเรียน',
+        },
+        {
+          key: 'documents',
+          title: 'เอกสารดาวน์โหลดหน้าแรก',
+          ok: uploadedDocsCount === totalDocsCount,
+          detail: 'อัปโหลดแล้ว ' + uploadedDocsCount + ' / ' + totalDocsCount + ' รายการ',
+          actionSub: 'documents',
+          actionLabel: 'จัดการเอกสาร',
+        },
+        {
+          key: 'backgrounds',
+          title: 'โลโก้และพื้นหลังบัตร/เกียรติบัตร',
+          ok: bgKeysReady === 5,
+          detail: 'ตั้งค่าแล้ว ' + bgKeysReady + ' / 5 รายการ',
+          actionSub: 'backgrounds',
+          actionLabel: 'ตั้งค่าพื้นหลัง',
+        },
+        {
+          key: 'schedules',
+          title: 'สถานที่และเวลาการแข่งขัน',
+          ok: readySchedSlots === totalSchedSlots && totalSchedSlots > 0,
+          detail: 'กำหนดครบแล้ว ' + readySchedSlots + ' / ' + totalSchedSlots + ' รายการ',
+          actionMenu: 'schedule',
+          actionLabel: 'ดูตารางแข่งขัน',
+        },
+      ];
+      const passedReadiness = readinessItems.filter(function (it) { return it.ok; }).length;
+      const readinessHtml =
+        '<div class="card stack">' +
+          '<div class="row-between">' +
+            '<div><h3 style="margin:0;">🛡️ ตรวจสอบความพร้อมก่อนเปิดระบบ (System Readiness Checklist)</h3><p style="margin:4px 0 0;font-size:13px;color:#64748b;">สรุปความสมบูรณ์ของการตั้งค่าระบบและข้อมูลพื้นฐานทั้งหมดก่อนเริ่มงานจริง</p></div>' +
+            '<span class="badge ' + (passedReadiness === readinessItems.length ? 'badge-emerald' : 'badge-amber') + '">พร้อมแล้ว ' + passedReadiness + ' / ' + readinessItems.length + ' หัวข้อ</span>' +
+          '</div>' +
+          '<div class="readiness-grid">' +
+            readinessItems.map(function (it) {
+              return '<div class="readiness-card ' + (it.ok ? 'ok' : '') + '">' +
+                '<div>' +
+                  '<div style="font-size:13.5px;font-weight:800;color:#1e293b;">' + (it.ok ? '✅ ' : '⚠️ ') + esc(it.title) + '</div>' +
+                  '<div style="font-size:12px;color:#475569;margin-top:4px;">' + esc(it.detail) + '</div>' +
+                '</div>' +
+                '<div class="readiness-card-foot">' +
+                  '<span style="font-weight:700;color:' + (it.ok ? '#047857' : '#b45309') + ';">' + (it.ok ? 'พร้อมใช้งาน' : 'ควรตรวจสอบเพิ่มเติม') + '</span>' +
+                  (it.actionSub
+                    ? '<button type="button" class="btn btn-outline btn-xs readiness-jump-sub" data-sub="' + esc(it.actionSub) + '">' + esc(it.actionLabel) + ' →</button>'
+                    : it.actionMenu
+                    ? '<button type="button" class="btn btn-outline btn-xs readiness-jump-menu" data-menu="' + esc(it.actionMenu) + '">' + esc(it.actionLabel) + ' →</button>'
+                    : '') +
+                '</div>' +
+              '</div>';
+            }).join('') +
+          '</div>' +
+        '</div>';
+
       sectionHtml =
+        readinessHtml +
         '<div class="card stack">' +
           '<h3 style="margin:0;">🔐 เปลี่ยนรหัสผ่านผู้ดูแลระบบ (Admin)</h3>' +
           '<form id="admCredForm" class="grid-2">' +
@@ -11282,6 +11489,24 @@
     }
 
     main.innerHTML = '<div class="stack">' + headerBannerHtml + sectionHtml + '</div>';
+
+    if (document.getElementById('btnJumpSystemSettingsPass')) {
+      document.getElementById('btnJumpSystemSettingsPass').onclick = function () {
+        state.activeAdminSubmenu = 'system-settings';
+        renderAll();
+      };
+    }
+    main.querySelectorAll('.readiness-jump-sub').forEach(function (btn) {
+      btn.onclick = function () {
+        state.activeAdminSubmenu = btn.dataset.sub;
+        renderAll();
+      };
+    });
+    main.querySelectorAll('.readiness-jump-menu').forEach(function (btn) {
+      btn.onclick = function () {
+        selectMenu(btn.dataset.menu);
+      };
+    });
 
     if (document.getElementById('btnToggleRegOpen')) {
       document.getElementById('btnToggleRegOpen').onclick = async function () {
@@ -11888,6 +12113,7 @@
     const comp = getComp(jdg.competitionId);
     const crit = getCriteria(jdg.competitionId);
     const isTwoRound = isTwoRoundComp(jdg.competitionId);
+    const judgeFinalistLimit = isTwoRound ? getFinalistLimit(jdg.competitionId, jdg.level) : 10;
     const isDharmaQuiz = jdg.competitionId === 'comp-7';
     const activeRound = state.judgeScoringRound || 'qualifying';
     const activeRoundLabel = activeRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก';
@@ -11918,8 +12144,8 @@
       ? baseRegs.slice().sort(function (a, b) {
           const qa = qualRankMap[a.id] !== undefined ? qualRankMap[a.id] : 9999;
           const qb = qualRankMap[b.id] !== undefined ? qualRankMap[b.id] : 9999;
-          const aTop = qa <= 10 ? 0 : 1;
-          const bTop = qb <= 10 ? 0 : 1;
+          const aTop = qa <= judgeFinalistLimit ? 0 : 1;
+          const bTop = qb <= judgeFinalistLimit ? 0 : 1;
           if (aTop !== bTop) return aTop - bTop;
           return qa - qb;
         })
@@ -11932,7 +12158,7 @@
       if (state.absentRegs[r.id]) return false;
       if (isTwoRound && activeDrawRound === 'final') {
         const qr = qualRankMap[r.id];
-        return qr !== undefined && qr <= 10;
+        return qr !== undefined && qr <= judgeFinalistLimit;
       }
       return true;
     });
@@ -11994,7 +12220,7 @@
       const isOwnSchoolRestricted = isJudgeOwnSchoolRestricted(jdg, reg);
       const isRecused = Boolean((state.recusedJudges[reg.id] && state.recusedJudges[reg.id][jdg.id]) || isOwnSchoolRestricted);
       const qRank = qualRankMap[reg.id] !== undefined ? qualRankMap[reg.id] : null;
-      const isTop10Qual = qRank !== null && qRank <= 10;
+      const isTop10Qual = qRank !== null && qRank <= judgeFinalistLimit;
       const hasRoundStore = Boolean(state.roundScores[reg.id] || state.roundScoreCriteriaDetails[reg.id]);
       const regScoreObj = state.scores[reg.id] || {};
       const dharmaScoreKeys = isDharmaQuiz ? Object.keys(regScoreObj) : [];
@@ -12121,7 +12347,7 @@
       const qualRankBadge = isTwoRound && qRank !== null
         ? (isTop10Qual
             ? '<span class="badge badge-emerald">🏆 เข้ารอบตัดสิน (คัดเลือกอันดับที่ ' + qRank + ')</span> '
-            : '<span class="badge badge-slate">คัดเลือกอันดับที่ ' + qRank + ' (ไม่เข้าเกณฑ์ 1–10)</span> ')
+            : '<span class="badge badge-slate">คัดเลือกอันดับที่ ' + qRank + ' (ไม่เข้าเกณฑ์ 1–' + judgeFinalistLimit + ')</span> ')
         : '';
 
       const tiedGroup = top5Ties.tiedByRegId[reg.id] || null;
@@ -12247,11 +12473,20 @@
       tieAlertPanelHtml;
 
     const roundSwitcherHtml = isTwoRound
-      ? '<div class="card row-between" style="border-color:#fde68a;background:#fffbeb;">' +
-          '<div><strong>🎵 เลือกรอบการลงคะแนน (2 รอบ)</strong><div style="font-size:12px;color:#92400e;">รอบตัดสินจะนำลำดับที่ 1–10 ของรอบคัดเลือกมาแข่งขัน และประกาศผลรวม 2 รอบ (รอบตัดสิน 1–10 ตามด้วยรอบคัดเลือกที่เหลือต่อท้าย)</div></div>' +
-          '<div class="tabs">' +
-            '<button type="button" class="tab-btn ' + (activeRound === 'qualifying' ? 'active-amber' : '') + '" id="btnRoundQual">1. รอบคัดเลือก</button>' +
-            '<button type="button" class="tab-btn ' + (activeRound === 'final' ? 'active' : '') + '" id="btnRoundFinal">2. รอบตัดสิน (1–10)</button>' +
+      ? '<div class="card stack-sm" style="border-color:#fde68a;background:#fffbeb;">' +
+          '<div class="row-between">' +
+            '<div><strong>🎵 เลือกรอบการลงคะแนน (2 รอบ)</strong><div style="font-size:12px;color:#92400e;">รอบตัดสินจะนำลำดับที่ 1–' + judgeFinalistLimit + ' ของรอบคัดเลือกมาแข่งขัน และประกาศผลรวม 2 รอบ (รอบตัดสิน 1–' + judgeFinalistLimit + ' ตามด้วยรอบคัดเลือกที่เหลือต่อท้าย)</div></div>' +
+            '<div class="tabs">' +
+              '<button type="button" class="tab-btn ' + (activeRound === 'qualifying' ? 'active-amber' : '') + '" id="btnRoundQual">1. รอบคัดเลือก</button>' +
+              '<button type="button" class="tab-btn ' + (activeRound === 'final' ? 'active' : '') + '" id="btnRoundFinal">2. รอบตัดสิน (1–' + judgeFinalistLimit + ')</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="row-wrap" style="padding-top:8px;border-top:1px solid #fde68a;gap:8px;align-items:center;">' +
+            '<span style="font-size:12px;font-weight:700;color:#78350f;">🎯 จำนวนทีมเข้ารอบตัดสิน:</span>' +
+            ALLOWED_FINALIST_LIMITS.map(function (lim) {
+              return '<button type="button" class="btn btn-xs ' + (judgeFinalistLimit === lim ? 'btn-amber' : 'btn-outline') + ' btn-jdg-finalist-limit" data-limit="' + lim + '"' + (isApproved ? ' disabled' : '') + '>' + lim + ' ทีม</button>';
+            }).join('') +
+            '<span style="font-size:11.5px;color:#92400e;">' + (isApproved ? 'ล็อกแล้ว (อนุมัติผลแล้ว)' : 'กำหนดได้ 5 / 7 / 10 ทีม (ปัจจุบัน ' + judgeFinalistLimit + ' ทีม)') + '</span>' +
           '</div>' +
         '</div>'
       : '';
@@ -12449,6 +12684,28 @@
         initJudgeDrafts('final');
         renderAll();
       };
+      main.querySelectorAll('.btn-jdg-finalist-limit').forEach(function (btn) {
+        btn.onclick = async function () {
+          if (isApproved) return;
+          const nextLimit = Number(btn.getAttribute('data-limit'));
+          if (nextLimit !== 5 && nextLimit !== 7 && nextLimit !== 10) return;
+          if (nextLimit === judgeFinalistLimit) return;
+          const allLimitBtns = main.querySelectorAll('.btn-jdg-finalist-limit');
+          allLimitBtns.forEach(function (b) { b.disabled = true; });
+          try {
+            const res = await apiCall('set_finalist_limit', {
+              competitionId: jdg.competitionId,
+              level: jdg.level,
+              finalistLimit: nextLimit,
+            });
+            showToast(res.message || ('กำหนดจำนวนผู้เข้ารอบตัดสินเป็น ' + nextLimit + ' ทีมเรียบร้อยแล้ว'));
+            renderAll();
+          } catch (err) {
+            showToast(err.message || 'ไม่สามารถบันทึกจำนวนทีมเข้ารอบตัดสินได้', 'error');
+            allLimitBtns.forEach(function (b) { b.disabled = false; });
+          }
+        };
+      });
     }
 
     function openChairmanCompleteReviewModal() {
@@ -12526,7 +12783,7 @@
           : '') +
         (missingFinalTeams.length > 0
           ? '<div class="card-compact" style="background:#fff1f2;border-color:#fda4af;color:#881337;font-size:13px;">' +
-              '<strong>⚠️ ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ' + missingFinalTeams.length + ' ทีม</strong>' +
+              '<strong>⚠️ ยังมีทีมผู้เข้ารอบตัดสิน (1–' + judgeFinalistLimit + ') ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ' + missingFinalTeams.length + ' ทีม</strong>' +
               '<div style="font-size:12px;margin-top:4px;color:#9f1239;">โรงเรียนที่ค้างรอบตัดสิน: ' +
                 esc(missingFinalTeams.map(function (e) { const s = getSchool(e.reg.schoolId); return s ? s.name : '-'; }).join(', ')) +
               '</div>' +
@@ -12559,9 +12816,9 @@
         let sectionRow = '';
         if (isTwoRound && entry.hasScore && entry.roundGroup !== lastGroup) {
           if (entry.roundGroup === 'final_top10') {
-            sectionRow = '<tr style="background:#ecfdf5;"><td colspan="5" style="font-weight:800;color:#065f46;font-size:12px;">รอบตัดสิน (คัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)</td></tr>';
+            sectionRow = '<tr style="background:#ecfdf5;"><td colspan="5" style="font-weight:800;color:#065f46;font-size:12px;">รอบตัดสิน (คัดเลือกอันดับที่ 1–' + judgeFinalistLimit + ' จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)</td></tr>';
           } else if (entry.roundGroup === 'qualifying_rest') {
-            sectionRow = '<tr style="background:#fffbeb;"><td colspan="5" style="font-weight:800;color:#92400e;font-size:12px;">รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10 ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)</td></tr>';
+            sectionRow = '<tr style="background:#fffbeb;"><td colspan="5" style="font-weight:800;color:#92400e;font-size:12px;">รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–' + judgeFinalistLimit + ' ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)</td></tr>';
           }
           lastGroup = entry.roundGroup;
         }
@@ -12629,7 +12886,7 @@
               ? '<strong style="color:#b45309;">' + entry.score.toFixed(2) + '</strong>' +
                 (entry.roundInfo.isTwoRound
                   ? '<div style="font-size:10.5px;font-weight:600;color:' + (entry.roundGroup === 'final_top10' ? '#047857' : '#b45309') + ';">' +
-                      (entry.roundGroup === 'final_top10' ? (entry.roundInfo.finalCalc.judgeCount > 0 ? 'รอบตัดสิน' : 'รอบคัดเลือก (1–10)') : 'รอบคัดเลือก') +
+                      (entry.roundGroup === 'final_top10' ? (entry.roundInfo.finalCalc.judgeCount > 0 ? 'รอบตัดสิน' : 'รอบคัดเลือก (1–' + judgeFinalistLimit + ')') : 'รอบคัดเลือก') +
                     '</div>'
                   : '')
               : '<span style="color:#be123c;font-weight:700;font-size:12px;">รอคะแนน</span>');
@@ -12663,7 +12920,7 @@
                 '<div style="font-size:11.5px;font-weight:700;opacity:0.9;">📋 ตรวจสอบผลคะแนนก่อนแจ้งอนุมัติผลไปยังผู้ดูแลระบบ</div>' +
                 '<strong style="font-size:16px;">' + esc(comp ? comp.name : '-') + ' (' + esc(jdg.level) + ')</strong>' +
                 '<div style="font-size:12px;opacity:0.92;margin-top:2px;">ประธานกรรมการตัดสิน: <strong>' + esc(jdg.name) + '</strong>' +
-                  (isDharmaQuiz ? ' • ตอบปัญหาธรรมะ (ตรวจกระดาษคำตอบ / กรอกคะแนนปกติ • เต็ม 100)' : (isTwoRound ? ' • ระบบ 2 รอบ (รอบตัดสิน 1–10 + รอบคัดเลือกต่อท้าย)' : ' • คะแนนเฉลี่ยจากคณะกรรมการตัดสิน (เต็ม 100)')) +
+                  (isDharmaQuiz ? ' • ตอบปัญหาธรรมะ (ตรวจกระดาษคำตอบ / กรอกคะแนนปกติ • เต็ม 100)' : (isTwoRound ? ' • ระบบ 2 รอบ (รอบตัดสิน 1–' + judgeFinalistLimit + ' + รอบคัดเลือกต่อท้าย)' : ' • คะแนนเฉลี่ยจากคณะกรรมการตัดสิน (เต็ม 100)')) +
                 '</div>' +
               '</div>' +
               '<button type="button" class="btn btn-outline btn-xs" style="background:rgba(255,255,255,0.2);color:#fff;border-color:rgba(255,255,255,0.35);" id="btnCloseChairmanReviewX">✕</button>' +
@@ -12929,7 +13186,7 @@
           const eff = getEffectiveCandidates();
           if (eff.length === 0) {
             modalError = (isTwoRound && targetRound === 'final')
-              ? 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลาก'
+              ? 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–' + judgeFinalistLimit + ' จากรอบคัดเลือก) สำหรับจับสลาก'
               : 'ไม่พบทีมผู้เข้าแข่งขันสำหรับจับสลากสุ่มลำดับในระดับชั้นนี้';
             showToast(modalError, 'error');
             renderDrawModal();
@@ -13635,6 +13892,9 @@
             '</div>' +
           '</div>' +
           '<button type="submit" class="btn ' + getLoginRoleMeta(activeRoleTab).btnClass + '" style="width:100%;margin-top:8px;">เข้าสู่ระบบ</button>' +
+          (activeRoleTab !== 'admin'
+            ? '<button type="button" class="btn btn-outline btn-xs" id="btnForgotPasswordTrigger" style="width:100%;margin-top:6px;border-style:dashed;color:#b45309;">🔑 ลืมรหัสผ่าน? ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบ</button>'
+            : '') +
         '</form>';
 
     return sessionBannerHtml +
@@ -13748,6 +14008,15 @@
       document.getElementById('btnOpenJudgeQrLogin').onclick = function () {
         if (isModal) state.loginModalOpen = false;
         openJudgeQrLoginModal(null);
+      };
+    }
+
+    if (document.getElementById('btnForgotPasswordTrigger')) {
+      document.getElementById('btnForgotPasswordTrigger').onclick = function () {
+        const curUserInp = document.getElementById('loginUser');
+        const prefillCode = curUserInp ? String(curUserInp.value || '').trim() : '';
+        if (isModal) state.loginModalOpen = false;
+        openForgotPasswordModal(activeRoleTab, prefillCode);
       };
     }
 
@@ -14128,6 +14397,14 @@
       if (state.loginModalOpen) {
         closeLoginModal();
       }
+      if (state.supportChatOpen) {
+        state.supportChatOpen = false;
+        renderSupportChatWidget();
+      }
+      if (document.getElementById('forgotPassBackdrop')) {
+        const mcForgot = document.getElementById('modalContainer');
+        if (mcForgot) mcForgot.innerHTML = '';
+      }
       if (document.getElementById('regSumInspectBackdrop')) {
         state.regSummaryInspectTarget = null;
         const mc = document.getElementById('modalContainer');
@@ -14289,9 +14566,13 @@
     if (now - lastAdminPollAt < 4000) return;
     lastAdminPollAt = now;
     try {
+      const fetchHeaders = {};
+      const chatTok = getOrCreateSupportChatToken();
+      if (chatTok) fetchHeaders['X-Chat-Token'] = chatTok;
       const resp = await fetch('api.php?action=bootstrap', {
         method: 'GET',
         credentials: 'same-origin',
+        headers: fetchHeaders,
       });
       if (!resp.ok) return;
       const data = await resp.json();
@@ -14301,6 +14582,7 @@
         checkRoleApprovalNotifications();
         checkChairmanTop5TieNotification();
         renderTopbarAdminNotif();
+        renderSupportChatWidget({ preserveFocus: true });
       }
     } catch (_err) {
       // ignore transient network errors
@@ -14308,6 +14590,11 @@
   }
   setInterval(function () { void pollAdminNotifications(); }, 12000);
   setInterval(function () { void pollDharmaLiveSync(false); }, 3000);
+  setInterval(function () {
+    if (state.supportChatOpen && document.visibilityState === 'visible') {
+      void refreshSupportChat({ markRead: true, preserveFocus: true });
+    }
+  }, 5000);
   setInterval(function () {
     if (!isDharmaLiveEligible() || document.visibilityState !== 'visible') return;
     const activeIds = Object.keys(state.activeLocalDharmaClaims || {});
@@ -14406,10 +14693,378 @@
     }, 120000);
   }
 
+  function openForgotPasswordModal(defaultRole, prefillCode) {
+    const container = document.getElementById('modalContainer');
+    if (!container) return;
+    const validRoles = ['school', 'judge', 'manager', 'registrar'];
+    const roleVal = validRoles.indexOf(defaultRole) !== -1 ? defaultRole : 'school';
+    container.innerHTML =
+      '<div class="modal-backdrop" id="forgotPassBackdrop">' +
+        '<div class="modal-box" style="max-width:460px;">' +
+          '<div class="login-modal-header admin">' +
+            '<div class="login-modal-title-wrap">' +
+              '<div class="login-modal-icon">🔑</div>' +
+              '<div style="min-width:0;">' +
+                '<h2 style="margin:0;font-size:17px;font-weight:800;">แจ้งลืมรหัสผ่าน / ขอรีเซ็ตรหัสผ่าน</h2>' +
+                '<p style="margin:2px 0 0;font-size:12px;color:rgba(255,255,255,0.9);">ส่งคำขอไปยังกล่องข้อความของผู้ดูแลระบบอย่างปลอดภัย</p>' +
+              '</div>' +
+            '</div>' +
+            '<button type="button" class="login-modal-close" id="btnCloseForgotModal" aria-label="ปิด">✕</button>' +
+          '</div>' +
+          '<form id="forgotPassForm" class="modal-body stack-sm">' +
+            '<div><label class="field-label">ประเภทบัญชีที่ต้องการรีเซ็ต</label>' +
+              '<select class="select" id="fpTargetRole">' +
+                '<option value="school"' + (roleVal === 'school' ? ' selected' : '') + '>บัญชีโรงเรียน</option>' +
+                '<option value="judge"' + (roleVal === 'judge' ? ' selected' : '') + '>บัญชีกรรมการตัดสิน</option>' +
+                '<option value="manager"' + (roleVal === 'manager' ? ' selected' : '') + '>บัญชีผู้จัดการแข่งขัน</option>' +
+                '<option value="registrar"' + (roleVal === 'registrar' ? ' selected' : '') + '>บัญชีเจ้าหน้าที่ลงทะเบียน</option>' +
+              '</select>' +
+            '</div>' +
+            '<div><label class="field-label">รหัสสถานศึกษา หรือ Username *</label>' +
+              '<input type="text" class="input" id="fpAccountCode" required value="' + esc(prefillCode || '') + '" placeholder="ระบุรหัสสถานศึกษา / Username" />' +
+            '</div>' +
+            '<div><label class="field-label">ชื่อผู้ติดต่อ / ชื่อโรงเรียน *</label>' +
+              '<input type="text" class="input" id="fpRequesterName" required placeholder="ระบุชื่อผู้แจ้ง หรือชื่อโรงเรียน" />' +
+            '</div>' +
+            '<div><label class="field-label">เบอร์โทรศัพท์ติดต่อกลับ</label>' +
+              '<input type="tel" class="input" id="fpContactPhone" placeholder="เช่น 08x-xxx-xxxx" />' +
+            '</div>' +
+            '<div><label class="field-label">รายละเอียดเพิ่มเติม (ถ้ามี)</label>' +
+              '<textarea class="textarea" id="fpNote" rows="2" placeholder="ระบุข้อมูลเพิ่มเติมที่ต้องการแจ้งผู้ดูแลระบบ"></textarea>' +
+            '</div>' +
+            '<div class="row-wrap" style="justify-content:flex-end;margin-top:6px;">' +
+              '<button type="button" class="btn btn-outline btn-sm" id="btnCancelForgotModal">ยกเลิก</button>' +
+              '<button type="submit" class="btn btn-amber btn-sm" id="btnSubmitForgotModal">📨 ส่งคำขอรีเซ็ตรหัสผ่าน</button>' +
+            '</div>' +
+          '</form>' +
+        '</div>' +
+      '</div>';
+
+    const closeModal = function () {
+      container.innerHTML = '';
+    };
+    document.getElementById('btnCloseForgotModal').onclick = closeModal;
+    document.getElementById('btnCancelForgotModal').onclick = closeModal;
+    document.getElementById('forgotPassBackdrop').onclick = function (e) {
+      if (e.target.id === 'forgotPassBackdrop') closeModal();
+    };
+    document.getElementById('forgotPassForm').onsubmit = async function (e) {
+      e.preventDefault();
+      const submitBtn = document.getElementById('btnSubmitForgotModal');
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const res = await apiCall('support_chat_send', {
+          kind: 'password_reset',
+          targetRole: document.getElementById('fpTargetRole').value,
+          accountCode: document.getElementById('fpAccountCode').value.trim(),
+          requesterName: document.getElementById('fpRequesterName').value.trim(),
+          contactPhone: document.getElementById('fpContactPhone').value.trim(),
+          note: document.getElementById('fpNote').value.trim(),
+          chatToken: getOrCreateSupportChatToken(),
+        });
+        applySupportChatPayload(res);
+        closeModal();
+        state.supportChatOpen = true;
+        renderSupportChatWidget();
+        showToast(res.message || 'ส่งคำขอรีเซ็ตรหัสผ่านเรียบร้อยแล้ว');
+      } catch (err) {
+        showToast(err.message || 'ไม่สามารถส่งคำขอได้', 'error');
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    };
+  }
+
+  async function markSupportChatRead(threadId) {
+    try {
+      const res = await apiCall('support_chat_read', {
+        threadId: threadId || '',
+        chatToken: getOrCreateSupportChatToken(),
+      });
+      applySupportChatPayload(res);
+      renderSupportChatWidget({ preserveFocus: true });
+    } catch (_err) {}
+  }
+
+  async function refreshSupportChat(opts) {
+    const options = opts || {};
+    try {
+      const chatTok = getOrCreateSupportChatToken();
+      const resp = await fetch('api.php?action=support_chat_fetch', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: chatTok ? { 'X-Chat-Token': chatTok } : {},
+      });
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (!data || !data.ok) return;
+      applySupportChatPayload(data);
+      if (options.markRead && state.supportChatOpen) {
+        if (state.authSession.role === 'admin') {
+          const threads = Array.isArray(state.supportThreads) ? state.supportThreads : [];
+          const activeId = (state.supportChatActiveThreadId && threads.some(function (t) { return t.id === state.supportChatActiveThreadId; }))
+            ? state.supportChatActiveThreadId
+            : (threads[0] ? threads[0].id : '');
+          if (activeId) state.supportChatActiveThreadId = activeId;
+          const activeThr = threads.find(function (t) { return t.id === activeId; });
+          if (activeThr && activeThr.unreadByAdmin > 0) {
+            void markSupportChatRead(activeThr.id);
+          }
+        } else if (state.supportChatUnreadUser > 0) {
+          void markSupportChatRead('');
+        }
+      }
+      renderSupportChatWidget({ preserveFocus: Boolean(options.preserveFocus) });
+    } catch (_err) {}
+  }
+
+  function formatSupportTime(isoStr) {
+    try {
+      return new Date(isoStr).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function buildSupportMessagesHtml(messages, isAdminView) {
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return '<div style="margin:auto;text-align:center;color:#94a3b8;padding:18px;font-size:12.5px;">💬 เริ่มต้นสนทนากับผู้ดูแลระบบ<br/>สอบถามปัญหาหรือติดตามคำขอรีเซ็ตรหัสผ่านได้ที่นี่</div>';
+    }
+    return messages.map(function (msg) {
+      const isSelf = isAdminView ? (msg.senderRole === 'admin') : (msg.senderRole !== 'admin');
+      const senderLabel = isAdminView ? esc(msg.senderName) : (isSelf ? esc(msg.senderName) : 'ผู้ดูแลระบบ');
+      return '<div class="support-chat-msg-wrap ' + (isSelf ? 'self' : '') + '">' +
+        '<div style="font-size:10px;color:#94a3b8;margin-bottom:2px;">' + senderLabel + ' • ' + esc(formatSupportTime(msg.createdAt)) + '</div>' +
+        '<div class="support-chat-msg-bubble">' + esc(msg.text) + '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  function renderSupportChatWidget(opts) {
+    const options = opts || {};
+    const root = document.getElementById('supportChatRoot');
+    if (!root) return;
+    const isAdmin = state.authSession && state.authSession.role === 'admin';
+    const unread = isAdmin ? Number(state.supportChatUnreadAdmin || 0) : Number(state.supportChatUnreadUser || 0);
+
+    if (!state.supportChatOpen) {
+      root.innerHTML =
+        '<button type="button" class="support-chat-fab" id="btnOpenSupportChat">' +
+          '<span>💬</span>' +
+          '<span>' + (isAdmin ? 'กล่องข้อความช่วยเหลือ' : 'ติดต่อผู้ดูแลระบบ') + '</span>' +
+          (unread > 0 ? '<span class="support-chat-badge">' + unread + '</span>' : '') +
+        '</button>';
+      document.getElementById('btnOpenSupportChat').onclick = function () {
+        state.supportChatOpen = true;
+        renderSupportChatWidget();
+        void refreshSupportChat({ markRead: true });
+      };
+      return;
+    }
+
+    const activeThreads = Array.isArray(state.supportThreads) ? state.supportThreads : [];
+    const activeThread = isAdmin
+      ? (activeThreads.find(function (t) { return t.id === state.supportChatActiveThreadId; }) || activeThreads[0] || null)
+      : (state.supportThread || null);
+    if (isAdmin && activeThread && activeThread.id !== state.supportChatActiveThreadId) {
+      state.supportChatActiveThreadId = activeThread.id;
+    }
+
+    // Preserve active typing input if drawer is already mounted with the same mode
+    const existingDrawer = document.getElementById('supportChatDrawer');
+    const draftEl = document.getElementById('supportChatDraftInput');
+    if (options.preserveFocus && existingDrawer && draftEl && document.activeElement === draftEl) {
+      const msgListEl = document.getElementById('supportChatMessagesList');
+      if (msgListEl) {
+        const msgs = activeThread ? (activeThread.messages || []) : [];
+        msgListEl.innerHTML = buildSupportMessagesHtml(msgs, isAdmin);
+        msgListEl.scrollTop = msgListEl.scrollHeight;
+      }
+      const subEl = document.getElementById('supportChatHeaderSub');
+      if (subEl && isAdmin) {
+        subEl.textContent = 'ทั้งหมด ' + activeThreads.length + ' ห้องสนทนา • ยังไม่อ่าน ' + state.supportChatUnreadAdmin + ' ข้อความ';
+      }
+      return;
+    }
+
+    const jumpSubMap = { school: 'schools', judge: 'judges', manager: 'managers', registrar: 'registrars' };
+    const jumpNameMap = { school: 'บัญชีโรงเรียน', judge: 'บัญชีกรรมการ', manager: 'ผู้จัดการแข่งขัน', registrar: 'จนท.ลงทะเบียน' };
+
+    const bodyHtml = isAdmin
+      ? '<div class="support-chat-inbox">' +
+          '<div class="support-chat-threads">' +
+            (activeThreads.length === 0
+              ? '<div style="padding:18px;text-align:center;font-size:12px;color:#94a3b8;">ยังไม่มีข้อความติดต่อ</div>'
+              : activeThreads.map(function (thr) {
+                  const isAct = activeThread && thr.id === activeThread.id;
+                  return '<button type="button" class="support-chat-thread-item ' + (isAct ? 'active' : '') + '" data-thr-id="' + esc(thr.id) + '">' +
+                    '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+                      '<strong style="font-size:12.5px;color:#1e293b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(thr.senderName) + '</strong>' +
+                      (thr.unreadByAdmin > 0 ? '<span class="support-chat-badge" style="min-width:18px;height:18px;font-size:10px;">' + thr.unreadByAdmin + '</span>' : '') +
+                    '</div>' +
+                    (thr.kind === 'password_reset' ? '<div style="margin-top:3px;"><span class="badge badge-rose" style="font-size:10px;padding:1px 6px;">คำขอรีเซ็ตรหัสผ่าน</span></div>' : '') +
+                    '<div style="font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;">' + esc(thr.senderMeta || '') + '</div>' +
+                  '</button>';
+                }).join('')) +
+          '</div>' +
+          (!activeThread
+            ? '<div class="support-chat-pane" style="align-items:center;justify-content:center;color:#94a3b8;font-size:12.5px;padding:20px;text-align:center;">เลือกห้องสนทนาทางซ้ายเพื่อดูข้อความและตอบกลับ</div>'
+            : '<div class="support-chat-pane">' +
+                '<div style="padding:10px 12px;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#f8fafc;">' +
+                  '<div style="min-width:0;">' +
+                    '<div style="font-size:12.5px;font-weight:800;color:#1e293b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(activeThread.senderName) + '</div>' +
+                    '<div style="font-size:11px;color:#64748b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(activeThread.senderMeta || activeThread.senderRole) + '</div>' +
+                  '</div>' +
+                  '<div class="row-wrap">' +
+                    (activeThread.kind === 'password_reset' && activeThread.targetRole
+                      ? '<button type="button" class="btn btn-amber btn-xs" id="btnChatJumpAccountReset">🔑 ไปรีเซ็ต' + esc(jumpNameMap[activeThread.targetRole] || 'บัญชี') + '</button>'
+                      : '') +
+                    '<button type="button" class="btn btn-rose btn-xs" id="btnChatDeleteThread" title="ลบห้องสนทนา">🗑</button>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="support-chat-messages" id="supportChatMessagesList">' + buildSupportMessagesHtml(activeThread.messages || [], true) + '</div>' +
+                '<form class="support-chat-form" id="supportChatReplyForm">' +
+                  '<input type="text" class="input" id="supportChatDraftInput" value="' + esc(state.supportChatDraft || '') + '" placeholder="พิมพ์ข้อความตอบกลับผู้ติดต่อ..." style="flex:1;padding:7px 11px;font-size:12.5px;" />' +
+                  '<button type="submit" class="btn btn-primary btn-xs">ส่ง</button>' +
+                '</form>' +
+              '</div>') +
+        '</div>'
+      : '<div class="support-chat-pane">' +
+          (state.authSession.role === 'guest' && (!activeThread || !activeThread.messages || activeThread.messages.length === 0)
+            ? '<div style="padding:8px 12px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+                '<input type="text" class="input" id="supportChatGuestNameInp" value="' + esc(state.supportChatGuestName || '') + '" placeholder="ชื่อผู้ติดต่อ / โรงเรียน" style="padding:6px 9px;font-size:12px;" />' +
+                '<input type="tel" class="input" id="supportChatGuestPhoneInp" value="' + esc(state.supportChatGuestPhone || '') + '" placeholder="เบอร์โทรติดต่อกลับ" style="padding:6px 9px;font-size:12px;" />' +
+              '</div>'
+            : '') +
+          '<div class="support-chat-messages" id="supportChatMessagesList">' + buildSupportMessagesHtml(activeThread ? activeThread.messages : [], false) + '</div>' +
+          '<form class="support-chat-form" id="supportChatReplyForm">' +
+            '<input type="text" class="input" id="supportChatDraftInput" value="' + esc(state.supportChatDraft || '') + '" placeholder="พิมพ์ข้อความถึงผู้ดูแลระบบ..." style="flex:1;padding:7px 11px;font-size:12.5px;" />' +
+            '<button type="submit" class="btn btn-primary btn-xs">ส่ง</button>' +
+          '</form>' +
+        '</div>';
+
+    root.innerHTML =
+      '<div class="support-chat-drawer ' + (isAdmin ? 'admin-mode' : '') + '" id="supportChatDrawer">' +
+        '<div class="support-chat-head">' +
+          '<div style="min-width:0;">' +
+            '<div style="font-size:14px;font-weight:800;">' + (isAdmin ? '💬 กล่องข้อความ & คำขอรีเซ็ตรหัสผ่าน' : '💬 ติดต่อสอบถามผู้ดูแลระบบ') + '</div>' +
+            '<div id="supportChatHeaderSub" style="font-size:11px;color:rgba(255,255,255,0.88);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+              (isAdmin
+                ? ('ทั้งหมด ' + activeThreads.length + ' ห้องสนทนา • ยังไม่อ่าน ' + state.supportChatUnreadAdmin + ' ข้อความ')
+                : (state.authSession.role === 'guest' ? 'สอบถามปัญหาการใช้งานหรือติดตามคำขอรีเซ็ตรหัสผ่าน' : ('เข้าสู่ระบบในนาม ' + esc(state.authSession.displayName)))) +
+            '</div>' +
+          '</div>' +
+          '<button type="button" class="login-modal-close" id="btnCloseSupportChat" aria-label="ปิดหน้าต่างแชท">✕</button>' +
+        '</div>' +
+        bodyHtml +
+      '</div>';
+
+    const msgBox = document.getElementById('supportChatMessagesList');
+    if (msgBox) msgBox.scrollTop = msgBox.scrollHeight;
+
+    document.getElementById('btnCloseSupportChat').onclick = function () {
+      state.supportChatOpen = false;
+      renderSupportChatWidget();
+    };
+
+    root.querySelectorAll('.support-chat-thread-item').forEach(function (btn) {
+      btn.onclick = function () {
+        const tid = btn.dataset.thrId || '';
+        state.supportChatActiveThreadId = tid;
+        const found = activeThreads.find(function (t) { return t.id === tid; });
+        renderSupportChatWidget();
+        if (found && found.unreadByAdmin > 0) {
+          void markSupportChatRead(tid);
+        }
+      };
+    });
+
+    if (document.getElementById('btnChatJumpAccountReset') && activeThread) {
+      document.getElementById('btnChatJumpAccountReset').onclick = function () {
+        state.activeMenu = 'admin-manage';
+        state.adminMenuExpanded = true;
+        state.activeAdminSubmenu = jumpSubMap[activeThread.targetRole] || 'schools';
+        state.supportChatOpen = false;
+        renderAll();
+      };
+    }
+
+    if (document.getElementById('btnChatDeleteThread') && activeThread) {
+      document.getElementById('btnChatDeleteThread').onclick = function () {
+        openConfirmModal(
+          'ยืนยันลบห้องสนทนา',
+          'ต้องการลบประวัติข้อความของ "' + activeThread.senderName + '" ออกจากระบบใช่หรือไม่?',
+          async function () {
+            try {
+              const res = await apiCall('support_chat_delete', { threadId: activeThread.id });
+              applySupportChatPayload(res);
+              state.supportChatActiveThreadId = '';
+              showToast(res.message || 'ลบห้องสนทนาเรียบร้อยแล้ว');
+              renderSupportChatWidget();
+            } catch (err) {
+              showToast(err.message || 'ไม่สามารถลบห้องสนทนาได้', 'error');
+            }
+          },
+          'ลบห้องสนทนา'
+        );
+      };
+    }
+
+    if (document.getElementById('supportChatGuestNameInp')) {
+      document.getElementById('supportChatGuestNameInp').oninput = function (e) {
+        state.supportChatGuestName = e.target.value;
+      };
+    }
+    if (document.getElementById('supportChatGuestPhoneInp')) {
+      document.getElementById('supportChatGuestPhoneInp').oninput = function (e) {
+        state.supportChatGuestPhone = e.target.value;
+      };
+    }
+
+    const replyInp = document.getElementById('supportChatDraftInput');
+    if (replyInp) {
+      replyInp.oninput = function (e) {
+        state.supportChatDraft = e.target.value;
+      };
+    }
+
+    const replyForm = document.getElementById('supportChatReplyForm');
+    if (replyForm) {
+      replyForm.onsubmit = async function (e) {
+        e.preventDefault();
+        const text = String(state.supportChatDraft || (replyInp ? replyInp.value : '') || '').trim();
+        if (!text || state.supportChatSending) return;
+        state.supportChatSending = true;
+        try {
+          const res = await apiCall('support_chat_send', isAdmin
+            ? { threadId: activeThread ? activeThread.id : '', text: text }
+            : {
+                kind: 'general',
+                text: text,
+                guestName: String(state.supportChatGuestName || '').trim(),
+                contactPhone: String(state.supportChatGuestPhone || '').trim(),
+                chatToken: getOrCreateSupportChatToken(),
+              });
+          applySupportChatPayload(res);
+          state.supportChatDraft = '';
+          renderSupportChatWidget();
+          const nextInp = document.getElementById('supportChatDraftInput');
+          if (nextInp) nextInp.focus();
+        } catch (err) {
+          showToast(err.message || 'ส่งข้อความไม่สำเร็จ', 'error');
+        } finally {
+          state.supportChatSending = false;
+        }
+      };
+    }
+  }
+
   initBrowserSessionGuard();
   updateCountdown();
   setInterval(updateCountdown, 60000);
   renderAll();
+  if (state.authSession && state.authSession.role === 'guest' && hasExistingSupportChatToken()) {
+    void refreshSupportChat({ markRead: false });
+  }
   initVisitorTracking();
 
   try {

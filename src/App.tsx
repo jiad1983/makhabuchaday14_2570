@@ -71,7 +71,9 @@ import {
   ScanLine,
   BarChart3,
   Shuffle,
-  Globe
+  Globe,
+  MessageSquare,
+  Send
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import { toCanvas } from 'html-to-image';
@@ -87,6 +89,15 @@ import { JudgeQrLoginModal, type JudgeQrLookupProfile } from './components/Judge
 import { buildDharmaOmrPrintableHtml } from './utils/dharmaOmr';
 import { DharmaOmrScannerModal, type DharmaOmrLiveClaimInfo } from './components/DharmaOmrScannerModal';
 import { HomeNewsTicker } from './components/HomeNewsTicker';
+import type { User as FirebaseUser } from 'firebase/auth';
+import {
+  subscribeFirebaseAuth,
+  signInWithGooglePopup,
+  signOutFirebase,
+  ensureSignedInUserProfile,
+  syncStateToFirestore,
+  pullCloudRestoreBundleFromFirestore,
+} from './services/firestoreSync';
 
 // ============================================================================
 // 1. MASTER DATA, TYPES & CONSTANTS (รายการแข่งขัน 10 รายการ & ระดับชั้น)
@@ -243,6 +254,26 @@ interface CriterionItem {
   maxLabel?: string;
 }
 
+type FinalistLimit = 5 | 7 | 10;
+const ALLOWED_FINALIST_LIMITS: FinalistLimit[] = [5, 7, 10];
+
+function normalizeFinalistLimit(raw: unknown): FinalistLimit {
+  const n = Number(raw);
+  if (n === 5 || n === 7 || n === 10) return n;
+  return 10;
+}
+
+function getFinalistLimitForLevel(
+  evalMetaMap: EvalMetaMap | undefined,
+  compId: string,
+  level: string
+): FinalistLimit {
+  if (!evalMetaMap) return 10;
+  const trimLvl = String(level || '').trim();
+  const meta = evalMetaMap[`${compId}__${level}`] || evalMetaMap[`${compId}__${trimLvl}`];
+  return normalizeFinalistLimit(meta?.finalistLimit);
+}
+
 interface EvalMetaItem {
   status: string;
   approved: boolean;
@@ -251,6 +282,7 @@ interface EvalMetaItem {
   judgeCompleted?: boolean;
   judgeCompletedAt?: string;
   judgeCompletedBy?: string;
+  finalistLimit?: FinalistLimit;
 }
 
 type EvalMetaMap = Record<string, EvalMetaItem>;
@@ -340,6 +372,35 @@ interface CompetitionDrawOrderRecord {
   onlyCheckedIn: boolean;
 }
 
+type SupportChatSenderRole = 'guest' | 'school' | 'judge' | 'manager' | 'registrar' | 'admin';
+type SupportChatAccountRole = 'school' | 'judge' | 'manager' | 'registrar';
+type SupportChatKind = 'general' | 'password_reset';
+
+interface SupportChatMessage {
+  id: string;
+  senderRole: SupportChatSenderRole;
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+interface SupportChatThread {
+  id: string;
+  ownerKey: string;
+  senderRole: SupportChatSenderRole;
+  senderName: string;
+  senderMeta: string;
+  kind: SupportChatKind;
+  targetRole?: SupportChatAccountRole | '';
+  accountCode?: string;
+  contactPhone?: string;
+  unreadByAdmin: number;
+  unreadByUser: number;
+  createdAt: string;
+  updatedAt: string;
+  messages: SupportChatMessage[];
+}
+
 interface CertificateItem {
   registryKey?: string;
   certNumber: string;
@@ -369,6 +430,7 @@ interface AdminCredentials {
 }
 
 interface StorageStats {
+  engine?: string;
   totalUploadFiles: number;
   totalUploadBytes: number;
   categories: Record<string, { files: number; bytes: number }>;
@@ -1632,13 +1694,15 @@ function buildCompetitionRankedList(
   roundScoresMap: RoundScoresMap,
   absentMap: Record<string, boolean>,
   recusedJudgesMap?: Record<string, Record<string, boolean>>,
-  judgesList?: JudgeItem[]
+  judgesList?: JudgeItem[],
+  evalMetaMap?: EvalMetaMap
 ): RankedCompetitionEntry[] {
   const normalizedLevel = String(level || '').trim();
   const levelRegs = registrations.filter(
     (r) => r.competitionId === compId && String(r.level || '').trim() === normalizedLevel
   );
   const isTwoRound = isTwoRoundCompetition(compId);
+  const finalistLimit = isTwoRound ? getFinalistLimitForLevel(evalMetaMap, compId, normalizedLevel) : 10;
   const isDharmaQuiz = compId === 'comp-7';
 
   if (!isTwoRound) {
@@ -1815,7 +1879,7 @@ function buildCompetitionRankedList(
     }
 
     const isTop10Finalist =
-      (qRank !== null && qRank <= 10) || (!hasAnyQualifyingScores && hasFinal);
+      (qRank !== null && qRank <= finalistLimit) || (!hasAnyQualifyingScores && hasFinal);
 
     if (isTop10Finalist) {
       const effectiveScore = hasFinal
@@ -1946,7 +2010,8 @@ function buildRankedEntryLookup(
   roundScoresMap: RoundScoresMap,
   absentMap: Record<string, boolean>,
   recusedJudgesMap?: Record<string, Record<string, boolean>>,
-  judgesList?: JudgeItem[]
+  judgesList?: JudgeItem[],
+  evalMetaMap?: EvalMetaMap
 ): Record<string, RankedCompetitionEntry> {
   const map: Record<string, RankedCompetitionEntry> = {};
   const seenKeys = new Set<string>();
@@ -1963,7 +2028,8 @@ function buildRankedEntryLookup(
       roundScoresMap,
       absentMap,
       recusedJudgesMap,
-      judgesList
+      judgesList,
+      evalMetaMap
     );
     list.forEach((entry) => {
       map[entry.reg.id] = entry;
@@ -2436,6 +2502,34 @@ function writeOpenTabsMap(map: Record<string, number>): void {
   }
 }
 
+const SUPPORT_CHAT_TOKEN_KEY = 'mb_support_chat_token';
+
+function getOrCreateSupportChatToken(): string {
+  try {
+    const existing = localStorage.getItem(SUPPORT_CHAT_TOKEN_KEY) || '';
+    if (/^[A-Za-z0-9_-]{16,80}$/.test(existing)) {
+      return existing;
+    }
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-';
+    let generated = '';
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(24);
+      crypto.getRandomValues(bytes);
+      for (let i = 0; i < bytes.length; i += 1) {
+        generated += chars[bytes[i] % chars.length];
+      }
+    } else {
+      for (let i = 0; i < 24; i += 1) {
+        generated += chars[Math.floor(Math.random() * chars.length)];
+      }
+    }
+    localStorage.setItem(SUPPORT_CHAT_TOKEN_KEY, generated);
+    return generated;
+  } catch {
+    return '';
+  }
+}
+
 function readStoredSessionToken(): string {
   try {
     return sessionStorage.getItem(SESSION_TOKEN_KEY) || '';
@@ -2493,6 +2587,12 @@ export default function App() {
   const [docPreviewZoom, setDocPreviewZoom] = useState<number>(1);
   const [docPreviewPageCount, setDocPreviewPageCount] = useState<number>(0);
   const [isRestoringBackup, setIsRestoringBackup] = useState<boolean>(false);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState<boolean>(false);
+  const [isCloudSyncing, setIsCloudSyncing] = useState<boolean>(false);
+  const [savingFinalistLimitKey, setSavingFinalistLimitKey] = useState<string | null>(null);
+  const [isCloudRestoring, setIsCloudRestoring] = useState<boolean>(false);
+  const lastCloudSyncSignatureRef = useRef<string>('');
   const [restoreConfirmData, setRestoreConfirmData] = useState<{
     filename: string;
     backup: Record<string, any>;
@@ -2505,6 +2605,32 @@ export default function App() {
     username: 'admin',
     password: '',
     displayName: 'ผู้ดูแลระบบ'
+  });
+  const [isDefaultAdminPassword, setIsDefaultAdminPassword] = useState<boolean>(false);
+  const [supportThreads, setSupportThreads] = useState<SupportChatThread[]>([]);
+  const [supportThread, setSupportThread] = useState<SupportChatThread | null>(null);
+  const [supportChatUnreadAdmin, setSupportChatUnreadAdmin] = useState<number>(0);
+  const [supportChatUnreadUser, setSupportChatUnreadUser] = useState<number>(0);
+  const [supportChatOpen, setSupportChatOpen] = useState<boolean>(false);
+  const [supportChatActiveThreadId, setSupportChatActiveThreadId] = useState<string>('');
+  const [supportChatDraft, setSupportChatDraft] = useState<string>('');
+  const [supportChatGuestName, setSupportChatGuestName] = useState<string>('');
+  const [supportChatGuestPhone, setSupportChatGuestPhone] = useState<string>('');
+  const [supportChatSending, setSupportChatSending] = useState<boolean>(false);
+  const [forgotPassModalOpen, setForgotPassModalOpen] = useState<boolean>(false);
+  const [forgotPassSubmitting, setForgotPassSubmitting] = useState<boolean>(false);
+  const [forgotPassForm, setForgotPassForm] = useState<{
+    targetRole: SupportChatAccountRole;
+    accountCode: string;
+    requesterName: string;
+    contactPhone: string;
+    note: string;
+  }>({
+    targetRole: 'school',
+    accountCode: '',
+    requesterName: '',
+    contactPhone: '',
+    note: ''
   });
 
   // ---------------- Session & Navigation State ----------------
@@ -3889,6 +4015,21 @@ export default function App() {
     if (srv.competitionOrders && typeof srv.competitionOrders === 'object') {
       setCompetitionOrders(srv.competitionOrders as Record<string, CompetitionDrawOrderRecord>);
     }
+    if (typeof srv.isDefaultAdminPassword === 'boolean') {
+      setIsDefaultAdminPassword(srv.isDefaultAdminPassword);
+    }
+    if (Array.isArray(srv.supportThreads)) {
+      setSupportThreads(srv.supportThreads as SupportChatThread[]);
+    }
+    if (srv.supportThread !== undefined) {
+      setSupportThread((srv.supportThread || null) as SupportChatThread | null);
+    }
+    if (typeof srv.supportChatUnreadAdmin === 'number') {
+      setSupportChatUnreadAdmin(Math.max(0, srv.supportChatUnreadAdmin));
+    }
+    if (typeof srv.supportChatUnreadUser === 'number') {
+      setSupportChatUnreadUser(Math.max(0, srv.supportChatUnreadUser));
+    }
     setStorageStats(srv.storageStats && typeof srv.storageStats === 'object' ? (srv.storageStats as StorageStats) : null);
   };
 
@@ -3907,6 +4048,10 @@ export default function App() {
     const headers: Record<string, string> = {
       'X-Requested-With': 'XMLHttpRequest'
     };
+    const chatToken = getOrCreateSupportChatToken();
+    if (chatToken) {
+      headers['X-Chat-Token'] = chatToken;
+    }
     const activeToken = apiTokenRef.current || readStoredSessionToken();
     if (activeToken) {
       apiTokenRef.current = activeToken;
@@ -4195,6 +4340,10 @@ export default function App() {
       lastSyncAt = now;
       try {
         const headers: Record<string, string> = {};
+        const chatTok = getOrCreateSupportChatToken();
+        if (chatTok) {
+          headers['X-Chat-Token'] = chatTok;
+        }
         const storedTok = apiTokenRef.current || readStoredSessionToken();
         if (storedTok) {
           headers.Authorization = `Bearer ${storedTok}`;
@@ -4235,6 +4384,79 @@ export default function App() {
       document.removeEventListener('visibilitychange', handleFocusOrVis);
     };
   }, [authSession.role, currentJudge?.position]);
+
+  const applySupportChatView = useCallback((data: Record<string, any> | null | undefined) => {
+    if (!data || typeof data !== 'object') return;
+    if (Array.isArray(data.supportThreads)) {
+      setSupportThreads(data.supportThreads as SupportChatThread[]);
+    }
+    if (data.supportThread !== undefined) {
+      setSupportThread((data.supportThread || null) as SupportChatThread | null);
+    }
+    if (typeof data.supportChatUnreadAdmin === 'number') {
+      setSupportChatUnreadAdmin(Math.max(0, data.supportChatUnreadAdmin));
+    }
+    if (typeof data.supportChatUnreadUser === 'number') {
+      setSupportChatUnreadUser(Math.max(0, data.supportChatUnreadUser));
+    }
+  }, []);
+
+  const markSupportChatRead = useCallback(
+    async (threadId = '') => {
+      try {
+        const res = await appApiCall('/support-chat/read', {
+          threadId,
+          chatToken: getOrCreateSupportChatToken()
+        });
+        applySupportChatView(res);
+      } catch {
+        // ignore transient read-receipt error
+      }
+    },
+    [applySupportChatView]
+  );
+
+  useEffect(() => {
+    if (!supportChatOpen) return;
+    let cancelled = false;
+    const syncSupportChat = async () => {
+      try {
+        const res = await appApiCall('/support-chat/threads', undefined, 'GET');
+        if (cancelled) return;
+        applySupportChatView(res);
+        if (authSession.role === 'admin') {
+          const threadsList = Array.isArray(res.supportThreads)
+            ? (res.supportThreads as SupportChatThread[])
+            : [];
+          const chosenId =
+            supportChatActiveThreadId && threadsList.some((t) => t.id === supportChatActiveThreadId)
+              ? supportChatActiveThreadId
+              : threadsList[0]?.id || '';
+          if (chosenId && chosenId !== supportChatActiveThreadId) {
+            setSupportChatActiveThreadId(chosenId);
+          }
+          const activeThr = threadsList.find((t) => t.id === chosenId);
+          if (activeThr && activeThr.unreadByAdmin > 0) {
+            void markSupportChatRead(activeThr.id);
+          }
+        } else if (typeof res.supportChatUnreadUser === 'number' && res.supportChatUnreadUser > 0) {
+          void markSupportChatRead();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    };
+    void syncSupportChat();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncSupportChat();
+      }
+    }, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [supportChatOpen, authSession.role, supportChatActiveThreadId, applySupportChatView, markSupportChatRead]);
 
   const getDocumentEndpoint = (key: DocumentKey, download = false, version = ''): string => {
     const base = getAppApiUrl(`/documents/${key}/file`);
@@ -4477,6 +4699,179 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    const unsubscribe = subscribeFirebaseAuth(({ ready, user }) => {
+      setFirebaseAuthReady(ready);
+      setFirebaseUser(user);
+      if (user && user.emailVerified) {
+        void ensureSignedInUserProfile(user).catch((err) => {
+          console.error('Firebase profile init error:', err);
+        });
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const buildCurrentCloudSnapshot = useCallback(() => ({
+    registrationOpen,
+    newsTicker,
+    announcementBoard,
+    certNumberConfig,
+    menuPermissions,
+    backgrounds: {
+      bannerBgUrl,
+      cardLogoUrl,
+      studentCardBgUrl,
+      coachCardBgUrl,
+      judgeCardBgUrl,
+      certBgUrl,
+    },
+    documents: documentsMap,
+    schedules,
+    customCriteriaByComp,
+    evalMeta,
+    competitionOrders,
+    visitorStats,
+    schools,
+    judges,
+    registrations,
+    scores,
+    scoreCriteriaDetails,
+    roundScores,
+    roundScoreCriteriaDetails,
+    checkIns,
+    trophyCheckIns,
+  }), [
+    registrationOpen,
+    newsTicker,
+    announcementBoard,
+    certNumberConfig,
+    menuPermissions,
+    bannerBgUrl,
+    cardLogoUrl,
+    studentCardBgUrl,
+    coachCardBgUrl,
+    judgeCardBgUrl,
+    certBgUrl,
+    documentsMap,
+    schedules,
+    customCriteriaByComp,
+    evalMeta,
+    competitionOrders,
+    visitorStats,
+    schools,
+    judges,
+    registrations,
+    scores,
+    scoreCriteriaDetails,
+    roundScores,
+    roundScoreCriteriaDetails,
+    checkIns,
+    trophyCheckIns,
+  ]);
+
+  const handleSaveFinalistLimit = async (compId: string, level: string, finalistLimit: FinalistLimit) => {
+    const key = `${compId}__${String(level || '').trim()}`;
+    setSavingFinalistLimitKey(key);
+    try {
+      const res = await appApiCall<{ message?: string }>('/finalist-limit', {
+        competitionId: compId,
+        level: String(level || '').trim(),
+        finalistLimit
+      });
+      showToast(res.message || `กำหนดจำนวนทีมเข้ารอบตัดสินเป็น ${finalistLimit} ทีมเรียบร้อยแล้ว`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกจำนวนทีมเข้ารอบตัดสินได้', 'error');
+    } finally {
+      setSavingFinalistLimitKey(null);
+    }
+  };
+
+  const handleGoogleCloudSignIn = async () => {
+    try {
+      const user = await signInWithGooglePopup();
+      showToast(`เชื่อมต่อบัญชี Google (${user.email || user.displayName || 'สำเร็จ'}) แล้ว`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'ไม่สามารถเข้าสู่ระบบด้วย Google ได้';
+      showToast(msg, 'error');
+    }
+  };
+
+  const handlePushToFirestoreCloud = async (silent = false) => {
+    const activeUser = firebaseUser || (await signInWithGooglePopup().catch(() => null));
+    if (!activeUser) {
+      if (!silent) showToast('กรุณาเข้าสู่ระบบ Google ก่อนซิงค์ข้อมูลขึ้น Cloud', 'error');
+      return;
+    }
+    setIsCloudSyncing(true);
+    try {
+      const snap = buildCurrentCloudSnapshot();
+      const { syncedDocs } = await syncStateToFirestore(activeUser, snap);
+      lastCloudSyncSignatureRef.current = JSON.stringify({
+        s: snap.schools.length,
+        r: snap.registrations.length,
+        j: snap.judges.length,
+        sc: Object.keys(snap.scores).length,
+        ro: snap.registrationOpen,
+      });
+      if (!silent) {
+        showToast(`ซิงค์ข้อมูลขึ้น Firebase Firestore เรียบร้อยแล้ว (${syncedDocs} รายการ)`);
+      }
+    } catch (err) {
+      if (!silent) {
+        showToast(err instanceof Error ? err.message : 'ไม่สามารถซิงค์ข้อมูลขึ้น Firebase Firestore ได้', 'error');
+      }
+    } finally {
+      setIsCloudSyncing(false);
+    }
+  };
+
+  const handlePullFromFirestoreCloud = async () => {
+    const activeUser = firebaseUser || (await signInWithGooglePopup().catch(() => null));
+    if (!activeUser) {
+      showToast('กรุณาเข้าสู่ระบบ Google ก่อนดึงข้อมูลจาก Cloud', 'error');
+      return;
+    }
+    setIsCloudRestoring(true);
+    try {
+      const cloudBundle = await pullCloudRestoreBundleFromFirestore(activeUser);
+      const res = await appApiCall<{ message?: string }>('/admin/restore', {
+        backup: cloudBundle,
+      });
+      showToast(res.message || 'ดึงและซิงค์ข้อมูลจาก Firebase Firestore ลงระบบเรียบร้อยแล้ว');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'ไม่สามารถดึงข้อมูลจาก Firebase Firestore ได้', 'error');
+    } finally {
+      setIsCloudRestoring(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUser || !firebaseUser.emailVerified || authSession.role !== 'admin') {
+      return;
+    }
+    const snap = buildCurrentCloudSnapshot();
+    const sig = JSON.stringify({
+      s: snap.schools.length,
+      r: snap.registrations.length,
+      j: snap.judges.length,
+      sc: Object.keys(snap.scores).length,
+      ch: Object.keys(snap.checkIns).length,
+      tr: Object.keys(snap.trophyCheckIns).length,
+      ro: snap.registrationOpen,
+    });
+    if (sig === lastCloudSyncSignatureRef.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      lastCloudSyncSignatureRef.current = sig;
+      void syncStateToFirestore(firebaseUser, snap).catch((err) => {
+        console.error('Background Firestore cloud sync skipped:', err);
+      });
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [firebaseAuthReady, firebaseUser, authSession.role, buildCurrentCloudSnapshot]);
+
   React.useEffect(() => {
     LEGACY_LOCAL_KEYS.forEach((k) => {
       try {
@@ -4568,6 +4963,10 @@ export default function App() {
     (async () => {
       try {
         const headers: Record<string, string> = {};
+        const chatTok = getOrCreateSupportChatToken();
+        if (chatTok) {
+          headers['X-Chat-Token'] = chatTok;
+        }
         const storedTok = hadBrowserClosedBeforeReopen ? '' : (apiTokenRef.current || readStoredSessionToken());
         if (storedTok) {
           apiTokenRef.current = storedTok;
@@ -5179,10 +5578,11 @@ export default function App() {
       roundScores,
       absentRegs,
       recusedJudges,
-      judges
+      judges,
+      evalMeta
     );
     return detectTop5Ties(ranked);
-  }, [authSession.role, currentJudge, registrations, scores, roundScores, absentRegs, recusedJudges, judges]);
+  }, [authSession.role, currentJudge, registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta]);
 
   const adminJudgeNotificationSummary = useMemo(() => {
     const pendingItems: Array<{
@@ -5270,7 +5670,8 @@ export default function App() {
           roundScores,
           absentRegs,
           recusedJudges,
-          judges
+          judges,
+          evalMeta
         );
         const normLvl = lvl.trim();
         list.forEach((entry) => {
@@ -5289,7 +5690,7 @@ export default function App() {
       });
     });
     return map;
-  }, [registrations, scores, roundScores, absentRegs, recusedJudges, judges, globalTrophySchedule]);
+  }, [registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta, globalTrophySchedule]);
 
   const handleTrophyAction = async (
     regId: string,
@@ -6039,6 +6440,7 @@ export default function App() {
     } catch {
       // clear local state even if request fails
     }
+    void signOutFirebase().catch(() => {});
     apiTokenRef.current = '';
     clearStoredSessionToken();
     setStorageStats(null);
@@ -6905,6 +7307,7 @@ export default function App() {
     }
 
     const isTwoRound = isTwoRoundCompetition(compId);
+    const finalistLimit = isTwoRound ? getFinalistLimitForLevel(evalMeta, compId, level) : 10;
     const rankedList = buildCompetitionRankedList(
       compId,
       level,
@@ -6913,7 +7316,8 @@ export default function App() {
       roundScores,
       absentRegs,
       recusedJudges,
-      judges
+      judges,
+      evalMeta
     );
 
     const rows = rankedList.map((entry) => {
@@ -6964,14 +7368,14 @@ export default function App() {
             groupHeaderHtml = `
               <tr style="background:#ecfdf5;color:#065f46;">
                 <td colspan="${colSpanCount}" style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:800;font-size:12.5px;">
-                  รอบตัดสิน (ผู้ผ่านเข้ารอบลำดับที่ 1–10 จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)
+                  รอบตัดสิน (ผู้ผ่านเข้ารอบลำดับที่ 1–${finalistLimit} จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)
                 </td>
               </tr>`;
           } else if (item.roundGroup === 'qualifying_rest') {
             groupHeaderHtml = `
               <tr style="background:#fffbeb;color:#92400e;">
                 <td colspan="${colSpanCount}" style="padding:7px 10px;border:1px solid #cbd5e1;font-weight:800;font-size:12.5px;">
-                  รอบคัดเลือก (ลำดับที่ไม่เข้าเกณฑ์ 1–10 ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)
+                  รอบคัดเลือก (ลำดับที่ไม่เข้าเกณฑ์ 1–${finalistLimit} ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)
                 </td>
               </tr>`;
           }
@@ -6982,8 +7386,8 @@ export default function App() {
                 item.roundGroup === 'final_top10'
                   ? item.roundInfo.finalCalc.judgeCount > 0
                     ? `รอบตัดสิน (คัดเลือก #${item.qualifyingRank || '-'} ได้ ${item.roundInfo.qualifyingCalc.average100.toFixed(2)} • ตัดสิน ${item.roundInfo.finalCalc.average100.toFixed(2)})`
-                    : `ผ่านเข้ารอบตัดสิน 1-10 (คัดเลือก #${item.qualifyingRank || '-'})`
-                  : `รอบคัดเลือกไม่เข้าเกณฑ์ 1-10 (คัดเลือก #${item.qualifyingRank || '-'} ได้ ${item.roundInfo.qualifyingCalc.average100.toFixed(2)})`
+                    : `ผ่านเข้ารอบตัดสิน 1–${finalistLimit} (คัดเลือก #${item.qualifyingRank || '-'})`
+                  : `รอบคัดเลือกไม่เข้าเกณฑ์ 1–${finalistLimit} (คัดเลือก #${item.qualifyingRank || '-'} ได้ ${item.roundInfo.qualifyingCalc.average100.toFixed(2)})`
               }</div>`
             : '';
         const judgeBreakdown =
@@ -7030,7 +7434,7 @@ export default function App() {
             สถานะ: ${meta.approved ? 'อนุมัติผลการแข่งขันอย่างเป็นทางการแล้ว' : 'ฉบับร่าง (รอผู้ดูแลระบบอนุมัติ)'}
           </div>
           ${categoryTrophySummary ? `<div style="font-size:11.5px;color:#b45309;margin-top:4px;font-weight:700;">ลำดับเข้ารับโล่รางวัล (ลำดับที่ 1–5): ${escapeHtml(categoryTrophySummary.summaryLabel)}</div>` : ''}
-          ${isTwoRound ? '<div style="font-size:11.5px;color:#0369a1;margin-top:4px;font-weight:700;">เกณฑ์ประกาศผล 2 รอบ: รอบตัดสิน (ลำดับที่ 1-10 จากรอบคัดเลือก) ต่อท้ายด้วยผลรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1-10</div>' : ''}
+          ${isTwoRound ? `<div style="font-size:11.5px;color:#0369a1;margin-top:4px;font-weight:700;">เกณฑ์ประกาศผล 2 รอบ: รอบตัดสิน (ลำดับที่ 1–${finalistLimit} จากรอบคัดเลือก) ต่อท้ายด้วยผลรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1–${finalistLimit}</div>` : ''}
         </div>
         <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
           <thead>
@@ -7077,7 +7481,8 @@ export default function App() {
           roundScores,
           absentRegs,
           recusedJudges,
-          judges
+          judges,
+          evalMeta
         );
       }
       return rankedCache[k];
@@ -7863,7 +8268,7 @@ export default function App() {
       if (!sch) return;
 
       const schRegs = registrations.filter((r) => r.schoolId === sch.id);
-      const rankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
+      const rankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta);
       let gold = 0;
       let silver = 0;
       let bronze = 0;
@@ -7956,7 +8361,7 @@ export default function App() {
       return;
     }
 
-    const rankedLookupAll = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
+    const rankedLookupAll = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta);
     const standings = schools
       .map((sch) => {
         let gold = 0;
@@ -9056,7 +9461,8 @@ export default function App() {
         roundScores,
         absentRegs,
         recusedJudges,
-        judges
+        judges,
+        evalMeta
       );
       const rankByRegId: Record<string, (typeof rankedList)[number]> = {};
       rankedList.forEach((e) => {
@@ -9234,7 +9640,8 @@ export default function App() {
       timeRange: '08.30 น. เป็นต้นไป'
     };
     const isTwoRound = isTwoRoundCompetition(comp.id);
-    const roundTitle = isTwoRound ? (round === 'final' ? 'รอบตัดสิน (1–10)' : 'รอบคัดเลือก') : '';
+    const finalistLimit = isTwoRound ? getFinalistLimitForLevel(evalMeta, comp.id, targetLevel) : 10;
+    const roundTitle = isTwoRound ? (round === 'final' ? `รอบตัดสิน (1–${finalistLimit})` : 'รอบคัดเลือก') : '';
     const drawnDateText = (() => {
       try {
         return new Date(drawRecord.drawnAt).toLocaleString('th-TH', {
@@ -13520,7 +13927,7 @@ export default function App() {
       (r) => !absentRegs[r.id] && !checkIns[r.id]?.checkedIn
     ).length;
 
-    const certRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
+    const certRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta);
     const certs: CertificateItem[] = [];
     const emittedDirectorSchools = new Set<string>();
     targetRegs.forEach((r) => {
@@ -13954,7 +14361,8 @@ export default function App() {
                     roundScores,
                     absentRegs,
                     recusedJudges,
-                    judges
+                    judges,
+                    evalMeta
                   );
                   const myRankedEntry = sameLevelRanked.find((item) => item.reg.id === reg.id);
                   const myCalc = isAbsent
@@ -14080,7 +14488,7 @@ export default function App() {
       return 'participant';
     };
 
-    const medalRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
+    const medalRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta);
     const schoolStandings = schools
       .map((sch) => {
         let gold = 0;
@@ -14158,7 +14566,7 @@ export default function App() {
       ? rankedSchoolStandings.find((item) => item.sch.id === focusSchool.id) || null
       : null;
 
-    const focusRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges);
+    const focusRankedLookup = buildRankedEntryLookup(registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta);
     const focusDetails = focusSchool
       ? registrations
           .filter((r) => r.schoolId === focusSchool.id)
@@ -14725,7 +15133,8 @@ export default function App() {
           roundScores,
           absentRegs,
           recusedJudges,
-          judges
+          judges,
+          evalMeta
         );
         const tieCheck = detectTop5Ties(rankedList);
 
@@ -15545,6 +15954,9 @@ export default function App() {
                           <tbody className="divide-y divide-slate-100 bg-white">
                             {modalVisibleRankedItems.map((item, idx) => {
                               const isTwoRoundModal = isTwoRoundCompetition(activeModalRow.comp.id);
+                              const modalFinalistLimit = isTwoRoundModal
+                                ? getFinalistLimitForLevel(evalMeta, activeModalRow.comp.id, activeModalRow.level)
+                                : 10;
                               const prevItem = idx > 0 ? modalVisibleRankedItems[idx - 1] : null;
                               const showFinalHeader =
                                 isTwoRoundModal &&
@@ -15563,14 +15975,14 @@ export default function App() {
                                   {showFinalHeader && (
                                     <tr className="bg-emerald-50/90 text-emerald-900 border-y border-emerald-200">
                                       <td colSpan={modalCols} className="py-2 px-3.5 text-xs font-extrabold">
-                                        รอบตัดสิน (คัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)
+                                        รอบตัดสิน (คัดเลือกอันดับที่ 1–{modalFinalistLimit} จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)
                                       </td>
                                     </tr>
                                   )}
                                   {showQualRestHeader && (
                                     <tr className="bg-amber-50/90 text-amber-900 border-y border-amber-200">
                                       <td colSpan={modalCols} className="py-2 px-3.5 text-xs font-extrabold">
-                                        รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10 ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)
+                                        รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–{modalFinalistLimit} ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)
                                       </td>
                                     </tr>
                                   )}
@@ -15624,7 +16036,7 @@ export default function App() {
                                           }`}
                                         >
                                           {item.roundGroup === 'final_top10'
-                                            ? `รอบตัดสิน (1–10)${
+                                            ? `รอบตัดสิน (1–${modalFinalistLimit})${
                                                 item.roundInfo.qualifyingCalc.judgeCount > 0
                                                   ? ` • คัดเลือก #${item.qualifyingRank || '-'} (${item.roundInfo.qualifyingCalc.average100.toFixed(2)})`
                                                   : ''
@@ -15633,7 +16045,7 @@ export default function App() {
                                                   ? ` • ตัดสิน (${item.roundInfo.finalCalc.average100.toFixed(2)})`
                                                   : ' • รอคะแนนรอบตัดสิน'
                                               }`
-                                            : `รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10 • คัดเลือก #${item.qualifyingRank || '-'} ได้ ${item.roundInfo.qualifyingCalc.average100.toFixed(2)})`}
+                                            : `รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–${modalFinalistLimit} • คัดเลือก #${item.qualifyingRank || '-'} ได้ ${item.roundInfo.qualifyingCalc.average100.toFixed(2)})`}
                                         </div>
                                       )}
                                       {isAdminOrManager && Boolean((tieBreakNotes[item.reg.id] || '').trim()) && (
@@ -17179,7 +17591,8 @@ export default function App() {
           roundScores,
           absentRegs,
           recusedJudges,
-          judges
+          judges,
+          evalMeta
         );
         const normLvl = lvl.trim();
         list.forEach((entry) => {
@@ -17897,8 +18310,10 @@ export default function App() {
                               roundScores,
                               absentRegs,
                               recusedJudges,
-                              judges
+                              judges,
+                              evalMeta
                             ).find((entry) => entry.reg.id === reg.id);
+                            const rowFinalistLimit = getFinalistLimitForLevel(evalMeta, selectedComp.id, reg.level);
                             const roundInfo =
                               rankedEntry?.roundInfo ||
                               getRegRoundBreakdown(selectedComp.id, reg.id, scores, roundScores, recusedJudges, reg, judges);
@@ -17942,7 +18357,7 @@ export default function App() {
                                       <div>{displayScore.toFixed(2)} คะแนน</div>
                                       {roundInfo.isTwoRound && roundInfo.activeRoundLabel && (
                                         <div className="text-[10px] font-semibold text-amber-700 mt-0.5">
-                                          ประกาศล่าสุด: {rankedEntry?.roundGroup === 'qualifying_rest' ? 'รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10)' : roundInfo.activeRoundLabel}
+                                          ประกาศล่าสุด: {rankedEntry?.roundGroup === 'qualifying_rest' ? `รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–${rowFinalistLimit})` : roundInfo.activeRoundLabel}
                                           {roundInfo.qualifyingCalc.judgeCount > 0 ? ` • คัดเลือก ${roundInfo.qualifyingCalc.average100.toFixed(2)}` : ''}
                                           {rankedEntry?.roundGroup === 'final_top10' && roundInfo.finalCalc.judgeCount > 0 ? ` • ตัดสิน ${roundInfo.finalCalc.average100.toFixed(2)}` : ''}
                                         </div>
@@ -18642,7 +19057,8 @@ export default function App() {
             roundScores,
             absentRegs,
             recusedJudges,
-            judges
+            judges,
+            evalMeta
           );
           const activeRegistrations = registrations.filter(
             (r) => !absentRegs[r.id] && Boolean(checkIns[r.id]?.checkedIn)
@@ -19816,6 +20232,7 @@ export default function App() {
       ? scoreEntryLevel
       : selectedComp.levels[0];
     const isTwoRound = isTwoRoundCompetition(selectedComp.id);
+    const finalistLimit = isTwoRound ? getFinalistLimitForLevel(evalMeta, selectedComp.id, resolvedLevel) : 10;
     const isDharmaQuiz = selectedComp.id === 'comp-7';
     const metaKey = `${selectedComp.id}__${resolvedLevel}`;
     const currentMeta = evalMeta[metaKey] || { status: 'pending', approved: false };
@@ -19878,7 +20295,8 @@ export default function App() {
       roundScores,
       absentRegs,
       recusedJudges,
-      judges
+      judges,
+      evalMeta
     );
     const scoreEntryTies = detectTop5Ties(rankedList);
     const qualRankByRegId: Record<string, number> = {};
@@ -20135,36 +20553,63 @@ export default function App() {
           </div>
 
           {isTwoRound && (
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-xs font-bold text-slate-600 mr-1">รอบการบันทึกคะแนน:</span>
-              <button
-                type="button"
-                onClick={() => {
-                  setScoreEntryRound('qualifying');
-                  setScoreEntryDraft({});
-                }}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                  scoreEntryRound === 'qualifying'
-                    ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                รอบที่ 1: รอบคัดเลือก
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setScoreEntryRound('final');
-                  setScoreEntryDraft({});
-                }}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
-                  scoreEntryRound === 'final'
-                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
-                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                รอบที่ 2: รอบตัดสิน (ลำดับ 1–10)
-              </button>
+            <div className="space-y-2.5 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-slate-600 mr-1">รอบการบันทึกคะแนน:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScoreEntryRound('qualifying');
+                    setScoreEntryDraft({});
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    scoreEntryRound === 'qualifying'
+                      ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  รอบที่ 1: รอบคัดเลือก
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScoreEntryRound('final');
+                    setScoreEntryDraft({});
+                  }}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                    scoreEntryRound === 'final'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  รอบที่ 2: รอบตัดสิน (ลำดับ 1–{finalistLimit})
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50/70 border border-amber-200 px-3.5 py-2.5">
+                <span className="text-xs font-bold text-amber-900 mr-1">จำนวนทีมเข้ารอบตัดสินจากรอบคัดเลือก:</span>
+                {ALLOWED_FINALIST_LIMITS.map((lim) => {
+                  const isActive = finalistLimit === lim;
+                  const isSaving = savingFinalistLimitKey === `${selectedComp.id}__${resolvedLevel.trim()}`;
+                  return (
+                    <button
+                      key={lim}
+                      type="button"
+                      disabled={isApproved || isSaving}
+                      onClick={() => handleSaveFinalistLimit(selectedComp.id, resolvedLevel, lim)}
+                      className={`px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                        isActive
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-100/60'
+                      }`}
+                    >
+                      {lim} ทีม
+                    </button>
+                  );
+                })}
+                <span className="text-[11px] text-amber-800 ml-auto">
+                  {isApproved ? 'ล็อกแล้ว (อนุมัติผลแล้ว)' : `ปัจจุบันคัดเข้าตัดสิน ${finalistLimit} อันดับแรก`}
+                </span>
+              </div>
             </div>
           )}
 
@@ -20946,6 +21391,34 @@ export default function App() {
             เลือกหัวข้อการจัดการได้จากเมนูย่อยด้านซ้าย
           </div>
         </div>
+
+        {isDefaultAdminPassword && (
+          <div className="rounded-2xl border-2 border-rose-200 bg-gradient-to-r from-rose-50 via-amber-50/80 to-white p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-100 border border-rose-200 text-rose-600 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="text-sm font-extrabold text-rose-900">
+                  คำเตือนความปลอดภัย: บัญชีผู้ดูแลระบบยังคงใช้รหัสผ่านเริ่มต้น
+                </div>
+                <p className="text-xs text-rose-700 leading-relaxed">
+                  แนะนำให้เปลี่ยนรหัสผ่านผู้ดูแลระบบทันทีในเมนู &ldquo;ตั้งค่าพื้นฐานระบบ&rdquo; ก่อนเปิดให้โรงเรียนและกรรมการใช้งานจริง
+                </p>
+              </div>
+            </div>
+            {activeAdminSubmenu !== 'system-settings' && (
+              <button
+                type="button"
+                onClick={() => setActiveAdminSubmenu('system-settings')}
+                className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2.5 text-xs font-bold shadow-xs transition cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>เปลี่ยนรหัสผ่านทันที</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 0. ควบคุมสิทธิ์เปิด-ปิดเมนูในระบบโดยผู้ดูแลระบบ */}
         {activeAdminSubmenu === 'permissions' && (
@@ -22695,6 +23168,145 @@ export default function App() {
         </div>
         )}
 
+        {/* 4.0 ตรวจสอบความพร้อมก่อนเปิดระบบ (System Readiness Checklist) */}
+        {activeAdminSubmenu === 'system-settings' && (() => {
+          const uploadedDocsCount = DOCUMENT_META_LIST.filter((d) => Boolean(documentsMap[d.key]?.fileUrl)).length;
+          const totalDocsCount = DOCUMENT_META_LIST.length;
+          const bgFieldsReady = [cardLogoUrl, studentCardBgUrl, coachCardBgUrl, judgeCardBgUrl, certBgUrl].filter((u) => Boolean(u && u.trim())).length;
+          const totalScheduleSlots = COMPETITIONS.reduce((acc, c) => acc + c.levels.length, 0);
+          const readyScheduleSlots = COMPETITIONS.reduce(
+            (acc, c) =>
+              acc +
+              c.levels.filter((lvl) => {
+                const sc = schedules[`${c.id}__${lvl}`];
+                return Boolean(sc && sc.venue?.trim() && sc.timeRange?.trim());
+              }).length,
+            0
+          );
+          const accountsReady = schools.length > 0 && judges.length > 0 && managers.length > 0 && registrars.length > 0;
+          const readinessChecks = [
+            {
+              key: 'admin-pass',
+              title: 'ความปลอดภัยรหัสผ่าน Admin',
+              ok: !isDefaultAdminPassword,
+              detail: !isDefaultAdminPassword ? 'เปลี่ยนรหัสผ่านจากค่าเริ่มต้นแล้ว' : 'ยังใช้รหัสผ่านเริ่มต้น ควรเปลี่ยนทันที',
+              actionLabel: 'เปลี่ยนด้านล่าง',
+              onAction: null as (() => void) | null
+            },
+            {
+              key: 'accounts',
+              title: 'บัญชีผู้ใช้งานทุกบทบาท',
+              ok: accountsReady,
+              detail: `รร. ${schools.length} • กรรมการ ${judges.length} • ผู้จัดการ ${managers.length} • ลงทะเบียน ${registrars.length}`,
+              actionLabel: judges.length === 0 ? 'จัดการกรรมการ' : managers.length === 0 ? 'จัดการผู้จัดการ' : registrars.length === 0 ? 'จัดการ จนท.ลงทะเบียน' : 'จัดการโรงเรียน',
+              onAction: () =>
+                setActiveAdminSubmenu(
+                  judges.length === 0 ? 'judges' : managers.length === 0 ? 'managers' : registrars.length === 0 ? 'registrars' : 'schools'
+                )
+            },
+            {
+              key: 'documents',
+              title: 'เอกสารดาวน์โหลดหน้าแรก',
+              ok: uploadedDocsCount === totalDocsCount,
+              detail: `อัปโหลดแล้ว ${uploadedDocsCount} / ${totalDocsCount} รายการ`,
+              actionLabel: 'จัดการเอกสาร',
+              onAction: () => setActiveAdminSubmenu('documents')
+            },
+            {
+              key: 'backgrounds',
+              title: 'โลโก้และพื้นหลังบัตร/เกียรติบัตร',
+              ok: bgFieldsReady === 5,
+              detail: `ตั้งค่าแล้ว ${bgFieldsReady} / 5 รายการ`,
+              actionLabel: 'ตั้งค่าพื้นหลัง',
+              onAction: () => setActiveAdminSubmenu('backgrounds')
+            },
+            {
+              key: 'schedules',
+              title: 'สถานที่และเวลาการแข่งขัน',
+              ok: readyScheduleSlots === totalScheduleSlots && totalScheduleSlots > 0,
+              detail: `กำหนดครบแล้ว ${readyScheduleSlots} / ${totalScheduleSlots} รายการ`,
+              actionLabel: 'ดูตารางแข่งขัน',
+              onAction: () => setActiveMenu('schedule')
+            }
+          ];
+          const passedCount = readinessChecks.filter((c) => c.ok).length;
+          return (
+            <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-emerald-600" />
+                    <span>ตรวจสอบความพร้อมก่อนเปิดระบบ (System Readiness Checklist)</span>
+                  </h3>
+                  <p className="text-sm text-slate-500 mt-0.5">
+                    สรุปความสมบูรณ์ของการตั้งค่าระบบและข้อมูลพื้นฐานทั้งหมดก่อนเริ่มงานจริง
+                  </p>
+                </div>
+                <div
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-extrabold border shrink-0 ${
+                    passedCount === readinessChecks.length
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {passedCount === readinessChecks.length ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                  )}
+                  <span>พร้อมแล้ว {passedCount} / {readinessChecks.length} หัวข้อ</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+                {readinessChecks.map((item) => (
+                  <div
+                    key={item.key}
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                      item.ok
+                        ? 'border-emerald-200/80 bg-emerald-50/40'
+                        : 'border-amber-200/90 bg-amber-50/45'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <div
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                          item.ok ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-700'
+                        }`}
+                      >
+                        {item.ok ? <CheckCircle2 className="w-4 h-4" /> : <AlertTriangle className="w-4 h-4" />}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-slate-800">{item.title}</div>
+                        <div className="text-xs text-slate-600 mt-0.5">{item.detail}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/60">
+                      <span
+                        className={`text-[11px] font-bold ${
+                          item.ok ? 'text-emerald-700' : 'text-amber-700'
+                        }`}
+                      >
+                        {item.ok ? 'พร้อมใช้งาน' : 'ควรตรวจสอบเพิ่มเติม'}
+                      </span>
+                      {item.onAction && (
+                        <button
+                          type="button"
+                          onClick={item.onAction}
+                          className="inline-flex items-center gap-1 text-xs font-bold text-slate-700 hover:text-amber-700 cursor-pointer"
+                        >
+                          <span>{item.actionLabel}</span>
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 4. ตั้งค่าพื้นฐานระบบ: บัญชีผู้ดูแลระบบ + ระบบจัดเก็บข้อมูล & สำรองข้อมูล */}
         {activeAdminSubmenu === 'system-settings' && (
         <div className="rounded-2xl bg-white p-6 shadow-sm border border-slate-100 space-y-4">
@@ -22803,13 +23415,51 @@ export default function App() {
             <div>
               <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
                 <ShieldCheck className="w-5 h-5 text-teal-600" />
-                <span>ระบบจัดเก็บข้อมูลและไฟล์ภาพบนเซิร์ฟเวอร์ (Systematic Server Storage)</span>
+                <span>ฐานข้อมูลและระบบจัดเก็บไฟล์ความเสถียรสูง (Cloud Firestore &amp; SQLite WAL)</span>
               </h3>
               <p className="text-sm text-slate-500 mt-0.5">
-                ข้อมูลทั้งหมดจัดเก็บแยกเป็นหมวดหมู่บนเซิร์ฟเวอร์ (data/store/*.json) และไฟล์รูปภาพ/เอกสารจัดเก็บเป็นไฟล์จริงแยกโฟลเดอร์ (students / coaches / judges / backgrounds / documents)
+                ข้อมูลจัดเก็บผ่านฐานข้อมูลเชิงธุรกรรม SQLite (WAL Mode) พร้อมซิงค์ขึ้น Firebase Firestore บน Cloud เพื่อรองรับผู้ใช้งานพร้อมกันจำนวนมาก
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!firebaseUser ? (
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleCloudSignIn()}
+                  className="inline-flex items-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white px-3.5 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer"
+                >
+                  <Globe className="w-4 h-4" />
+                  <span>เชื่อมต่อ Google Cloud</span>
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={isCloudSyncing}
+                    onClick={() => void handlePushToFirestoreCloud(false)}
+                    className="inline-flex items-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white px-3.5 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer"
+                  >
+                    {isCloudSyncing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+                    <span>ซิงค์ขึ้น Firebase Cloud</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isCloudRestoring}
+                    onClick={() =>
+                      openConfirmDialog(
+                        'ยืนยันดึงข้อมูลจาก Firebase Cloud',
+                        'ต้องการดึงข้อมูลชุดล่าสุดจาก Firebase Firestore มาปรับใช้กับระบบใช่หรือไม่?',
+                        () => handlePullFromFirestoreCloud(),
+                        'ยืนยันดึงข้อมูล'
+                      )
+                    }
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 disabled:opacity-60 text-indigo-700 px-3.5 py-2.5 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer"
+                  >
+                    {isCloudRestoring ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+                    <span>กู้คืนจาก Cloud</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 disabled={isCleaningStorage}
@@ -22934,6 +23584,7 @@ export default function App() {
 
     const isDharmaQuiz = currentJudge.competitionId === 'comp-7';
     const isTwoRound = isTwoRoundCompetition(currentJudge.competitionId);
+    const judgeFinalistLimit = isTwoRound ? getFinalistLimitForLevel(evalMeta, currentJudge.competitionId, currentJudge.level) : 10;
     const activeRoundLabel = judgeScoringRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก';
     const assignedComp = COMPETITIONS.find((c) => c.id === currentJudge.competitionId);
     const metaKey = `${currentJudge.competitionId}__${currentJudge.level}`;
@@ -23380,7 +24031,7 @@ export default function App() {
       }
       if (missingFinalTop10ReviewTeams.length > 0) {
         showToast(
-          `ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ${missingFinalTop10ReviewTeams.length} ทีม กรุณาบันทึกคะแนนให้ครบก่อนยืนยัน`,
+          `ยังมีทีมผู้เข้ารอบตัดสิน (1–${judgeFinalistLimit}) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ${missingFinalTop10ReviewTeams.length} ทีม กรุณาบันทึกคะแนนให้ครบก่อนยืนยัน`,
           'error'
         );
         return;
@@ -23428,7 +24079,8 @@ export default function App() {
       roundScores,
       absentRegs,
       recusedJudges,
-      judges
+      judges,
+      evalMeta
     );
     const top5Ties = detectTop5Ties(allRankedForLevel);
     const levelReviewJudges = judges
@@ -23513,14 +24165,14 @@ export default function App() {
       activeDrawRound
     );
     const finalistRegsCount = isTwoRound
-      ? assignedRegs.filter((r) => qualRankByRegId[r.id] !== undefined && qualRankByRegId[r.id] <= 10).length
+      ? assignedRegs.filter((r) => qualRankByRegId[r.id] !== undefined && qualRankByRegId[r.id] <= judgeFinalistLimit).length
       : 0;
 
     const drawCandidateRegs = assignedRegs.filter((r) => {
       if (absentRegs[r.id]) return false;
       if (isTwoRound && activeDrawRound === 'final') {
         const qr = qualRankByRegId[r.id];
-        return qr !== undefined && qr <= 10;
+        return qr !== undefined && qr <= judgeFinalistLimit;
       }
       return true;
     });
@@ -23555,7 +24207,7 @@ export default function App() {
       if (effectiveDrawCandidateRegs.length === 0) {
         const msg =
           isTwoRound && activeDrawRound === 'final'
-            ? 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลาก'
+            ? `ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–${judgeFinalistLimit} จากรอบคัดเลือก) สำหรับจับสลาก`
             : 'ไม่พบทีมผู้เข้าแข่งขันสำหรับจับสลากสุ่มลำดับในระดับชั้นนี้';
         setDrawOrderError(msg);
         showToast(msg, 'error');
@@ -23679,7 +24331,7 @@ export default function App() {
                 : isDharmaQuiz
                 ? 'กรรมการทุกคนในระดับชั้นนี้ช่วยกันคีย์คำตอบจากกระดาษคำตอบเพื่อเทียบเฉลยอัตโนมัติ หรือกรอกคะแนนจากการตรวจปกติได้ (ประธานกรรมการตรวจสอบรวมและแจ้งเสร็จสมบูรณ์)'
                 : isTwoRound
-                ? 'รอบตัดสินคัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก และประกาศผลรวมโดยนำรอบตัดสิน 1–10 ต่อท้ายด้วยรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1–10'
+                ? `รอบตัดสินคัดเลือกอันดับที่ 1–${judgeFinalistLimit} จากรอบคัดเลือก และประกาศผลรวมโดยนำรอบตัดสิน 1–${judgeFinalistLimit} ต่อท้ายด้วยรอบคัดเลือกที่ไม่เข้าเกณฑ์ 1–${judgeFinalistLimit}`
                 : 'กรอกคะแนนแยกตามเกณฑ์ในใบลงคะแนน (หากเป็นทีมโรงเรียนเดียวกับกรรมการ ระบบจะจำกัดสิทธิ์ไม่ให้ลงคะแนนให้โรงเรียนของตนเองโดยอัตโนมัติ ยกเว้นกิจกรรมตอบปัญหาธรรมะ)'}
             </p>
           </div>
@@ -23918,11 +24570,37 @@ export default function App() {
                   <span>เลือกรอบการลงคะแนน (กิจกรรมร้องเพลงไทยลูกทุ่ง 2 รอบ)</span>
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  รอบตัดสินนำผู้เข้าแข่งขันลำดับที่ 1–10 ของรอบคัดเลือกมาแข่งต่อ และประกาศผลเรียง 1–10 ต่อท้ายด้วยผลคัดเลือกที่ไม่เข้าเกณฑ์ 1–10
+                  รอบตัดสินนำผู้เข้าแข่งขันลำดับที่ 1–{judgeFinalistLimit} ของรอบคัดเลือกมาแข่งต่อ และประกาศผลเรียง 1–{judgeFinalistLimit} ต่อท้ายด้วยผลคัดเลือกที่ไม่เข้าเกณฑ์ 1–{judgeFinalistLimit}
                 </p>
               </div>
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 text-amber-800 px-3 py-1 text-xs font-bold self-start">
                 กำลังลงคะแนน: {activeRoundLabel}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50/70 border border-amber-200 px-3.5 py-2.5">
+              <span className="text-xs font-bold text-amber-900 mr-1">จำนวนทีมผ่านเข้ารอบตัดสิน:</span>
+              {ALLOWED_FINALIST_LIMITS.map((lim) => {
+                const isActive = judgeFinalistLimit === lim;
+                const isSaving = savingFinalistLimitKey === `${currentJudge.competitionId}__${String(currentJudge.level || '').trim()}`;
+                return (
+                  <button
+                    key={lim}
+                    type="button"
+                    disabled={isApprovedByAdmin || isSaving}
+                    onClick={() => handleSaveFinalistLimit(currentJudge.competitionId, currentJudge.level, lim)}
+                    className={`px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                      isActive
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-amber-100/60'
+                    }`}
+                  >
+                    {lim} ทีม
+                  </button>
+                );
+              })}
+              <span className="text-[11px] text-amber-800 ml-auto">
+                {isApprovedByAdmin ? 'ล็อกแล้ว (อนุมัติผลแล้ว)' : `กำหนดได้ 5 / 7 / 10 ทีม (ปัจจุบัน ${judgeFinalistLimit} ทีม)`}
               </span>
             </div>
 
@@ -23949,7 +24627,7 @@ export default function App() {
                     : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                 }`}
               >
-                <div className="font-bold text-sm">2. รอบตัดสิน (ลำดับที่ 1–10)</div>
+                <div className="font-bold text-sm">2. รอบตัดสิน (ลำดับที่ 1–{judgeFinalistLimit})</div>
                 <div className="text-xs mt-0.5 opacity-80">
                   ผ่านเข้ารอบ {finalistRegsCount} ทีม • ลงคะแนนแล้ว {finalScoredCount} ทีม
                 </div>
@@ -24296,7 +24974,7 @@ export default function App() {
                 const isOwnSchool = Boolean(currentJudge.schoolId && r.schoolId === currentJudge.schoolId);
                 const isRecused = isTeamExcludedForJudge(r);
                 const qRank = qualRankByRegId[r.id] ?? null;
-                const isTop10Qual = qRank !== null && qRank <= 10;
+                const isTop10Qual = qRank !== null && qRank <= judgeFinalistLimit;
                 const { total, hasAny } = computeRowTotal(r.id);
                 const hasRoundStore = Boolean(roundScores[r.id] || roundScoreCriteriaDetails[r.id]);
                 const dharmaSavedSheet = isDharmaQuiz ? dharmaQuizSheets[r.id] : undefined;
@@ -24462,8 +25140,8 @@ export default function App() {
                               }`}
                             >
                               {isTop10Qual
-                                ? `ผ่านเข้ารอบตัดสิน 1-10 (คัดเลือกอันดับที่ ${qRank})`
-                                : `ไม่เข้าเกณฑ์ 1-10 (คัดเลือกอันดับที่ ${qRank})`}
+                                ? `ผ่านเข้ารอบตัดสิน 1–${judgeFinalistLimit} (คัดเลือกอันดับที่ ${qRank})`
+                                : `ไม่เข้าเกณฑ์ 1–${judgeFinalistLimit} (คัดเลือกอันดับที่ ${qRank})`}
                             </span>
                           )}
                           {isAbsent && (
@@ -25097,7 +25775,7 @@ export default function App() {
                     {isDharmaQuiz
                       ? ' • ตอบปัญหาธรรมะ (ตรวจกระดาษคำตอบ / กรอกคะแนนปกติ • คะแนนเต็ม 100)'
                       : isTwoRound
-                      ? ' • ระบบการแข่งขัน 2 รอบ (รอบตัดสิน 1–10 + รอบคัดเลือกต่อท้าย)'
+                      ? ` • ระบบการแข่งขัน 2 รอบ (รอบตัดสิน 1–${judgeFinalistLimit} + รอบคัดเลือกต่อท้าย)`
                       : ' • คะแนนเฉลี่ยจากคณะกรรมการตัดสิน (เต็ม 100)'}
                   </div>
                 </div>
@@ -25196,7 +25874,7 @@ export default function App() {
                     <div className="font-extrabold flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
                       <span>
-                        ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน{' '}
+                        ยังมีทีมผู้เข้ารอบตัดสิน (1–{judgeFinalistLimit}) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน{' '}
                         {missingFinalTop10ReviewTeams.length} ทีม
                       </span>
                     </div>
@@ -25282,14 +25960,14 @@ export default function App() {
                             {showFinalHeader && (
                               <tr className="bg-emerald-50/90 text-emerald-900 border-y border-emerald-200">
                                 <td colSpan={5} className="py-2 px-3 text-xs font-extrabold">
-                                  รอบตัดสิน (คัดเลือกอันดับที่ 1–10 จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)
+                                  รอบตัดสิน (คัดเลือกอันดับที่ 1–{judgeFinalistLimit} จากรอบคัดเลือก เรียงตามคะแนนรอบตัดสิน)
                                 </td>
                               </tr>
                             )}
                             {showQualRestHeader && (
                               <tr className="bg-amber-50/90 text-amber-900 border-y border-amber-200">
                                 <td colSpan={5} className="py-2 px-3 text-xs font-extrabold">
-                                  รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–10 ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)
+                                  รอบคัดเลือก (ไม่เข้าเกณฑ์ 1–{judgeFinalistLimit} ต่อท้าย เรียงตามคะแนนรอบคัดเลือก)
                                 </td>
                               </tr>
                             )}
@@ -25469,7 +26147,7 @@ export default function App() {
                                         {entry.roundGroup === 'final_top10'
                                           ? entry.roundInfo.finalCalc.judgeCount > 0
                                             ? 'รอบตัดสิน'
-                                            : 'รอบคัดเลือก (1–10)'
+                                            : `รอบคัดเลือก (1–${judgeFinalistLimit})`
                                           : 'รอบคัดเลือก'}
                                       </div>
                                     )}
@@ -26422,6 +27100,20 @@ export default function App() {
               >
                 เข้าสู่ระบบผู้ดูแลระบบ
               </button>
+              <div className="pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleCloudSignIn()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-bold py-2.5 text-xs sm:text-sm transition cursor-pointer"
+                >
+                  <Globe className="w-4 h-4 text-sky-600" />
+                  <span>
+                    {firebaseUser
+                      ? `เชื่อมต่อ Google Cloud แล้ว (${firebaseUser.email || firebaseUser.displayName})`
+                      : 'เชื่อมต่อบัญชี Google เพื่อซิงค์ข้อมูล Cloud (Firebase)'}
+                  </span>
+                </button>
+              </div>
             </form>
           )}
 
@@ -26506,6 +27198,20 @@ export default function App() {
                     className="w-full rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
                   >
                     เข้าสู่ระบบโรงเรียน
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForgotPassForm((prev) => ({
+                        ...prev,
+                        targetRole: 'school',
+                        accountCode: loginUser.trim()
+                      }));
+                      setForgotPassModalOpen(true);
+                    }}
+                    className="w-full text-center text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline py-1 cursor-pointer"
+                  >
+                    ลืมรหัสผ่าน? ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบ
                   </button>
                 </form>
               ) : (
@@ -26804,6 +27510,20 @@ export default function App() {
                 >
                   เข้าสู่ระบบกรรมการตัดสิน
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotPassForm((prev) => ({
+                      ...prev,
+                      targetRole: 'judge',
+                      accountCode: loginUser.trim()
+                    }));
+                    setForgotPassModalOpen(true);
+                  }}
+                  className="w-full text-center text-xs font-bold text-sky-700 hover:text-sky-800 hover:underline py-1 cursor-pointer"
+                >
+                  ลืมรหัสผ่าน? ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบ
+                </button>
               </form>
             </div>
           )}
@@ -26859,6 +27579,20 @@ export default function App() {
               >
                 เข้าสู่ระบบผู้จัดการแข่งขัน
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotPassForm((prev) => ({
+                    ...prev,
+                    targetRole: 'manager',
+                    accountCode: loginUser.trim()
+                  }));
+                  setForgotPassModalOpen(true);
+                }}
+                className="w-full text-center text-xs font-bold text-violet-700 hover:text-violet-800 hover:underline py-1 cursor-pointer"
+              >
+                ลืมรหัสผ่าน? ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบ
+              </button>
             </form>
           )}
 
@@ -26912,6 +27646,20 @@ export default function App() {
                 className="w-full rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:opacity-95 text-white font-bold py-3 text-sm shadow-md cursor-pointer"
               >
                 เข้าสู่ระบบเจ้าหน้าที่ลงทะเบียน
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotPassForm((prev) => ({
+                    ...prev,
+                    targetRole: 'registrar',
+                    accountCode: loginUser.trim()
+                  }));
+                  setForgotPassModalOpen(true);
+                }}
+                className="w-full text-center text-xs font-bold text-indigo-700 hover:text-indigo-800 hover:underline py-1 cursor-pointer"
+              >
+                ลืมรหัสผ่าน? ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบ
               </button>
             </form>
           )}
@@ -31371,6 +32119,488 @@ export default function App() {
           </span>
         </div>
       </footer>
+
+      {/* Forgot Password Request Modal */}
+      {forgotPassModalOpen && (
+        <div
+          onClick={() => {
+            if (!forgotPassSubmitting) setForgotPassModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 print:hidden"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-white shadow-2xl border border-slate-100 overflow-hidden"
+          >
+            <div className="bg-gradient-to-r from-amber-500 to-orange-600 px-6 py-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-5 h-5" />
+                <div>
+                  <h3 className="text-base font-extrabold leading-tight">แจ้งลืมรหัสผ่าน / ขอรีเซ็ตรหัสผ่าน</h3>
+                  <p className="text-[11px] text-amber-100">ส่งคำขอไปยังกล่องข้อความของผู้ดูแลระบบอย่างปลอดภัย</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={forgotPassSubmitting}
+                onClick={() => setForgotPassModalOpen(false)}
+                className="rounded-full bg-white/20 hover:bg-white/30 p-1 text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!forgotPassForm.accountCode.trim() || !forgotPassForm.requesterName.trim()) {
+                  showToast('กรุณาระบุชื่อผู้ใช้/รหัสสถานศึกษา และชื่อผู้ติดต่อให้ครบถ้วน', 'error');
+                  return;
+                }
+                setForgotPassSubmitting(true);
+                try {
+                  const res = await appApiCall('/support-chat/send', {
+                    kind: 'password_reset',
+                    targetRole: forgotPassForm.targetRole,
+                    accountCode: forgotPassForm.accountCode.trim(),
+                    requesterName: forgotPassForm.requesterName.trim(),
+                    contactPhone: forgotPassForm.contactPhone.trim(),
+                    note: forgotPassForm.note.trim(),
+                    chatToken: getOrCreateSupportChatToken()
+                  });
+                  applySupportChatView(res);
+                  setForgotPassModalOpen(false);
+                  setForgotPassForm((prev) => ({ ...prev, note: '' }));
+                  setSupportChatOpen(true);
+                  showToast(res.message || 'ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบเรียบร้อยแล้ว');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถส่งคำขอได้', 'error');
+                } finally {
+                  setForgotPassSubmitting(false);
+                }
+              }}
+              className="p-6 space-y-3.5"
+            >
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">ประเภทบัญชีที่ต้องการรีเซ็ต</label>
+                <select
+                  value={forgotPassForm.targetRole}
+                  onChange={(e) =>
+                    setForgotPassForm((p) => ({ ...p, targetRole: e.target.value as SupportChatAccountRole }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-amber-500"
+                >
+                  <option value="school">บัญชีโรงเรียน</option>
+                  <option value="judge">บัญชีกรรมการตัดสิน</option>
+                  <option value="manager">บัญชีผู้จัดการแข่งขัน</option>
+                  <option value="registrar">บัญชีเจ้าหน้าที่ลงทะเบียน</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">
+                  {forgotPassForm.targetRole === 'school' ? 'รหัสสถานศึกษา (Username) *' : 'ชื่อผู้ใช้ (Username) *'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={forgotPassForm.accountCode}
+                  onChange={(e) => setForgotPassForm((p) => ({ ...p, accountCode: e.target.value }))}
+                  placeholder={forgotPassForm.targetRole === 'school' ? 'ระบุรหัสสถานศึกษา 8-10 หลัก' : 'ระบุ Username ของบัญชี'}
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">ชื่อผู้ติดต่อ / ชื่อโรงเรียน *</label>
+                <input
+                  type="text"
+                  required
+                  value={forgotPassForm.requesterName}
+                  onChange={(e) => setForgotPassForm((p) => ({ ...p, requesterName: e.target.value }))}
+                  placeholder="ระบุชื่อผู้แจ้ง หรือชื่อโรงเรียน"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">เบอร์โทรศัพท์ติดต่อกลับ</label>
+                <input
+                  type="tel"
+                  value={forgotPassForm.contactPhone}
+                  onChange={(e) => setForgotPassForm((p) => ({ ...p, contactPhone: e.target.value }))}
+                  placeholder="เช่น 08x-xxx-xxxx"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-amber-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-600 mb-1">หมายเหตุเพิ่มเติม (ถ้ามี)</label>
+                <textarea
+                  rows={2}
+                  value={forgotPassForm.note}
+                  onChange={(e) => setForgotPassForm((p) => ({ ...p, note: e.target.value }))}
+                  placeholder="เช่น ต้องการตั้งรหัสผ่านชั่วคราวหรือเปลี่ยนผู้ประสานงาน"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-amber-500 resize-none"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={forgotPassSubmitting}
+                  onClick={() => setForgotPassModalOpen(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="submit"
+                  disabled={forgotPassSubmitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-bold shadow-sm cursor-pointer"
+                >
+                  {forgotPassSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+                  <span>ส่งคำขอรีเซ็ตรหัสผ่าน</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Support Chat Button & Drawer */}
+      <div className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 print:hidden">
+        {!supportChatOpen ? (
+          <button
+            type="button"
+            onClick={() => setSupportChatOpen(true)}
+            className="relative inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-emerald-600 via-teal-600 to-emerald-700 hover:opacity-95 text-white font-bold px-4 py-3 text-xs sm:text-sm shadow-xl border border-emerald-400/40 transition cursor-pointer"
+          >
+            <MessageSquare className="w-4 h-4 shrink-0" />
+            <span>{authSession.role === 'admin' ? 'กล่องข้อความช่วยเหลือ' : 'ติดต่อผู้ดูแลระบบ'}</span>
+            {(authSession.role === 'admin' ? supportChatUnreadAdmin : supportChatUnreadUser) > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1.5 rounded-full bg-rose-500 text-white text-[11px] font-extrabold shadow-sm">
+                {authSession.role === 'admin' ? supportChatUnreadAdmin : supportChatUnreadUser}
+              </span>
+            )}
+          </button>
+        ) : (
+          <div
+            className={`rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden flex flex-col ${
+              authSession.role === 'admin'
+                ? 'w-[calc(100vw-2rem)] sm:w-[680px] h-[520px] max-h-[82vh]'
+                : 'w-[calc(100vw-2rem)] sm:w-[390px] h-[490px] max-h-[80vh]'
+            }`}
+          >
+            <div className="bg-gradient-to-r from-emerald-700 via-teal-700 to-emerald-800 px-4 py-3.5 text-white flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <MessageSquare className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold truncate">
+                    {authSession.role === 'admin' ? 'กล่องข้อความ & คำขอรีเซ็ตรหัสผ่าน' : 'ติดต่อสอบถามผู้ดูแลระบบ'}
+                  </div>
+                  <div className="text-[11px] text-emerald-100 truncate">
+                    {authSession.role === 'admin'
+                      ? `ทั้งหมด ${supportThreads.length} ห้องสนทนา • ยังไม่อ่าน ${supportChatUnreadAdmin} ข้อความ`
+                      : authSession.role === 'guest'
+                      ? 'สอบถามปัญหาการใช้งานหรือติดตามคำขอรีเซ็ตรหัสผ่าน'
+                      : `เข้าสู่ระบบในนาม ${authSession.displayName}`}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSupportChatOpen(false)}
+                aria-label="ปิดหน้าต่างแชท"
+                className="rounded-full bg-white/15 hover:bg-white/25 p-1.5 text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {authSession.role === 'admin' ? (
+              <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
+                {/* Thread List */}
+                <div className="w-full sm:w-60 border-b sm:border-b-0 sm:border-r border-slate-200 bg-slate-50/70 overflow-y-auto max-h-40 sm:max-h-none divide-y divide-slate-200/70 shrink-0">
+                  {supportThreads.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-slate-400">
+                      ยังไม่มีข้อความติดต่อเข้ามาในระบบ
+                    </div>
+                  ) : (
+                    supportThreads.map((thr) => {
+                      const isActive = thr.id === (supportChatActiveThreadId || supportThreads[0]?.id);
+                      const lastMsg = thr.messages?.[thr.messages.length - 1];
+                      return (
+                        <button
+                          key={thr.id}
+                          type="button"
+                          onClick={() => {
+                            setSupportChatActiveThreadId(thr.id);
+                            if (thr.unreadByAdmin > 0) {
+                              void markSupportChatRead(thr.id);
+                            }
+                          }}
+                          className={`w-full text-left p-3 transition cursor-pointer ${
+                            isActive ? 'bg-amber-50/90 border-l-4 border-l-amber-500' : 'hover:bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xs font-extrabold text-slate-800 truncate">{thr.senderName}</span>
+                            {thr.unreadByAdmin > 0 && (
+                              <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-bold shrink-0">
+                                {thr.unreadByAdmin}
+                              </span>
+                            )}
+                          </div>
+                          {thr.kind === 'password_reset' && (
+                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-bold">
+                              คำขอรีเซ็ตรหัสผ่าน
+                            </span>
+                          )}
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                            {thr.senderMeta || lastMsg?.text || ''}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Active Conversation */}
+                {(() => {
+                  const activeThread =
+                    supportThreads.find((t) => t.id === supportChatActiveThreadId) || supportThreads[0] || null;
+                  if (!activeThread) {
+                    return (
+                      <div className="flex-1 flex items-center justify-center text-xs text-slate-400 p-6 text-center">
+                        เลือกห้องสนทนาทางซ้ายเพื่อดูข้อความและตอบกลับผู้ติดต่อ
+                      </div>
+                    );
+                  }
+                  const jumpSubmenuMap: Record<SupportChatAccountRole, 'schools' | 'judges' | 'managers' | 'registrars'> = {
+                    school: 'schools',
+                    judge: 'judges',
+                    manager: 'managers',
+                    registrar: 'registrars'
+                  };
+                  const jumpRoleLabel: Record<SupportChatAccountRole, string> = {
+                    school: 'บัญชีโรงเรียน',
+                    judge: 'บัญชีกรรมการ',
+                    manager: 'ผู้จัดการแข่งขัน',
+                    registrar: 'จนท.ลงทะเบียน'
+                  };
+                  return (
+                    <div className="flex-1 min-h-0 flex flex-col bg-white">
+                      <div className="px-4 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/40 shrink-0">
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-800 truncate">{activeThread.senderName}</div>
+                          <div className="text-[11px] text-slate-500 truncate">{activeThread.senderMeta || activeThread.senderRole}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {activeThread.kind === 'password_reset' && activeThread.targetRole && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveMenu('admin-manage');
+                                setAdminMenuExpanded(true);
+                                setActiveAdminSubmenu(jumpSubmenuMap[activeThread.targetRole as SupportChatAccountRole] || 'schools');
+                                setSupportChatOpen(false);
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 px-2.5 py-1 text-[11px] font-bold cursor-pointer"
+                            >
+                              <KeyRound className="w-3 h-3" />
+                              <span>ไปรีเซ็ต{jumpRoleLabel[activeThread.targetRole as SupportChatAccountRole]}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openConfirmDialog(
+                                'ยืนยันลบห้องสนทนา',
+                                `ต้องการลบประวัติข้อความของ "${activeThread.senderName}" ออกจากระบบใช่หรือไม่?`,
+                                async () => {
+                                  try {
+                                    const res = await appApiCall('/support-chat/delete', {
+                                      threadId: activeThread.id
+                                    });
+                                    applySupportChatView(res);
+                                    setSupportChatActiveThreadId('');
+                                    showToast(res.message || 'ลบห้องสนทนาเรียบร้อยแล้ว');
+                                  } catch (err) {
+                                    showToast(err instanceof Error ? err.message : 'ไม่สามารถลบห้องสนทนาได้', 'error');
+                                  }
+                                },
+                                'ลบห้องสนทนา'
+                              )
+                            }
+                            title="ลบห้องสนทนา"
+                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5 bg-slate-50/40">
+                        {(activeThread.messages || []).map((msg) => {
+                          const isAdminMsg = msg.senderRole === 'admin';
+                          return (
+                            <div key={msg.id} className={`flex flex-col ${isAdminMsg ? 'items-end' : 'items-start'}`}>
+                              <div className="text-[10px] text-slate-400 mb-0.5 px-1">
+                                {msg.senderName} • {new Date(msg.createdAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
+                              </div>
+                              <div
+                                className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                                  isAdminMsg
+                                    ? 'bg-emerald-600 text-white rounded-br-sm'
+                                    : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-2xs'
+                                }`}
+                              >
+                                {msg.text}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const trimmed = supportChatDraft.trim();
+                          if (!trimmed || supportChatSending) return;
+                          setSupportChatSending(true);
+                          try {
+                            const res = await appApiCall('/support-chat/send', {
+                              threadId: activeThread.id,
+                              text: trimmed
+                            });
+                            applySupportChatView(res);
+                            setSupportChatDraft('');
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'ส่งข้อความไม่สำเร็จ', 'error');
+                          } finally {
+                            setSupportChatSending(false);
+                          }
+                        }}
+                        className="p-3 border-t border-slate-200 bg-white flex items-center gap-2 shrink-0"
+                      >
+                        <input
+                          type="text"
+                          value={supportChatDraft}
+                          onChange={(e) => setSupportChatDraft(e.target.value)}
+                          placeholder="พิมพ์ข้อความตอบกลับผู้ติดต่อ..."
+                          className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                        />
+                        <button
+                          type="submit"
+                          disabled={supportChatSending || !supportChatDraft.trim()}
+                          className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold px-3.5 py-2 text-xs cursor-pointer"
+                        >
+                          {supportChatSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                          <span>ส่ง</span>
+                        </button>
+                      </form>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 flex flex-col bg-white">
+                {authSession.role === 'guest' && (!supportThread || supportThread.messages.length === 0) && (
+                  <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 grid grid-cols-2 gap-2 shrink-0">
+                    <input
+                      type="text"
+                      value={supportChatGuestName}
+                      onChange={(e) => setSupportChatGuestName(e.target.value)}
+                      placeholder="ชื่อผู้ติดต่อ / โรงเรียน"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-emerald-500"
+                    />
+                    <input
+                      type="tel"
+                      value={supportChatGuestPhone}
+                      onChange={(e) => setSupportChatGuestPhone(e.target.value)}
+                      placeholder="เบอร์โทรติดต่อกลับ"
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
+
+                <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-2.5 bg-slate-50/40">
+                  {!supportThread || supportThread.messages.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center px-4 space-y-2 text-slate-400">
+                      <MessageSquare className="w-8 h-8 text-emerald-500/60" />
+                      <div className="text-xs font-bold text-slate-600">
+                        เริ่มต้นสนทนากับผู้ดูแลระบบ
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        สอบถามปัญหาการสมัครแข่งขัน การพิมพ์บัตร หรือรอรับคำตอบจากการขอรีเซ็ตรหัสผ่านได้ที่นี่
+                      </p>
+                    </div>
+                  ) : (
+                    supportThread.messages.map((msg) => {
+                      const isSelf = msg.senderRole !== 'admin';
+                      return (
+                        <div key={msg.id} className={`flex flex-col ${isSelf ? 'items-end' : 'items-start'}`}>
+                          <div className="text-[10px] text-slate-400 mb-0.5 px-1">
+                            {isSelf ? msg.senderName : 'ผู้ดูแลระบบ'} •{' '}
+                            {new Date(msg.createdAt).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
+                          </div>
+                          <div
+                            className={`max-w-[85%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words ${
+                              isSelf
+                                ? 'bg-emerald-600 text-white rounded-br-sm'
+                                : 'bg-white border border-slate-200 text-slate-800 rounded-bl-sm shadow-2xs'
+                            }`}
+                          >
+                            {msg.text}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const trimmed = supportChatDraft.trim();
+                    if (!trimmed || supportChatSending) return;
+                    setSupportChatSending(true);
+                    try {
+                      const res = await appApiCall('/support-chat/send', {
+                        kind: 'general',
+                        text: trimmed,
+                        guestName: supportChatGuestName.trim(),
+                        contactPhone: supportChatGuestPhone.trim(),
+                        chatToken: getOrCreateSupportChatToken()
+                      });
+                      applySupportChatView(res);
+                      setSupportChatDraft('');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'ส่งข้อความไม่สำเร็จ', 'error');
+                    } finally {
+                      setSupportChatSending(false);
+                    }
+                  }}
+                  className="p-3 border-t border-slate-200 bg-white flex items-center gap-2 shrink-0"
+                >
+                  <input
+                    type="text"
+                    value={supportChatDraft}
+                    onChange={(e) => setSupportChatDraft(e.target.value)}
+                    placeholder="พิมพ์ข้อความถึงผู้ดูแลระบบ..."
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={supportChatSending || !supportChatDraft.trim()}
+                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold px-3.5 py-2 text-xs cursor-pointer"
+                  >
+                    {supportChatSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                    <span>ส่ง</span>
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

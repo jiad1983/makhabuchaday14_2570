@@ -1,0 +1,173 @@
+/**
+ * Security Rule Verification Payloads (Dirty Dozen)
+ * Intended for validation against Firebase Firestore Security Rules Emulator.
+ */
+export interface SecurityTestCase {
+  name: string;
+  actor: { uid?: string; email?: string; email_verified?: boolean } | null;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  path: string;
+  payload?: Record<string, unknown>;
+  expected: 'PERMISSION_DENIED' | 'ALLOW';
+}
+
+export const DIRTY_DOZEN_SECURITY_TESTS: SecurityTestCase[] = [
+  {
+    name: '1. Anonymous write to schools',
+    actor: null,
+    operation: 'create',
+    path: 'schools/sch_hack',
+    payload: { id: 'sch_hack', schoolCode: '9999', name: 'Hack School', ownerUid: 'anon' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '2. Unverified admin email spoof',
+    actor: { uid: 'spoof1', email: 'jiad_1983@hotmail.com', email_verified: false },
+    operation: 'get',
+    path: 'schools/sch_1',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '3. Self-assigned admin role on /users/{uid}',
+    actor: { uid: 'user_abc', email: 'teacher@example.com', email_verified: true },
+    operation: 'create',
+    path: 'users/user_abc',
+    payload: { uid: 'user_abc', displayName: 'Teacher', role: 'admin', linkedSchoolId: '', linkedJudgeId: '' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '4. Shadow field injection on registration',
+    actor: { uid: 'user_abc', email: 'teacher@example.com', email_verified: true },
+    operation: 'create',
+    path: 'registrations/reg_shadow',
+    payload: {
+      id: 'reg_shadow',
+      schoolId: 'sch_1',
+      ownerUid: 'user_abc',
+      competitionId: 'comp-1',
+      level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
+      students: [{ name: 'Student', photoUrl: '' }],
+      coaches: [{ name: 'Coach', photoUrl: '' }],
+      qualifyingSong: '',
+      finalSong: '',
+      isVerified: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '5. Owner UID spoofing on registration create',
+    actor: { uid: 'user_abc', email: 'teacher@example.com', email_verified: true },
+    operation: 'create',
+    path: 'registrations/reg_spoof',
+    payload: {
+      id: 'reg_spoof',
+      schoolId: 'sch_1',
+      ownerUid: 'victim_uid',
+      competitionId: 'comp-1',
+      level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
+      students: [{ name: 'Student', photoUrl: '' }],
+      coaches: [{ name: 'Coach', photoUrl: '' }],
+      qualifyingSong: '',
+      finalSong: '',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '6. Orphan registration referencing missing school',
+    actor: { uid: 'user_abc', email: 'teacher@example.com', email_verified: true },
+    operation: 'create',
+    path: 'registrations/reg_orphan',
+    payload: {
+      id: 'reg_orphan',
+      schoolId: 'non_existent_school',
+      ownerUid: 'user_abc',
+      competitionId: 'comp-1',
+      level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
+      students: [{ name: 'Student', photoUrl: '' }],
+      coaches: [{ name: 'Coach', photoUrl: '' }],
+      qualifyingSong: '',
+      finalSong: '',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '7. Document ID poisoning (> 128 chars)',
+    actor: { uid: 'admin_1', email: 'jiad_1983@hotmail.com', email_verified: true },
+    operation: 'create',
+    path: `schools/${'a'.repeat(150)}`,
+    payload: { id: 'a'.repeat(150), schoolCode: '101', name: 'Bad ID', ownerUid: 'admin_1' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '8. Score value poisoning (> 100)',
+    actor: { uid: 'judge_uid', email: 'judge@example.com', email_verified: true },
+    operation: 'create',
+    path: 'scores/score_bad',
+    payload: {
+      id: 'score_bad',
+      registrationId: 'reg_1',
+      competitionId: 'comp-1',
+      level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
+      judgeId: 'jdg_1',
+      judgeUid: 'judge_uid',
+      round: 'single',
+      totalScore: 999,
+      criteriaDetails: {},
+      evalLocked: false,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '9. Updating locked score as non-admin judge',
+    actor: { uid: 'judge_uid', email: 'judge@example.com', email_verified: true },
+    operation: 'update',
+    path: 'scores/score_locked',
+    payload: { totalScore: 98 },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '10. Cross-user PII read on /users/{otherUid}/private/info',
+    actor: { uid: 'user_abc', email: 'teacher@example.com', email_verified: true },
+    operation: 'get',
+    path: 'users/user_victim/private/info',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '11. Unbounded student array (> 10 elements)',
+    actor: { uid: 'user_abc', email: 'teacher@example.com', email_verified: true },
+    operation: 'create',
+    path: 'registrations/reg_big_arr',
+    payload: {
+      id: 'reg_big_arr',
+      schoolId: 'sch_1',
+      ownerUid: 'user_abc',
+      competitionId: 'comp-10',
+      level: 'ไม่จำกัดระดับ',
+      students: Array.from({ length: 15 }, (_, i) => ({ name: `S${i}`, photoUrl: '' })),
+      coaches: [{ name: 'Coach', photoUrl: '' }],
+      qualifyingSong: '',
+      finalSong: '',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '12. Client-forged timestamp on registration create',
+    actor: { uid: 'user_abc', email: 'teacher@example.com', email_verified: true },
+    operation: 'create',
+    path: 'registrations/reg_fake_time',
+    payload: {
+      id: 'reg_fake_time',
+      schoolId: 'sch_1',
+      ownerUid: 'user_abc',
+      competitionId: 'comp-1',
+      level: 'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
+      students: [{ name: 'Student', photoUrl: '' }],
+      coaches: [{ name: 'Coach', photoUrl: '' }],
+      qualifyingSong: '',
+      finalSong: '',
+      createdAt: '2020-01-01T00:00:00.000Z',
+      updatedAt: '2020-01-01T00:00:00.000Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+];

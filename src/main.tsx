@@ -15,9 +15,18 @@ class RootErrorBoundary extends Component<{children: ReactNode}, RootErrorBounda
   }
 
   static getDerivedStateFromError(error: Error): RootErrorBoundaryState {
+    let displayMessage = error?.message || 'เกิดข้อผิดพลาดระหว่างแสดงผลหน้าเว็บ';
+    try {
+      const parsed = JSON.parse(displayMessage);
+      if (parsed && typeof parsed === 'object' && typeof parsed.error === 'string') {
+        displayMessage = `การเข้าถึงข้อมูลถูกจำกัดสิทธิ์ (${parsed.operationType || 'read'}: ${parsed.error})`;
+      }
+    } catch {
+      // plain error message
+    }
     return {
       hasError: true,
-      errorMessage: error?.message || 'เกิดข้อผิดพลาดระหว่างแสดงผลหน้าเว็บ',
+      errorMessage: displayMessage,
     };
   }
 

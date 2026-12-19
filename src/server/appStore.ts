@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { createStoreBackendDriver, type StoreDomainKey } from './sqliteStore.ts';
 
 export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds', 'documents', 'announcements'] as const;
 export type UploadCategory = (typeof UPLOAD_CATEGORIES)[number];
@@ -208,6 +209,15 @@ export function isChairmanJudgePosition(position?: string): boolean {
   return pos.includes('ประธาน') && !pos.includes('รองประธาน');
 }
 
+export const ALLOWED_FINALIST_LIMITS = [5, 7, 10] as const;
+export type FinalistLimit = (typeof ALLOWED_FINALIST_LIMITS)[number];
+
+export function normalizeFinalistLimit(raw: unknown): FinalistLimit {
+  const n = Number(raw);
+  if (n === 5 || n === 7 || n === 10) return n;
+  return 10;
+}
+
 export interface EvalMetaRecord {
   status: string;
   approved: boolean;
@@ -216,6 +226,7 @@ export interface EvalMetaRecord {
   judgeCompleted?: boolean;
   judgeCompletedAt?: string;
   judgeCompletedBy?: string;
+  finalistLimit?: FinalistLimit;
 }
 
 export interface AppNewsTicker {
@@ -386,6 +397,104 @@ interface AppStoreState {
   dharmaQuizSheets: Record<string, DharmaQuizSheetRecord>;
   competitionOrders: Record<string, CompetitionDrawOrderRecord>;
   customCriteriaByComp: Record<string, CriterionDef[]>;
+  supportThreads: SupportChatThread[];
+}
+
+type SupportChatSenderRole = 'guest' | 'school' | 'judge' | 'manager' | 'registrar' | 'admin';
+type SupportChatAccountRole = 'school' | 'judge' | 'manager' | 'registrar';
+type SupportChatKind = 'general' | 'password_reset';
+
+interface SupportChatMessage {
+  id: string;
+  senderRole: SupportChatSenderRole;
+  senderName: string;
+  text: string;
+  createdAt: string;
+}
+
+interface SupportChatThread {
+  id: string;
+  ownerKey: string;
+  senderRole: 'guest' | SupportChatAccountRole;
+  senderName: string;
+  senderMeta: string;
+  kind: SupportChatKind;
+  targetRole: SupportChatAccountRole | '';
+  accountCode: string;
+  contactPhone: string;
+  unreadByAdmin: number;
+  unreadByUser: number;
+  createdAt: string;
+  updatedAt: string;
+  messages: SupportChatMessage[];
+}
+
+function mergeSupportThreads(raw: unknown): SupportChatThread[] {
+  if (!Array.isArray(raw)) return [];
+  const validSenderRoles = new Set(['guest', 'school', 'judge', 'manager', 'registrar']);
+  const validMsgRoles = new Set(['guest', 'school', 'judge', 'manager', 'registrar', 'admin']);
+  const validTargetRoles = new Set(['school', 'judge', 'manager', 'registrar']);
+  const out: SupportChatThread[] = [];
+  const seenIds = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const id = String((item as any).id || '').trim().slice(0, 80);
+    const ownerKey = String((item as any).ownerKey || '').trim().slice(0, 120);
+    if (!id || !ownerKey || seenIds.has(id)) continue;
+    seenIds.add(id);
+    const rawSenderRole = String((item as any).senderRole || 'guest').trim();
+    const senderRole = (validSenderRoles.has(rawSenderRole) ? rawSenderRole : 'guest') as
+      | 'guest'
+      | SupportChatAccountRole;
+    const rawTargetRole = String((item as any).targetRole || '').trim();
+    const targetRole = (validTargetRoles.has(rawTargetRole) ? rawTargetRole : '') as
+      | SupportChatAccountRole
+      | '';
+    const kind: SupportChatKind = (item as any).kind === 'password_reset' ? 'password_reset' : 'general';
+    const rawMsgs = Array.isArray((item as any).messages) ? (item as any).messages : [];
+    const messages: SupportChatMessage[] = [];
+    for (const m of rawMsgs.slice(-100)) {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+      const mText = String((m as any).text || '').trim().slice(0, 600);
+      if (!mText) continue;
+      const mRoleRaw = String((m as any).senderRole || 'guest').trim();
+      const mRole = (validMsgRoles.has(mRoleRaw) ? mRoleRaw : 'guest') as SupportChatSenderRole;
+      messages.push({
+        id: String((m as any).id || crypto.randomUUID()).trim().slice(0, 80),
+        senderRole: mRole,
+        senderName: String((m as any).senderName || 'ผู้ใช้งาน').trim().slice(0, 120),
+        text: mText,
+        createdAt: typeof (m as any).createdAt === 'string' && (m as any).createdAt ? (m as any).createdAt : new Date().toISOString(),
+      });
+    }
+    if (messages.length === 0) continue;
+    const createdAt =
+      typeof (item as any).createdAt === 'string' && (item as any).createdAt
+        ? (item as any).createdAt
+        : messages[0].createdAt;
+    const updatedAt =
+      typeof (item as any).updatedAt === 'string' && (item as any).updatedAt
+        ? (item as any).updatedAt
+        : messages[messages.length - 1].createdAt;
+    out.push({
+      id,
+      ownerKey,
+      senderRole,
+      senderName: String((item as any).senderName || 'ผู้ใช้งาน').trim().slice(0, 120),
+      senderMeta: String((item as any).senderMeta || '').trim().slice(0, 160),
+      kind,
+      targetRole,
+      accountCode: String((item as any).accountCode || '').trim().slice(0, 80),
+      contactPhone: String((item as any).contactPhone || '').trim().slice(0, 40),
+      unreadByAdmin: Math.max(0, Math.floor(Number((item as any).unreadByAdmin || 0))),
+      unreadByUser: Math.max(0, Math.floor(Number((item as any).unreadByUser || 0))),
+      createdAt,
+      updatedAt,
+      messages,
+    });
+  }
+  out.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  return out.slice(0, 200);
 }
 
 function normalizeCompetitionOrdersMap(raw: unknown): Record<string, CompetitionDrawOrderRecord> {
@@ -1232,6 +1341,7 @@ function createInitialAppStore(): AppStoreState {
     dharmaQuizSheets: {},
     competitionOrders: {},
     customCriteriaByComp: criteriaMap,
+    supportThreads: [],
     managers: [],
     registrars: [],
   };
@@ -1285,7 +1395,7 @@ export function createAppStoreRouter(options: {
     fs.mkdirSync(path.resolve(uploadsDir, cat), { recursive: true });
   }
 
-  const storeFiles = {
+  const storeFiles: Record<StoreDomainKey, string> = {
     system: path.resolve(storeDir, 'system.json'),
     schools: path.resolve(storeDir, 'schools.json'),
     judges: path.resolve(storeDir, 'judges.json'),
@@ -1297,58 +1407,67 @@ export function createAppStoreRouter(options: {
     criteria: path.resolve(storeDir, 'criteria.json'),
   };
 
+  const backendDriver = createStoreBackendDriver({
+    dataDir,
+    storeDir,
+    legacyJsonFiles: storeFiles,
+  });
+
   function saveStore(state: AppStoreState): void {
-    writeAtomicJson(storeFiles.system, {
-      adminCredentials: state.adminCredentials,
-      registrationOpen: state.registrationOpen,
-      newsTicker: state.newsTicker,
-      announcementBoard: state.announcementBoard,
-      certNumberConfig: state.certNumberConfig,
-      menuPermissions: state.menuPermissions,
-      backgrounds: state.backgrounds,
-      documents: state.documents,
-      visitorStats: state.visitorStats,
+    backendDriver.saveDomains({
+      system: {
+        adminCredentials: state.adminCredentials,
+        registrationOpen: state.registrationOpen,
+        newsTicker: state.newsTicker,
+        announcementBoard: state.announcementBoard,
+        certNumberConfig: state.certNumberConfig,
+        menuPermissions: state.menuPermissions,
+        backgrounds: state.backgrounds,
+        documents: state.documents,
+        visitorStats: state.visitorStats,
+        supportThreads: state.supportThreads,
+      },
+      schools: state.schools,
+      judges: state.judges,
+      managers: state.managers,
+      registrars: state.registrars,
+      schedules: state.schedules,
+      registrations: state.registrations,
+      scores: {
+        scores: state.scores,
+        scoreCriteriaDetails: state.scoreCriteriaDetails,
+        roundScores: state.roundScores,
+        roundScoreCriteriaDetails: state.roundScoreCriteriaDetails,
+        checkIns: state.checkIns,
+        trophyCheckIns: state.trophyCheckIns,
+        evalMeta: state.evalMeta,
+        absentRegs: state.absentRegs,
+        recusedJudges: state.recusedJudges,
+        tieBreakNotes: state.tieBreakNotes,
+        dharmaQuizConfigs: state.dharmaQuizConfigs,
+        dharmaQuizSheets: state.dharmaQuizSheets,
+        competitionOrders: state.competitionOrders,
+      },
+      criteria: state.customCriteriaByComp,
     });
-    writeAtomicJson(storeFiles.schools, state.schools);
-    writeAtomicJson(storeFiles.judges, state.judges);
-    writeAtomicJson(storeFiles.managers, state.managers);
-    writeAtomicJson(storeFiles.registrars, state.registrars);
-    writeAtomicJson(storeFiles.schedules, state.schedules);
-    writeAtomicJson(storeFiles.registrations, state.registrations);
-    writeAtomicJson(storeFiles.scores, {
-      scores: state.scores,
-      scoreCriteriaDetails: state.scoreCriteriaDetails,
-      roundScores: state.roundScores,
-      roundScoreCriteriaDetails: state.roundScoreCriteriaDetails,
-      checkIns: state.checkIns,
-      trophyCheckIns: state.trophyCheckIns,
-      evalMeta: state.evalMeta,
-      absentRegs: state.absentRegs,
-      recusedJudges: state.recusedJudges,
-      tieBreakNotes: state.tieBreakNotes,
-      dharmaQuizConfigs: state.dharmaQuizConfigs,
-      dharmaQuizSheets: state.dharmaQuizSheets,
-      competitionOrders: state.competitionOrders,
-    });
-    writeAtomicJson(storeFiles.criteria, state.customCriteriaByComp);
   }
 
   function loadStore(): AppStoreState {
-    if (!fs.existsSync(storeFiles.system)) {
+    if (!backendDriver.hasInitialized()) {
       const initial = createInitialAppStore();
       saveStore(initial);
       return initial;
     }
     const defaults = createInitialAppStore();
-    const sys = readJsonSafe<Partial<AppStoreState>>(storeFiles.system, {});
-    const schools = readJsonSafe<StoredAppSchool[]>(storeFiles.schools, defaults.schools);
-    const judges = readJsonSafe<StoredAppJudge[]>(storeFiles.judges, defaults.judges);
-    const managers = readJsonSafe<StoredAppManager[]>(storeFiles.managers, defaults.managers);
-    const registrars = readJsonSafe<StoredAppRegistrar[]>(storeFiles.registrars, defaults.registrars);
-    const schedules = readJsonSafe<Record<string, AppScheduleItem>>(storeFiles.schedules, {});
-    const registrations = readJsonSafe<AppRegistration[]>(storeFiles.registrations, defaults.registrations);
-    const scoreBundle = readJsonSafe<Partial<AppStoreState>>(storeFiles.scores, {});
-    const criteria = readJsonSafe<Record<string, CriterionDef[]>>(storeFiles.criteria, defaults.customCriteriaByComp);
+    const sys = backendDriver.loadDomain<Partial<AppStoreState>>('system', {});
+    const schools = backendDriver.loadDomain<StoredAppSchool[]>('schools', defaults.schools);
+    const judges = backendDriver.loadDomain<StoredAppJudge[]>('judges', defaults.judges);
+    const managers = backendDriver.loadDomain<StoredAppManager[]>('managers', defaults.managers);
+    const registrars = backendDriver.loadDomain<StoredAppRegistrar[]>('registrars', defaults.registrars);
+    const schedules = backendDriver.loadDomain<Record<string, AppScheduleItem>>('schedules', {});
+    const registrations = backendDriver.loadDomain<AppRegistration[]>('registrations', defaults.registrations);
+    const scoreBundle = backendDriver.loadDomain<Partial<AppStoreState>>('scores', {});
+    const criteria = backendDriver.loadDomain<Record<string, CriterionDef[]>>('criteria', defaults.customCriteriaByComp);
 
     const rawJudges = Array.isArray(judges) ? judges : defaults.judges;
     let judgeMigrated = false;
@@ -1395,6 +1514,7 @@ export function createAppStoreRouter(options: {
       dharmaQuizSheets: scoreBundle.dharmaQuizSheets || {},
       competitionOrders: normalizeCompetitionOrdersMap((scoreBundle as any).competitionOrders),
       customCriteriaByComp: criteria && Object.keys(criteria).length > 0 ? criteria : defaults.customCriteriaByComp,
+      supportThreads: mergeSupportThreads((sys as any).supportThreads),
     };
     let scheduleMigrated = false;
     Object.keys(loaded.schedules).forEach((k) => {
@@ -1421,16 +1541,56 @@ export function createAppStoreRouter(options: {
   const countedVisitIds = new Set<string>();
 
   const DHARMA_CLAIM_TTL_MS = 90 * 1000;
-  const dharmaQuizClaims = new Map<string, DharmaQuizClaimRecord>();
+  const dharmaClaimsCache = new Map<string, DharmaQuizClaimRecord>();
+  for (const [k, c] of backendDriver.getDharmaClaims().entries()) {
+    dharmaClaimsCache.set(k, {
+      registrationId: c.registrationId,
+      actorId: c.actorId,
+      judgeId: c.judgeId,
+      judgeName: c.judgeName,
+      mode: 'sheet',
+      claimedAt: new Date(c.claimedAt || Date.now()).toISOString(),
+      updatedAt: new Date(c.claimedAt || Date.now()).toISOString(),
+      expiresAt: c.expiresAt,
+    });
+  }
+  const dharmaQuizClaims = {
+    get(regId: string): DharmaQuizClaimRecord | undefined {
+      return dharmaClaimsCache.get(regId);
+    },
+    set(regId: string, claim: DharmaQuizClaimRecord): void {
+      dharmaClaimsCache.set(regId, claim);
+      const regObj = appState.registrations.find((r) => r.id === regId);
+      backendDriver.upsertDharmaClaim({
+        registrationId: claim.registrationId,
+        actorId: claim.actorId,
+        judgeId: claim.judgeId,
+        judgeName: claim.judgeName,
+        competitionId: regObj?.competitionId || 'comp-7',
+        level: regObj?.level || '',
+        claimedAt: Date.parse(claim.claimedAt) || Date.now(),
+        expiresAt: claim.expiresAt,
+      });
+    },
+    delete(regId: string): boolean {
+      const existed = dharmaClaimsCache.delete(regId);
+      backendDriver.deleteDharmaClaim(regId);
+      return existed;
+    },
+    forEach(cb: (claim: DharmaQuizClaimRecord, regId: string) => void): void {
+      dharmaClaimsCache.forEach((v, k) => cb(v, k));
+    },
+  };
   const dharmaSseClients = new Set<Response>();
 
   function pruneDharmaClaims(): void {
     const now = Date.now();
-    dharmaQuizClaims.forEach((claim, regId) => {
+    dharmaClaimsCache.forEach((claim, regId) => {
       if (!claim || claim.expiresAt <= now) {
-        dharmaQuizClaims.delete(regId);
+        dharmaClaimsCache.delete(regId);
       }
     });
+    backendDriver.purgeExpiredDharmaClaims(now);
   }
 
   function getClientDharmaClaims(): Record<string, DharmaQuizClaimRecord> {
@@ -2002,6 +2162,7 @@ export function createAppStoreRouter(options: {
     }
 
     return {
+      engine: backendDriver.engine,
       totalUploadFiles,
       totalUploadBytes,
       categories,
@@ -2017,8 +2178,117 @@ export function createAppStoreRouter(options: {
     };
   }
 
-  function buildClientState(sessionUser: AppSessionUser) {
+  function sanitizeSupportChatToken(raw: unknown): string {
+    const val = String(raw || '').trim();
+    return /^[A-Za-z0-9_-]{16,80}$/.test(val) ? val : '';
+  }
+
+  function resolveSupportChatIdentity(
+    sessionUser: AppSessionUser,
+    rawChatToken?: unknown
+  ): {
+    isAdmin: boolean;
+    ownerKey: string;
+    senderRole: 'guest' | SupportChatAccountRole;
+    senderName: string;
+    senderMeta: string;
+  } {
+    if (sessionUser.role === 'admin') {
+      return {
+        isAdmin: true,
+        ownerKey: 'admin',
+        senderRole: 'guest',
+        senderName: sessionUser.displayName || 'ผู้ดูแลระบบ',
+        senderMeta: 'ผู้ดูแลระบบ',
+      };
+    }
+    if (sessionUser.role === 'school' && sessionUser.schoolId) {
+      const sch = appState.schools.find((s) => s.id === sessionUser.schoolId);
+      if (sch) {
+        return {
+          isAdmin: false,
+          ownerKey: `school:${sch.id}`,
+          senderRole: 'school',
+          senderName: sch.name,
+          senderMeta: `รหัสสถานศึกษา ${sch.schoolCode}${sch.phone ? ` • โทร ${sch.phone}` : ''}`,
+        };
+      }
+    }
+    if (sessionUser.role === 'judge' && sessionUser.judgeId) {
+      const jdg = appState.judges.find((j) => j.id === sessionUser.judgeId);
+      if (jdg) {
+        return {
+          isAdmin: false,
+          ownerKey: `judge:${jdg.id}`,
+          senderRole: 'judge',
+          senderName: jdg.name,
+          senderMeta: `${jdg.username}${jdg.phone ? ` • โทร ${jdg.phone}` : ''}`,
+        };
+      }
+    }
+    if (sessionUser.role === 'manager' && sessionUser.userId) {
+      const mgr = appState.managers.find((m) => m.id === sessionUser.userId);
+      if (mgr) {
+        return {
+          isAdmin: false,
+          ownerKey: `manager:${mgr.id}`,
+          senderRole: 'manager',
+          senderName: mgr.name,
+          senderMeta: `${mgr.username}${mgr.phone ? ` • โทร ${mgr.phone}` : ''}`,
+        };
+      }
+    }
+    if (sessionUser.role === 'registrar' && sessionUser.userId) {
+      const reg = appState.registrars.find((r) => r.id === sessionUser.userId);
+      if (reg) {
+        return {
+          isAdmin: false,
+          ownerKey: `registrar:${reg.id}`,
+          senderRole: 'registrar',
+          senderName: reg.name,
+          senderMeta: `${reg.username}${reg.phone ? ` • โทร ${reg.phone}` : ''}`,
+        };
+      }
+    }
+    const cleanTok = sanitizeSupportChatToken(rawChatToken);
+    return {
+      isAdmin: false,
+      ownerKey: cleanTok ? `guest:${cleanTok}` : '',
+      senderRole: 'guest',
+      senderName: 'ผู้เยี่ยมชม / ผู้ติดต่อ',
+      senderMeta: 'ผู้ติดต่อทั่วไป',
+    };
+  }
+
+  function buildSupportChatStateForCaller(sessionUser: AppSessionUser, rawChatToken?: unknown) {
     const isAdmin = sessionUser.role === 'admin';
+    if (isAdmin) {
+      const sorted = [...(appState.supportThreads || [])].sort((a, b) =>
+        String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+      );
+      const unreadAdmin = sorted.reduce((acc, t) => acc + Math.max(0, Number(t.unreadByAdmin || 0)), 0);
+      return {
+        supportThreads: sorted,
+        supportThread: null as SupportChatThread | null,
+        supportChatUnreadAdmin: unreadAdmin,
+        supportChatUnreadUser: 0,
+      };
+    }
+    const ident = resolveSupportChatIdentity(sessionUser, rawChatToken);
+    const myThread = ident.ownerKey
+      ? (appState.supportThreads || []).find((t) => t.ownerKey === ident.ownerKey) || null
+      : null;
+    return {
+      supportThreads: [] as SupportChatThread[],
+      supportThread: myThread,
+      supportChatUnreadAdmin: 0,
+      supportChatUnreadUser: myThread ? Math.max(0, Number(myThread.unreadByUser || 0)) : 0,
+    };
+  }
+
+  function buildClientState(sessionUser: AppSessionUser, rawChatToken?: unknown) {
+    const isAdmin = sessionUser.role === 'admin';
+    const supportView = buildSupportChatStateForCaller(sessionUser, rawChatToken);
     const visibleDocuments = Object.fromEntries(
       DOCUMENT_KEYS.map((k) => {
         const item = appState.documents[k];
@@ -2176,6 +2446,13 @@ export function createAppStoreRouter(options: {
       competitionOrders: appState.competitionOrders,
       customCriteriaByComp: appState.customCriteriaByComp,
       storageStats: isAdmin ? getStorageStats() : null,
+      isDefaultAdminPassword: isAdmin
+        ? verifySecret(process.env.ADMIN_PASSCODE || 'admin258456', appState.adminCredentials.passwordHash)
+        : false,
+      supportThreads: supportView.supportThreads,
+      supportThread: supportView.supportThread,
+      supportChatUnreadAdmin: supportView.supportChatUnreadAdmin,
+      supportChatUnreadUser: supportView.supportChatUnreadUser,
     };
   }
 
@@ -2270,12 +2547,19 @@ export function createAppStoreRouter(options: {
     return qRankMap;
   }
 
+  function getAppFinalistLimit(compId: string, level: string): FinalistLimit {
+    const levelTrim = String(level || '').trim();
+    const meta = appState.evalMeta[`${compId}__${level}`] || appState.evalMeta[`${compId}__${levelTrim}`];
+    return normalizeFinalistLimit(meta?.finalistLimit);
+  }
+
   function computeAppTop5Ties(compId: string, level: string): {
     hasTop5Tie: boolean;
     summaryText: string;
     totalRegs: number;
     pendingCount: number;
     missingFinalCount: number;
+    finalistLimit: FinalistLimit;
   } {
     const normalizedLevel = String(level || '').trim();
     const levelRegs = appState.registrations.filter(
@@ -2283,6 +2567,7 @@ export function createAppStoreRouter(options: {
     );
     const judgeById = new Map(appState.judges.map((j) => [j.id, j]));
     const isTwoRound = isTwoRoundCompetition(compId);
+    const finalistLimit = isTwoRound ? getAppFinalistLimit(compId, level) : 10;
     const isDharmaQuiz = compId === 'comp-7';
 
     const scoredEntries: Array<{ reg: AppRegistration; score: number }> = [];
@@ -2359,7 +2644,7 @@ export function createAppStoreRouter(options: {
           return;
         }
         const qRank = qRankMap[it.reg.id] ?? null;
-        const isTop10 = (qRank !== null && qRank <= 10) || (!hasAnyQual && hasFinal);
+        const isTop10 = (qRank !== null && qRank <= finalistLimit) || (!hasAnyQual && hasFinal);
         if (isTop10) {
           finalTop10.push({
             reg: it.reg,
@@ -2415,6 +2700,7 @@ export function createAppStoreRouter(options: {
       totalRegs: levelRegs.length,
       pendingCount,
       missingFinalCount,
+      finalistLimit,
     };
   }
 
@@ -2428,6 +2714,7 @@ export function createAppStoreRouter(options: {
     );
     const judgeById = new Map(appState.judges.map((j) => [j.id, j]));
     const isTwoRound = isTwoRoundCompetition(compId);
+    const finalistLimit = isTwoRound ? getAppFinalistLimit(compId, normalizedLevel) : 10;
     const isDharmaQuiz = compId === 'comp-7';
 
     if (!isTwoRound) {
@@ -2501,7 +2788,7 @@ export function createAppStoreRouter(options: {
       const hasFinal = it.finalCalc.judgeCount > 0;
       if (!hasQual && !hasFinal) return;
       const qRank = qRankMap[it.reg.id] ?? null;
-      const isTop10 = (qRank !== null && qRank <= 10) || (!hasAnyQual && hasFinal);
+      const isTop10 = (qRank !== null && qRank <= finalistLimit) || (!hasAnyQual && hasFinal);
       if (isTop10) {
         finalTop10.push({
           reg: it.reg,
@@ -2542,13 +2829,14 @@ export function createAppStoreRouter(options: {
 
   router.get('/bootstrap', (req: Request, res: Response) => {
     const sessionUser = getSessionFromReq(req, false);
+    const chatToken = req.headers['x-chat-token'] || req.query?.chatToken;
     if (sessionUser.role !== 'guest') {
       const refreshedToken = signAppToken(sessionUser);
       setSessionCookie(req, res, refreshedToken);
-      res.json({ ok: true, token: refreshedToken, state: buildClientState(sessionUser) });
+      res.json({ ok: true, token: refreshedToken, state: buildClientState(sessionUser, chatToken) });
       return;
     }
-    res.json({ ok: true, state: buildClientState(sessionUser) });
+    res.json({ ok: true, state: buildClientState(sessionUser, chatToken) });
   });
 
   router.post('/login', (req: Request, res: Response) => {
@@ -5439,7 +5727,7 @@ export function createAppStoreRouter(options: {
       if (tieCheck.missingFinalCount > 0) {
         res.status(400).json({
           ok: false,
-          error: `ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ${tieCheck.missingFinalCount} ทีม กรุณาบันทึกคะแนนรอบตัดสินให้ครบก่อนแจ้งเสร็จสมบูรณ์`,
+          error: `ยังมีทีมผู้เข้ารอบตัดสิน (1–${tieCheck.finalistLimit}) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ${tieCheck.missingFinalCount} ทีม กรุณาบันทึกคะแนนรอบตัดสินให้ครบก่อนแจ้งเสร็จสมบูรณ์`,
         });
         return;
       }
@@ -5453,6 +5741,7 @@ export function createAppStoreRouter(options: {
     }
     const prevMeta = appState.evalMeta[metaKey];
     appState.evalMeta[metaKey] = {
+      ...(prevMeta || {}),
       status: prevMeta?.status || 'judging',
       approved: Boolean(prevMeta?.approved),
       judgeCompleted: completed,
@@ -5582,15 +5871,16 @@ export function createAppStoreRouter(options: {
     );
 
     if (isTwoRound && reqRound === 'final') {
+      const finalistLimit = getAppFinalistLimit(judge.competitionId, judge.level);
       const qualRankLookup = computeAppQualifyingRankLookup(judge.competitionId, judge.level);
       candidateRegs = candidateRegs.filter((r) => {
         const qr = qualRankLookup[r.id];
-        return qr !== undefined && qr <= 10;
+        return qr !== undefined && qr <= finalistLimit;
       });
       if (candidateRegs.length === 0) {
         res.status(400).json({
           ok: false,
-          error: 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลากสุ่มลำดับรอบตัดสิน',
+          error: `ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–${finalistLimit} จากรอบคัดเลือก) สำหรับจับสลากสุ่มลำดับรอบตัดสิน`,
         });
         return;
       }
@@ -5683,6 +5973,7 @@ export function createAppStoreRouter(options: {
       : (user.displayName || 'ผู้ดูแลระบบ');
 
     appState.evalMeta[metaKey] = {
+      ...(prevMeta || {}),
       status: prevMeta?.status || 'judging',
       approved: Boolean(prevMeta?.approved),
       judgeCompleted: completed,
@@ -5695,6 +5986,79 @@ export function createAppStoreRouter(options: {
       message: completed
         ? 'แจ้งอนุมัติประกาศผลคะแนนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
         : 'ยกเลิกการแจ้งขออนุมัติประกาศผลคะแนนเรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/finalist-limit', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager' && user.role !== 'judge') {
+      res.status(403).json({
+        ok: false,
+        error: 'เฉพาะผู้ดูแลระบบ ผู้จัดการแข่งขัน หรือกรรมการตัดสินที่ได้รับมอบหมายเท่านั้น',
+      });
+      return;
+    }
+
+    let competitionId = String(req.body?.competitionId || '').trim();
+    let level = String(req.body?.level || '').trim();
+
+    if (user.role === 'judge') {
+      const judge = appState.judges.find((j) => j.id === user.judgeId);
+      if (!judge) {
+        res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการตัดสิน' });
+        return;
+      }
+      competitionId = judge.competitionId;
+      level = judge.level;
+    }
+
+    const comp = APP_COMPETITIONS.find((c) => c.id === competitionId);
+    if (!comp || !isTwoRoundCompetition(comp.id)) {
+      res.status(400).json({
+        ok: false,
+        error: 'การกำหนดจำนวนทีมเข้ารอบตัดสินรองรับเฉพาะการแข่งขันร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรมเท่านั้น',
+      });
+      return;
+    }
+    const levelTrim = String(level || '').trim();
+    if (!comp.levels.includes(levelTrim)) {
+      res.status(400).json({ ok: false, error: 'ระดับชั้นไม่ถูกต้อง' });
+      return;
+    }
+
+    const rawLimit = Number(req.body?.finalistLimit);
+    if (rawLimit !== 5 && rawLimit !== 7 && rawLimit !== 10) {
+      res.status(400).json({
+        ok: false,
+        error: 'กรุณาเลือกจำนวนทีมเข้ารอบตัดสินเป็น 5 ทีม, 7 ทีม หรือ 10 ทีมเท่านั้น',
+      });
+      return;
+    }
+    const finalistLimit: FinalistLimit = rawLimit;
+
+    const metaKey = `${comp.id}__${levelTrim}`;
+    const prevMeta = appState.evalMeta[metaKey];
+    if (prevMeta?.approved) {
+      res.status(403).json({
+        ok: false,
+        error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถปรับจำนวนทีมเข้ารอบตัดสินได้',
+      });
+      return;
+    }
+
+    appState.evalMeta[metaKey] = {
+      ...(prevMeta || {}),
+      status: prevMeta?.status || 'pending',
+      approved: Boolean(prevMeta?.approved),
+      finalistLimit,
+    };
+    saveStore(appState);
+
+    res.json({
+      ok: true,
+      finalistLimit,
+      message: `กำหนดจำนวนผู้ผ่านเข้ารอบคัดเลือกเข้าสู่รอบตัดสินเป็น ${finalistLimit} ทีมเรียบร้อยแล้ว`,
       state: buildClientState(user),
     });
   });
@@ -5747,6 +6111,263 @@ export function createAppStoreRouter(options: {
       ok: true,
       message: absent ? 'บันทึกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว' : 'ยกเลิกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว',
       state: buildClientState(user),
+    });
+  });
+
+  // ============================================================================
+  // SUPPORT CHAT & PASSWORD RESET REQUEST INBOX
+  // ============================================================================
+  router.get('/support-chat/threads', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, false);
+    const chatToken = req.headers['x-chat-token'] || req.query?.chatToken;
+    const view = buildSupportChatStateForCaller(user, chatToken);
+    res.json({
+      ok: true,
+      ...view,
+    });
+  });
+
+  router.post('/support-chat/send', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    const nowIso = new Date().toISOString();
+    const chatToken = req.body?.chatToken || req.headers['x-chat-token'];
+
+    if (user.role === 'admin') {
+      const threadId = String(req.body?.threadId || '').trim();
+      const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+      if (!threadId) {
+        res.status(400).json({ ok: false, error: 'กรุณาเลือกห้องสนทนาที่ต้องการตอบกลับ' });
+        return;
+      }
+      if (!text) {
+        res.status(400).json({ ok: false, error: 'กรุณาพิมพ์ข้อความตอบกลับ' });
+        return;
+      }
+      const target = (appState.supportThreads || []).find((t) => t.id === threadId);
+      if (!target) {
+        res.status(404).json({ ok: false, error: 'ไม่พบห้องสนทนานี้' });
+        return;
+      }
+      const msg: SupportChatMessage = {
+        id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+        senderRole: 'admin',
+        senderName: appState.adminCredentials.displayName || 'ผู้ดูแลระบบ',
+        text,
+        createdAt: nowIso,
+      };
+      target.messages = [...(target.messages || []), msg].slice(-100);
+      target.unreadByAdmin = 0;
+      target.unreadByUser = (target.unreadByUser || 0) + 1;
+      target.updatedAt = nowIso;
+      appState.supportThreads = mergeSupportThreads(appState.supportThreads);
+      saveStore(appState);
+      res.json({
+        ok: true,
+        message: 'ส่งข้อความตอบกลับเรียบร้อยแล้ว',
+        ...buildSupportChatStateForCaller(user, chatToken),
+      });
+      return;
+    }
+
+    const ident = resolveSupportChatIdentity(user, chatToken);
+    if (!ident.ownerKey) {
+      res.status(400).json({ ok: false, error: 'ไม่พบรหัสห้องสนทนาของผู้ติดต่อ กรุณารีเฟรชหน้าแล้วลองใหม่' });
+      return;
+    }
+
+    const reqKind: SupportChatKind = req.body?.kind === 'password_reset' ? 'password_reset' : 'general';
+    let thread = (appState.supportThreads || []).find((t) => t.ownerKey === ident.ownerKey);
+
+    if (reqKind === 'password_reset') {
+      const targetRoleRaw = String(req.body?.targetRole || '').trim();
+      const validTargets: SupportChatAccountRole[] = ['school', 'judge', 'manager', 'registrar'];
+      const targetRole: SupportChatAccountRole = validTargets.includes(targetRoleRaw as SupportChatAccountRole)
+        ? (targetRoleRaw as SupportChatAccountRole)
+        : 'school';
+      const accountCode = String(req.body?.accountCode || '').trim().slice(0, 80);
+      const requesterName = String(req.body?.requesterName || '').trim().slice(0, 120);
+      const contactPhone = String(req.body?.contactPhone || '').trim().slice(0, 40);
+      const note = String(req.body?.note || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+
+      if (!accountCode || !requesterName) {
+        res.status(400).json({ ok: false, error: 'กรุณาระบุชื่อผู้ใช้/รหัสสถานศึกษา และชื่อผู้ติดต่อให้ครบถ้วน' });
+        return;
+      }
+
+      const roleThMap: Record<SupportChatAccountRole, string> = {
+        school: 'โรงเรียน',
+        judge: 'กรรมการตัดสิน',
+        manager: 'ผู้จัดการแข่งขัน',
+        registrar: 'เจ้าหน้าที่ลงทะเบียน',
+      };
+      const structuredText =
+        `[คำขอรีเซ็ตรหัสผ่าน • ${roleThMap[targetRole]}] บัญชี/รหัส: ${accountCode} | ผู้ติดต่อ: ${requesterName}` +
+        (contactPhone ? ` | โทร: ${contactPhone}` : '') +
+        (note ? ` | รายละเอียดเพิ่มเติม: ${note}` : '');
+
+      const msg: SupportChatMessage = {
+        id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+        senderRole: ident.senderRole,
+        senderName: requesterName,
+        text: structuredText,
+        createdAt: nowIso,
+      };
+
+      if (!thread) {
+        thread = {
+          id: `thr_${crypto.randomUUID().slice(0, 12)}`,
+          ownerKey: ident.ownerKey,
+          senderRole: ident.senderRole,
+          senderName: requesterName,
+          senderMeta: `${roleThMap[targetRole]} • ${accountCode}${contactPhone ? ` • โทร ${contactPhone}` : ''}`,
+          kind: 'password_reset',
+          targetRole,
+          accountCode,
+          contactPhone,
+          unreadByAdmin: 1,
+          unreadByUser: 0,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          messages: [msg],
+        };
+        appState.supportThreads = [thread, ...(appState.supportThreads || [])];
+      } else {
+        thread.kind = 'password_reset';
+        thread.targetRole = targetRole;
+        thread.accountCode = accountCode;
+        if (contactPhone) thread.contactPhone = contactPhone;
+        thread.senderName = requesterName || thread.senderName;
+        thread.senderMeta = `${roleThMap[targetRole]} • ${accountCode}${contactPhone ? ` • โทร ${contactPhone}` : ''}`;
+        thread.messages = [...(thread.messages || []), msg].slice(-100);
+        thread.unreadByAdmin = (thread.unreadByAdmin || 0) + 1;
+        thread.unreadByUser = 0;
+        thread.updatedAt = nowIso;
+      }
+
+      appState.supportThreads = mergeSupportThreads(appState.supportThreads);
+      saveStore(appState);
+      res.json({
+        ok: true,
+        message: 'ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบเรียบร้อยแล้ว สามารถติดตามคำตอบได้ในกล่องข้อความ',
+        ...buildSupportChatStateForCaller(user, chatToken),
+      });
+      return;
+    }
+
+    const text = String(req.body?.text || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+    if (!text) {
+      res.status(400).json({ ok: false, error: 'กรุณาพิมพ์ข้อความก่อนส่ง' });
+      return;
+    }
+    const guestName = ident.senderRole === 'guest'
+      ? (String(req.body?.guestName || '').trim().slice(0, 80) || thread?.senderName || 'ผู้เยี่ยมชม / ผู้ติดต่อ')
+      : ident.senderName;
+    const contactPhone = ident.senderRole === 'guest'
+      ? String(req.body?.contactPhone || '').trim().slice(0, 40)
+      : '';
+
+    const msg: SupportChatMessage = {
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      senderRole: ident.senderRole,
+      senderName: guestName,
+      text,
+      createdAt: nowIso,
+    };
+
+    if (!thread) {
+      thread = {
+        id: `thr_${crypto.randomUUID().slice(0, 12)}`,
+        ownerKey: ident.ownerKey,
+        senderRole: ident.senderRole,
+        senderName: guestName,
+        senderMeta: contactPhone ? `โทร ${contactPhone}` : ident.senderMeta,
+        kind: 'general',
+        targetRole: '',
+        accountCode: '',
+        contactPhone,
+        unreadByAdmin: 1,
+        unreadByUser: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        messages: [msg],
+      };
+      appState.supportThreads = [thread, ...(appState.supportThreads || [])];
+    } else {
+      if (ident.senderRole === 'guest' && String(req.body?.guestName || '').trim()) {
+        thread.senderName = guestName;
+      } else if (ident.senderRole !== 'guest') {
+        thread.senderName = ident.senderName;
+        thread.senderMeta = ident.senderMeta;
+      }
+      if (contactPhone) {
+        thread.contactPhone = contactPhone;
+        thread.senderMeta = `โทร ${contactPhone}`;
+      }
+      thread.messages = [...(thread.messages || []), msg].slice(-100);
+      thread.unreadByAdmin = (thread.unreadByAdmin || 0) + 1;
+      thread.unreadByUser = 0;
+      thread.updatedAt = nowIso;
+    }
+
+    appState.supportThreads = mergeSupportThreads(appState.supportThreads);
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: 'ส่งข้อความถึงผู้ดูแลระบบเรียบร้อยแล้ว',
+      ...buildSupportChatStateForCaller(user, chatToken),
+    });
+  });
+
+  router.post('/support-chat/read', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    const chatToken = req.body?.chatToken || req.headers['x-chat-token'];
+    let changed = false;
+
+    if (user.role === 'admin') {
+      const threadId = String(req.body?.threadId || '').trim();
+      const target = (appState.supportThreads || []).find((t) => t.id === threadId);
+      if (target && target.unreadByAdmin > 0) {
+        target.unreadByAdmin = 0;
+        changed = true;
+      }
+    } else {
+      const ident = resolveSupportChatIdentity(user, chatToken);
+      const target = ident.ownerKey
+        ? (appState.supportThreads || []).find((t) => t.ownerKey === ident.ownerKey)
+        : undefined;
+      if (target && target.unreadByUser > 0) {
+        target.unreadByUser = 0;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      saveStore(appState);
+    }
+    res.json({
+      ok: true,
+      ...buildSupportChatStateForCaller(user, chatToken),
+    });
+  });
+
+  router.post('/support-chat/delete', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่ลบห้องสนทนาได้' });
+      return;
+    }
+    const threadId = String(req.body?.threadId || '').trim();
+    const before = (appState.supportThreads || []).length;
+    appState.supportThreads = (appState.supportThreads || []).filter((t) => t.id !== threadId);
+    if (appState.supportThreads.length === before) {
+      res.status(404).json({ ok: false, error: 'ไม่พบห้องสนทนาที่ต้องการลบ' });
+      return;
+    }
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: 'ลบห้องสนทนาเรียบร้อยแล้ว',
+      ...buildSupportChatStateForCaller(user),
     });
   });
 
@@ -6133,6 +6754,9 @@ export function createAppStoreRouter(options: {
         Object.keys(asPlainObj(rawBackup.customCriteriaByComp)).length > 0
           ? { ...defaults.customCriteriaByComp, ...asPlainObj(rawBackup.customCriteriaByComp) }
           : defaults.customCriteriaByComp,
+      supportThreads: Array.isArray((rawBackup as any).supportThreads)
+        ? mergeSupportThreads((rawBackup as any).supportThreads)
+        : appState.supportThreads,
     };
 
     saveStore(appState);

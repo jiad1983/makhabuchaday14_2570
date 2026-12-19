@@ -403,6 +403,26 @@ function computePhpQualifyingRankLookup(array $db, string $compId, string $level
     return $qRankMap;
 }
 
+function normalizePhpFinalistLimit($raw): int
+{
+    $n = (int)$raw;
+    if ($n === 5 || $n === 7 || $n === 10) {
+        return $n;
+    }
+    return 10;
+}
+
+function getPhpFinalistLimit(array $db, string $compId, string $level): int
+{
+    $normLevel = trim($level);
+    $meta = $db['evalMeta'][$compId . '__' . $normLevel]
+        ?? ($db['evalMeta'][$compId . '__' . $level] ?? null);
+    if (!is_array($meta)) {
+        return 10;
+    }
+    return normalizePhpFinalistLimit($meta['finalistLimit'] ?? 10);
+}
+
 function computePhpTop5Ties(array $db, string $compId, string $level): array
 {
     $normLevel = trim($level);
@@ -413,6 +433,7 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
         }
     }
     $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
+    $finalistLimit = $isTwoRound ? getPhpFinalistLimit($db, $compId, $normLevel) : 10;
     $isDharmaQuiz = ($compId === 'comp-7');
     $scoredEntries = [];
     $pendingCount = 0;
@@ -521,7 +542,7 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
             }
             $regId = (string)$it['reg']['id'];
             $qRank = $qRankMap[$regId] ?? null;
-            $isTop10 = ($qRank !== null && $qRank <= 10) || (!$hasAnyQual && $hasFinal);
+            $isTop10 = ($qRank !== null && $qRank <= $finalistLimit) || (!$hasAnyQual && $hasFinal);
             if ($isTop10) {
                 $finalTop10[] = [
                     'reg' => $it['reg'],
@@ -610,6 +631,7 @@ function computePhpTop5Ties(array $db, string $compId, string $level): array
         'totalRegs' => count($levelRegs),
         'pendingCount' => $pendingCount,
         'missingFinalCount' => $missingFinalCount,
+        'finalistLimit' => $finalistLimit,
     ];
 }
 
@@ -636,6 +658,7 @@ function getPhpRankedEntryForRegistration(array $db, string $regId): ?array
     }
 
     $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
+    $finalistLimit = $isTwoRound ? getPhpFinalistLimit($db, $compId, $normLevel) : 10;
     $isDharmaQuiz = ($compId === 'comp-7');
 
     if (!$isTwoRound) {
@@ -749,7 +772,7 @@ function getPhpRankedEntryForRegistration(array $db, string $regId): ?array
         }
         $rId = (string)$it['reg']['id'];
         $qRank = $qRankMap[$rId] ?? null;
-        $isTop10 = ($qRank !== null && $qRank <= 10) || (!$hasAnyQual && $hasFinal);
+        $isTop10 = ($qRank !== null && $qRank <= $finalistLimit) || (!$hasAnyQual && $hasFinal);
         if ($isTop10) {
             $finalTop10[] = [
                 'reg' => $it['reg'],
@@ -1168,7 +1191,8 @@ $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 $db = loadDb();
 
 if ($method === 'GET' && ($action === 'bootstrap' || $action === '')) {
-    $payload = buildClientPayload($db, $_SESSION['auth']);
+    $rawChatToken = (string)($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ($_GET['chatToken'] ?? ''));
+    $payload = buildClientPayload($db, $_SESSION['auth'], $rawChatToken);
     @session_write_close();
     jsonResponse(200, ['ok' => true, 'state' => $payload]);
 }
@@ -1474,6 +1498,13 @@ if ($method === 'GET' && $action === 'dharma_live_sync') {
         'absentRegs' => $asObj($db['absentRegs'] ?? []),
         'evalMeta' => $asObj($db['evalMeta'] ?? []),
     ]);
+}
+
+if ($method === 'GET' && $action === 'support_chat_fetch') {
+    $rawChatToken = (string)($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ($_GET['chatToken'] ?? ''));
+    $view = buildPhpSupportChatStateForCaller($db, $_SESSION['auth'], $rawChatToken);
+    @session_write_close();
+    jsonResponse(200, array_merge(['ok' => true], $view));
 }
 
 if ($method !== 'POST') {
@@ -4147,9 +4178,10 @@ switch ($action) {
                 ]);
             }
             if ((int)($tieCheck['missingFinalCount'] ?? 0) > 0) {
+                $limitUsed = (int)($tieCheck['finalistLimit'] ?? 10);
                 jsonResponse(400, [
                     'ok' => false,
-                    'error' => 'ยังมีทีมผู้เข้ารอบตัดสิน (1–10) ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ' . (int)$tieCheck['missingFinalCount'] . ' ทีม กรุณาบันทึกคะแนนรอบตัดสินให้ครบก่อนแจ้งเสร็จสมบูรณ์',
+                    'error' => 'ยังมีทีมผู้เข้ารอบตัดสิน (1–' . $limitUsed . ') ที่ยังไม่ได้บันทึกคะแนนรอบตัดสินจำนวน ' . (int)$tieCheck['missingFinalCount'] . ' ทีม กรุณาบันทึกคะแนนรอบตัดสินให้ครบก่อนแจ้งเสร็จสมบูรณ์',
                 ]);
             }
             if ($tieCheck['hasTop5Tie']) {
@@ -4278,6 +4310,70 @@ switch ($action) {
         }
         persistDbOrFail($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'set_finalist_limit': {
+        requireRoles(['admin', 'manager', 'judge']);
+        $role = currentRole();
+        $compId = trim((string)($body['competitionId'] ?? ''));
+        $level = trim((string)($body['level'] ?? ''));
+
+        if ($role === 'judge') {
+            $judgeId = (string)($_SESSION['auth']['judgeId'] ?? '');
+            $judge = null;
+            foreach ($db['judges'] as $jdg) {
+                if (($jdg['id'] ?? '') === $judgeId) {
+                    $judge = $jdg;
+                    break;
+                }
+            }
+            if (!$judge) {
+                jsonResponse(403, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการตัดสิน']);
+            }
+            $compId = (string)($judge['competitionId'] ?? '');
+            $level = trim((string)($judge['level'] ?? ''));
+        }
+
+        $comp = findCompetition($compId);
+        if (!$comp || ($compId !== 'comp-3' && $compId !== 'comp-4')) {
+            jsonResponse(400, [
+                'ok' => false,
+                'error' => 'การกำหนดจำนวนทีมเข้ารอบตัดสินรองรับเฉพาะการแข่งขันร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรมเท่านั้น',
+            ]);
+        }
+        if (!in_array($level, $comp['levels'], true)) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ระดับชั้นไม่ถูกต้อง']);
+        }
+
+        $rawLimit = isset($body['finalistLimit']) ? (int)$body['finalistLimit'] : 0;
+        if ($rawLimit !== 5 && $rawLimit !== 7 && $rawLimit !== 10) {
+            jsonResponse(400, [
+                'ok' => false,
+                'error' => 'กรุณาเลือกจำนวนทีมเข้ารอบตัดสินเป็น 5 ทีม, 7 ทีม หรือ 10 ทีมเท่านั้น',
+            ]);
+        }
+
+        $metaKey = $compId . '__' . $level;
+        $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
+        if (!empty($prevMeta['approved'])) {
+            jsonResponse(403, [
+                'ok' => false,
+                'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถปรับจำนวนทีมเข้ารอบตัดสินได้',
+            ]);
+        }
+
+        $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
+            'status' => !empty($prevMeta['status']) ? $prevMeta['status'] : 'pending',
+            'approved' => !empty($prevMeta['approved']),
+            'finalistLimit' => $rawLimit,
+        ]);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'finalistLimit' => $rawLimit,
+            'message' => 'กำหนดจำนวนผู้ผ่านเข้ารอบคัดเลือกเข้าสู่รอบตัดสินเป็น ' . $rawLimit . ' ทีมเรียบร้อยแล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
     }
 
     case 'toggle_absent': {
@@ -4410,15 +4506,16 @@ switch ($action) {
         }
 
         if ($isTwoRound && $reqRound === 'final') {
+            $finalistLimit = getPhpFinalistLimit($db, $compId, $levelTrim);
             $qualRankLookup = computePhpQualifyingRankLookup($db, $compId, $level);
-            $candidateRegs = array_values(array_filter($candidateRegs, static function ($r) use ($qualRankLookup) {
+            $candidateRegs = array_values(array_filter($candidateRegs, static function ($r) use ($qualRankLookup, $finalistLimit) {
                 $rid = (string)($r['id'] ?? '');
-                return isset($qualRankLookup[$rid]) && $qualRankLookup[$rid] <= 10;
+                return isset($qualRankLookup[$rid]) && $qualRankLookup[$rid] <= $finalistLimit;
             }));
             if (count($candidateRegs) === 0) {
                 jsonResponse(400, [
                     'ok' => false,
-                    'error' => 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–10 จากรอบคัดเลือก) สำหรับจับสลากสุ่มลำดับรอบตัดสิน',
+                    'error' => 'ยังไม่มีทีมผู้เข้ารอบตัดสิน (อันดับ 1–' . $finalistLimit . ' จากรอบคัดเลือก) สำหรับจับสลากสุ่มลำดับรอบตัดสิน',
                 ]);
             }
         }
@@ -4810,6 +4907,9 @@ switch ($action) {
             'customCriteriaByComp' => count($asAssoc($rawBackup['customCriteriaByComp'] ?? [])) > 0
                 ? array_merge($defaults['customCriteriaByComp'], $asAssoc($rawBackup['customCriteriaByComp'] ?? []))
                 : $defaults['customCriteriaByComp'],
+            'supportThreads' => isset($rawBackup['supportThreads'])
+                ? mergeSupportThreads($rawBackup['supportThreads'])
+                : ($db['supportThreads'] ?? []),
         ]);
 
         persistDbOrFail($db);
@@ -4972,6 +5072,246 @@ switch ($action) {
                 'updatedAt' => (string)($prev['updatedAt'] ?? ''),
             ],
         ]);
+    }
+
+    case 'support_chat_send': {
+        $role = currentRole();
+        $nowIso = gmdate('c');
+        $rawChatToken = (string)($body['chatToken'] ?? ($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ''));
+        $threads = mergeSupportThreads($db['supportThreads'] ?? []);
+
+        if ($role === 'admin') {
+            $threadId = trim((string)($body['threadId'] ?? ''));
+            $text = phpClipSupportText((string)($body['text'] ?? ''), 600);
+            if ($threadId === '') {
+                jsonResponse(400, ['ok' => false, 'error' => 'กรุณาเลือกห้องสนทนาที่ต้องการตอบกลับ']);
+            }
+            if ($text === '') {
+                jsonResponse(400, ['ok' => false, 'error' => 'กรุณาพิมพ์ข้อความตอบกลับ']);
+            }
+            $foundIdx = -1;
+            foreach ($threads as $idx => $thr) {
+                if (($thr['id'] ?? '') === $threadId) {
+                    $foundIdx = $idx;
+                    break;
+                }
+            }
+            if ($foundIdx < 0) {
+                jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบห้องสนทนานี้']);
+            }
+            $msg = [
+                'id' => 'msg_' . bin2hex(random_bytes(6)),
+                'senderRole' => 'admin',
+                'senderName' => (string)($db['adminCredentials']['displayName'] ?? 'ผู้ดูแลระบบ'),
+                'text' => $text,
+                'createdAt' => $nowIso,
+            ];
+            $threads[$foundIdx]['messages'][] = $msg;
+            if (count($threads[$foundIdx]['messages']) > 100) {
+                $threads[$foundIdx]['messages'] = array_slice($threads[$foundIdx]['messages'], -100);
+            }
+            $threads[$foundIdx]['unreadByAdmin'] = 0;
+            $threads[$foundIdx]['unreadByUser'] = (int)($threads[$foundIdx]['unreadByUser'] ?? 0) + 1;
+            $threads[$foundIdx]['updatedAt'] = $nowIso;
+
+            $db['supportThreads'] = mergeSupportThreads($threads);
+            persistDbOrFail($db);
+            jsonResponse(200, array_merge(
+                ['ok' => true, 'message' => 'ส่งข้อความตอบกลับเรียบร้อยแล้ว'],
+                buildPhpSupportChatStateForCaller($db, $_SESSION['auth'], $rawChatToken)
+            ));
+        }
+
+        $ident = resolvePhpSupportChatIdentity($db, $_SESSION['auth'], $rawChatToken);
+        if ($ident['ownerKey'] === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'ไม่พบรหัสห้องสนทนาของผู้ติดต่อ กรุณารีเฟรชหน้าแล้วลองใหม่']);
+        }
+        $reqKind = (($body['kind'] ?? 'general') === 'password_reset') ? 'password_reset' : 'general';
+        $foundIdx = -1;
+        foreach ($threads as $idx => $thr) {
+            if (($thr['ownerKey'] ?? '') === $ident['ownerKey']) {
+                $foundIdx = $idx;
+                break;
+            }
+        }
+
+        if ($reqKind === 'password_reset') {
+            $rawTarget = trim((string)($body['targetRole'] ?? ''));
+            $validTargets = ['school', 'judge', 'manager', 'registrar'];
+            $targetRole = in_array($rawTarget, $validTargets, true) ? $rawTarget : 'school';
+            $accountCode = phpClipSupportText((string)($body['accountCode'] ?? ''), 80);
+            $requesterName = phpClipSupportText((string)($body['requesterName'] ?? ''), 120);
+            $contactPhone = phpClipSupportText((string)($body['contactPhone'] ?? ''), 40);
+            $note = phpClipSupportText((string)($body['note'] ?? ''), 300);
+            if ($accountCode === '' || $requesterName === '') {
+                jsonResponse(400, ['ok' => false, 'error' => 'กรุณาระบุชื่อผู้ใช้/รหัสสถานศึกษา และชื่อผู้ติดต่อให้ครบถ้วน']);
+            }
+            $roleThMap = [
+                'school' => 'โรงเรียน',
+                'judge' => 'กรรมการตัดสิน',
+                'manager' => 'ผู้จัดการแข่งขัน',
+                'registrar' => 'เจ้าหน้าที่ลงทะเบียน',
+            ];
+            $structuredText = '[คำขอรีเซ็ตรหัสผ่าน • ' . $roleThMap[$targetRole] . '] บัญชี/รหัส: ' . $accountCode . ' | ผู้ติดต่อ: ' . $requesterName
+                . ($contactPhone !== '' ? (' | โทร: ' . $contactPhone) : '')
+                . ($note !== '' ? (' | รายละเอียดเพิ่มเติม: ' . $note) : '');
+            $msg = [
+                'id' => 'msg_' . bin2hex(random_bytes(6)),
+                'senderRole' => $ident['senderRole'],
+                'senderName' => $requesterName,
+                'text' => $structuredText,
+                'createdAt' => $nowIso,
+            ];
+            $metaLine = $roleThMap[$targetRole] . ' • ' . $accountCode . ($contactPhone !== '' ? (' • โทร ' . $contactPhone) : '');
+            if ($foundIdx < 0) {
+                $threads[] = [
+                    'id' => 'thr_' . bin2hex(random_bytes(6)),
+                    'ownerKey' => $ident['ownerKey'],
+                    'senderRole' => $ident['senderRole'],
+                    'senderName' => $requesterName,
+                    'senderMeta' => $metaLine,
+                    'kind' => 'password_reset',
+                    'targetRole' => $targetRole,
+                    'accountCode' => $accountCode,
+                    'contactPhone' => $contactPhone,
+                    'unreadByAdmin' => 1,
+                    'unreadByUser' => 0,
+                    'createdAt' => $nowIso,
+                    'updatedAt' => $nowIso,
+                    'messages' => [$msg],
+                ];
+            } else {
+                $threads[$foundIdx]['kind'] = 'password_reset';
+                $threads[$foundIdx]['targetRole'] = $targetRole;
+                $threads[$foundIdx]['accountCode'] = $accountCode;
+                if ($contactPhone !== '') {
+                    $threads[$foundIdx]['contactPhone'] = $contactPhone;
+                }
+                $threads[$foundIdx]['senderName'] = $requesterName;
+                $threads[$foundIdx]['senderMeta'] = $metaLine;
+                $threads[$foundIdx]['messages'][] = $msg;
+                $threads[$foundIdx]['unreadByAdmin'] = (int)($threads[$foundIdx]['unreadByAdmin'] ?? 0) + 1;
+                $threads[$foundIdx]['unreadByUser'] = 0;
+                $threads[$foundIdx]['updatedAt'] = $nowIso;
+            }
+            $db['supportThreads'] = mergeSupportThreads($threads);
+            persistDbOrFail($db);
+            jsonResponse(200, array_merge(
+                ['ok' => true, 'message' => 'ส่งคำขอรีเซ็ตรหัสผ่านถึงผู้ดูแลระบบเรียบร้อยแล้ว สามารถติดตามคำตอบได้ในกล่องข้อความ'],
+                buildPhpSupportChatStateForCaller($db, $_SESSION['auth'], $rawChatToken)
+            ));
+        }
+
+        $text = phpClipSupportText((string)($body['text'] ?? ''), 600);
+        if ($text === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณาพิมพ์ข้อความก่อนส่ง']);
+        }
+        $guestNameInput = phpClipSupportText((string)($body['guestName'] ?? ''), 80);
+        $guestName = ($ident['senderRole'] === 'guest')
+            ? ($guestNameInput !== '' ? $guestNameInput : ($foundIdx >= 0 ? (string)$threads[$foundIdx]['senderName'] : 'ผู้เยี่ยมชม / ผู้ติดต่อ'))
+            : $ident['senderName'];
+        $contactPhone = ($ident['senderRole'] === 'guest') ? phpClipSupportText((string)($body['contactPhone'] ?? ''), 40) : '';
+        $msg = [
+            'id' => 'msg_' . bin2hex(random_bytes(6)),
+            'senderRole' => $ident['senderRole'],
+            'senderName' => $guestName,
+            'text' => $text,
+            'createdAt' => $nowIso,
+        ];
+        if ($foundIdx < 0) {
+            $threads[] = [
+                'id' => 'thr_' . bin2hex(random_bytes(6)),
+                'ownerKey' => $ident['ownerKey'],
+                'senderRole' => $ident['senderRole'],
+                'senderName' => $guestName,
+                'senderMeta' => $contactPhone !== '' ? ('โทร ' . $contactPhone) : $ident['senderMeta'],
+                'kind' => 'general',
+                'targetRole' => '',
+                'accountCode' => '',
+                'contactPhone' => $contactPhone,
+                'unreadByAdmin' => 1,
+                'unreadByUser' => 0,
+                'createdAt' => $nowIso,
+                'updatedAt' => $nowIso,
+                'messages' => [$msg],
+            ];
+        } else {
+            if ($ident['senderRole'] === 'guest' && $guestNameInput !== '') {
+                $threads[$foundIdx]['senderName'] = $guestNameInput;
+            } elseif ($ident['senderRole'] !== 'guest') {
+                $threads[$foundIdx]['senderName'] = $ident['senderName'];
+                $threads[$foundIdx]['senderMeta'] = $ident['senderMeta'];
+            }
+            if ($contactPhone !== '') {
+                $threads[$foundIdx]['contactPhone'] = $contactPhone;
+                $threads[$foundIdx]['senderMeta'] = 'โทร ' . $contactPhone;
+            }
+            $threads[$foundIdx]['messages'][] = $msg;
+            $threads[$foundIdx]['unreadByAdmin'] = (int)($threads[$foundIdx]['unreadByAdmin'] ?? 0) + 1;
+            $threads[$foundIdx]['unreadByUser'] = 0;
+            $threads[$foundIdx]['updatedAt'] = $nowIso;
+        }
+        $db['supportThreads'] = mergeSupportThreads($threads);
+        persistDbOrFail($db);
+        jsonResponse(200, array_merge(
+            ['ok' => true, 'message' => 'ส่งข้อความถึงผู้ดูแลระบบเรียบร้อยแล้ว'],
+            buildPhpSupportChatStateForCaller($db, $_SESSION['auth'], $rawChatToken)
+        ));
+    }
+
+    case 'support_chat_read': {
+        $role = currentRole();
+        $rawChatToken = (string)($body['chatToken'] ?? ($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ''));
+        $threads = mergeSupportThreads($db['supportThreads'] ?? []);
+        $changed = false;
+        if ($role === 'admin') {
+            $threadId = trim((string)($body['threadId'] ?? ''));
+            foreach ($threads as $idx => $thr) {
+                if (($thr['id'] ?? '') === $threadId && (int)($thr['unreadByAdmin'] ?? 0) > 0) {
+                    $threads[$idx]['unreadByAdmin'] = 0;
+                    $changed = true;
+                    break;
+                }
+            }
+        } else {
+            $ident = resolvePhpSupportChatIdentity($db, $_SESSION['auth'], $rawChatToken);
+            if ($ident['ownerKey'] !== '') {
+                foreach ($threads as $idx => $thr) {
+                    if (($thr['ownerKey'] ?? '') === $ident['ownerKey'] && (int)($thr['unreadByUser'] ?? 0) > 0) {
+                        $threads[$idx]['unreadByUser'] = 0;
+                        $changed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if ($changed) {
+            $db['supportThreads'] = $threads;
+            persistDbOrFail($db);
+        }
+        jsonResponse(200, array_merge(
+            ['ok' => true],
+            buildPhpSupportChatStateForCaller($db, $_SESSION['auth'], $rawChatToken)
+        ));
+    }
+
+    case 'support_chat_delete': {
+        requireRoles(['admin']);
+        $threadId = trim((string)($body['threadId'] ?? ''));
+        $threads = mergeSupportThreads($db['supportThreads'] ?? []);
+        $before = count($threads);
+        $threads = array_values(array_filter($threads, static function (array $t) use ($threadId): bool {
+            return ($t['id'] ?? '') !== $threadId;
+        }));
+        if (count($threads) === $before) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบห้องสนทนาที่ต้องการลบ']);
+        }
+        $db['supportThreads'] = $threads;
+        persistDbOrFail($db);
+        jsonResponse(200, array_merge(
+            ['ok' => true, 'message' => 'ลบห้องสนทนาเรียบร้อยแล้ว'],
+            buildPhpSupportChatStateForCaller($db, $_SESSION['auth'])
+        ));
     }
 
     default:

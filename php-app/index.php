@@ -142,6 +142,7 @@ if ($bootstrapJson === false) {
     <div id="modalContainer"></div>
     <div id="resultsModalContainer"></div>
     <div id="printModalContainer"></div>
+    <div id="supportChatRoot" class="no-print"></div>
 
     <script type="application/json" id="initial-bootstrap"><?= $bootstrapJson ?></script>
     <script src="assets/js/vendor/qrcode.min.js"></script>

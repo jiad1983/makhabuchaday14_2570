@@ -1068,6 +1068,210 @@ function createInitialDb(): array
         'managers' => [],
         'registrars' => [],
         'documents' => getDefaultDocuments(),
+        'supportThreads' => [],
+    ];
+}
+
+function phpClipSupportText(string $text, int $maxLen): string
+{
+    $clean = trim((string)preg_replace('/\s+/u', ' ', $text));
+    if ($clean === '') {
+        return '';
+    }
+    if (function_exists('mb_substr')) {
+        return mb_substr($clean, 0, $maxLen, 'UTF-8');
+    }
+    return substr($clean, 0, $maxLen * 3);
+}
+
+function sanitizePhpSupportChatToken($raw): string
+{
+    $tok = is_string($raw) ? trim($raw) : '';
+    return preg_match('/^[A-Za-z0-9_-]{16,80}$/', $tok) ? $tok : '';
+}
+
+function mergeSupportThreads($raw): array
+{
+    if (!is_array($raw)) {
+        return [];
+    }
+    $validSenderRoles = ['guest', 'school', 'judge', 'manager', 'registrar', 'admin'];
+    $validAccountRoles = ['school', 'judge', 'manager', 'registrar'];
+    $out = [];
+    foreach ($raw as $thr) {
+        if (!is_array($thr)) {
+            continue;
+        }
+        $id = trim((string)($thr['id'] ?? ''));
+        $ownerKey = trim((string)($thr['ownerKey'] ?? ''));
+        if ($id === '' || $ownerKey === '') {
+            continue;
+        }
+        $senderRole = in_array((string)($thr['senderRole'] ?? ''), $validSenderRoles, true)
+            ? (string)$thr['senderRole']
+            : 'guest';
+        $kind = (($thr['kind'] ?? 'general') === 'password_reset') ? 'password_reset' : 'general';
+        $rawTarget = trim((string)($thr['targetRole'] ?? ''));
+        $targetRole = in_array($rawTarget, $validAccountRoles, true) ? $rawTarget : '';
+        $msgs = [];
+        if (is_array($thr['messages'] ?? null)) {
+            foreach ($thr['messages'] as $m) {
+                if (!is_array($m)) {
+                    continue;
+                }
+                $mId = trim((string)($m['id'] ?? ''));
+                $mText = phpClipSupportText((string)($m['text'] ?? ''), 600);
+                if ($mId === '' || $mText === '') {
+                    continue;
+                }
+                $mRole = in_array((string)($m['senderRole'] ?? ''), $validSenderRoles, true)
+                    ? (string)$m['senderRole']
+                    : 'guest';
+                $msgs[] = [
+                    'id' => $mId,
+                    'senderRole' => $mRole,
+                    'senderName' => phpClipSupportText((string)($m['senderName'] ?? 'ผู้ติดต่อ'), 120) ?: 'ผู้ติดต่อ',
+                    'text' => $mText,
+                    'createdAt' => trim((string)($m['createdAt'] ?? gmdate('c'))),
+                ];
+            }
+        }
+        if (count($msgs) > 100) {
+            $msgs = array_slice($msgs, -100);
+        }
+        $out[] = [
+            'id' => $id,
+            'ownerKey' => $ownerKey,
+            'senderRole' => $senderRole,
+            'senderName' => phpClipSupportText((string)($thr['senderName'] ?? 'ผู้ติดต่อ'), 120) ?: 'ผู้ติดต่อ',
+            'senderMeta' => phpClipSupportText((string)($thr['senderMeta'] ?? ''), 160),
+            'kind' => $kind,
+            'targetRole' => $targetRole,
+            'accountCode' => phpClipSupportText((string)($thr['accountCode'] ?? ''), 80),
+            'contactPhone' => phpClipSupportText((string)($thr['contactPhone'] ?? ''), 40),
+            'unreadByAdmin' => max(0, (int)($thr['unreadByAdmin'] ?? 0)),
+            'unreadByUser' => max(0, (int)($thr['unreadByUser'] ?? 0)),
+            'createdAt' => trim((string)($thr['createdAt'] ?? gmdate('c'))),
+            'updatedAt' => trim((string)($thr['updatedAt'] ?? gmdate('c'))),
+            'messages' => $msgs,
+        ];
+    }
+    usort($out, static function (array $a, array $b): int {
+        return strcmp((string)($b['updatedAt'] ?? ''), (string)($a['updatedAt'] ?? ''));
+    });
+    return array_slice($out, 0, 200);
+}
+
+function resolvePhpSupportChatIdentity(array $db, array $auth, string $rawChatToken = ''): array
+{
+    $role = (string)($auth['role'] ?? 'guest');
+    if ($role === 'school' && !empty($auth['schoolId'])) {
+        $sch = null;
+        foreach (($db['schools'] ?? []) as $s) {
+            if (($s['id'] ?? '') === $auth['schoolId']) {
+                $sch = $s;
+                break;
+            }
+        }
+        return [
+            'ownerKey' => 'school:' . (string)$auth['schoolId'],
+            'senderRole' => 'school',
+            'senderName' => (string)($sch['name'] ?? ($auth['displayName'] ?? 'โรงเรียน')),
+            'senderMeta' => !empty($sch['schoolCode']) ? ('รหัสสถานศึกษา ' . (string)$sch['schoolCode']) : 'บัญชีโรงเรียน',
+        ];
+    }
+    if ($role === 'judge' && !empty($auth['judgeId'])) {
+        $jdg = null;
+        foreach (($db['judges'] ?? []) as $j) {
+            if (($j['id'] ?? '') === $auth['judgeId']) {
+                $jdg = $j;
+                break;
+            }
+        }
+        return [
+            'ownerKey' => 'judge:' . (string)$auth['judgeId'],
+            'senderRole' => 'judge',
+            'senderName' => (string)($jdg['name'] ?? ($auth['displayName'] ?? 'กรรมการตัดสิน')),
+            'senderMeta' => (string)($jdg['position'] ?? 'กรรมการตัดสิน'),
+        ];
+    }
+    if ($role === 'manager' && !empty($auth['userId'])) {
+        $mgr = null;
+        foreach (($db['managers'] ?? []) as $m) {
+            if (($m['id'] ?? '') === $auth['userId']) {
+                $mgr = $m;
+                break;
+            }
+        }
+        return [
+            'ownerKey' => 'manager:' . (string)$auth['userId'],
+            'senderRole' => 'manager',
+            'senderName' => (string)($mgr['name'] ?? ($auth['displayName'] ?? 'ผู้จัดการแข่งขัน')),
+            'senderMeta' => 'ผู้จัดการแข่งขัน',
+        ];
+    }
+    if ($role === 'registrar' && !empty($auth['userId'])) {
+        $regU = null;
+        foreach (($db['registrars'] ?? []) as $r) {
+            if (($r['id'] ?? '') === $auth['userId']) {
+                $regU = $r;
+                break;
+            }
+        }
+        return [
+            'ownerKey' => 'registrar:' . (string)$auth['userId'],
+            'senderRole' => 'registrar',
+            'senderName' => (string)($regU['name'] ?? ($auth['displayName'] ?? 'เจ้าหน้าที่ลงทะเบียน')),
+            'senderMeta' => 'เจ้าหน้าที่ลงทะเบียน',
+        ];
+    }
+    $tok = sanitizePhpSupportChatToken($rawChatToken);
+    if ($tok !== '') {
+        return [
+            'ownerKey' => 'guest:' . $tok,
+            'senderRole' => 'guest',
+            'senderName' => 'ผู้เยี่ยมชม / ผู้ติดต่อ',
+            'senderMeta' => 'ผู้ติดต่อทั่วไป',
+        ];
+    }
+    return [
+        'ownerKey' => '',
+        'senderRole' => 'guest',
+        'senderName' => 'ผู้เยี่ยมชม / ผู้ติดต่อ',
+        'senderMeta' => 'ผู้ติดต่อทั่วไป',
+    ];
+}
+
+function buildPhpSupportChatStateForCaller(array $db, array $auth, string $rawChatToken = ''): array
+{
+    $threads = mergeSupportThreads($db['supportThreads'] ?? []);
+    if (($auth['role'] ?? 'guest') === 'admin') {
+        $unreadAdmin = 0;
+        foreach ($threads as $t) {
+            $unreadAdmin += max(0, (int)($t['unreadByAdmin'] ?? 0));
+        }
+        return [
+            'supportThreads' => $threads,
+            'supportThread' => null,
+            'supportChatUnreadAdmin' => $unreadAdmin,
+            'supportChatUnreadUser' => 0,
+        ];
+    }
+    $ident = resolvePhpSupportChatIdentity($db, $auth, $rawChatToken);
+    $ownThread = null;
+    if ($ident['ownerKey'] !== '') {
+        foreach ($threads as $t) {
+            if (($t['ownerKey'] ?? '') === $ident['ownerKey']) {
+                $ownThread = $t;
+                break;
+            }
+        }
+    }
+    return [
+        'supportThreads' => [],
+        'supportThread' => $ownThread,
+        'supportChatUnreadAdmin' => 0,
+        'supportChatUnreadUser' => $ownThread ? max(0, (int)($ownThread['unreadByUser'] ?? 0)) : 0,
     ];
 }
 
@@ -1108,6 +1312,248 @@ function writeJsonFileAtomic(string $filePath, $data): bool
 function generateJudgeQrToken(): string
 {
     return rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
+}
+
+function getPhpStorageEngineName(?string $set = null): string
+{
+    static $engine = 'atomic-json';
+    if ($set !== null) {
+        $engine = $set;
+    }
+    return $engine;
+}
+
+function phpPdoBeginWriteTx(PDO $pdo): void
+{
+    $driver = (string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    if ($driver === 'sqlite') {
+        $pdo->exec('BEGIN IMMEDIATE');
+    } else {
+        $pdo->beginTransaction();
+    }
+}
+
+function phpPdoCommitTx(PDO $pdo): void
+{
+    $driver = (string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    if ($driver === 'sqlite') {
+        $pdo->exec('COMMIT');
+    } else {
+        $pdo->commit();
+    }
+}
+
+function phpPdoRollbackTx(PDO $pdo): void
+{
+    $driver = (string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    try {
+        if ($driver === 'sqlite') {
+            $pdo->exec('ROLLBACK');
+        } elseif ($pdo->inTransaction()) {
+            $pdo->rollBack();
+        }
+    } catch (Throwable $e) {
+        // Ignore rollback failure
+    }
+}
+
+function getPhpPdoConnection(): ?PDO
+{
+    static $checked = false;
+    static $pdo = null;
+    if ($checked) {
+        return $pdo;
+    }
+    $checked = true;
+
+    if (!class_exists('PDO')) {
+        getPhpStorageEngineName('atomic-json');
+        return null;
+    }
+
+    ensureStorageDirs();
+
+    $dsn = '';
+    $user = '';
+    $pass = '';
+    $options = [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+        PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        PDO::ATTR_TIMEOUT => 5,
+    ];
+
+    $dbConfigFile = DATA_DIR . DIRECTORY_SEPARATOR . 'db_config.php';
+    if (is_file($dbConfigFile)) {
+        $cfg = @include $dbConfigFile;
+        if (is_array($cfg) && !empty($cfg['dsn'])) {
+            $dsn = (string)$cfg['dsn'];
+            $user = (string)($cfg['username'] ?? '');
+            $pass = (string)($cfg['password'] ?? '');
+            if (is_array($cfg['options'] ?? null)) {
+                $options = $cfg['options'] + $options;
+            }
+        }
+    }
+
+    if ($dsn === '') {
+        $envDsn = getenv('MB_DB_DSN');
+        if (is_string($envDsn) && trim($envDsn) !== '') {
+            $dsn = trim($envDsn);
+            $user = (string)(getenv('MB_DB_USER') ?: '');
+            $pass = (string)(getenv('MB_DB_PASS') ?: '');
+        }
+    }
+
+    if ($dsn === '' && in_array('sqlite', PDO::getAvailableDrivers(), true)) {
+        $sqlitePath = DATA_DIR . DIRECTORY_SEPARATOR . 'app.sqlite';
+        $dsn = 'sqlite:' . $sqlitePath;
+    }
+
+    if ($dsn === '') {
+        getPhpStorageEngineName('atomic-json');
+        return null;
+    }
+
+    try {
+        $conn = new PDO($dsn, $user, $pass, $options);
+        $driver = strtolower((string)$conn->getAttribute(PDO::ATTR_DRIVER_NAME));
+        if ($driver === 'sqlite') {
+            $conn->exec('PRAGMA journal_mode = WAL;');
+            $conn->exec('PRAGMA synchronous = NORMAL;');
+            $conn->exec('PRAGMA busy_timeout = 5000;');
+            $conn->exec('PRAGMA temp_store = MEMORY;');
+            $conn->exec(
+                'CREATE TABLE IF NOT EXISTS kv_domains (
+                    domain_key TEXT PRIMARY KEY,
+                    json_value TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )'
+            );
+            $conn->exec(
+                'CREATE TABLE IF NOT EXISTS dharma_claims (
+                    registration_id TEXT PRIMARY KEY,
+                    json_value TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL
+                )'
+            );
+            $conn->exec('CREATE INDEX IF NOT EXISTS idx_dharma_claims_expires ON dharma_claims(expires_at)');
+            getPhpStorageEngineName('sqlite-wal');
+        } else {
+            $conn->exec(
+                'CREATE TABLE IF NOT EXISTS kv_domains (
+                    domain_key VARCHAR(64) PRIMARY KEY,
+                    json_value LONGTEXT NOT NULL,
+                    sha256 CHAR(64) NOT NULL,
+                    updated_at VARCHAR(40) NOT NULL
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+            );
+            $conn->exec(
+                'CREATE TABLE IF NOT EXISTS dharma_claims (
+                    registration_id VARCHAR(128) PRIMARY KEY,
+                    json_value LONGTEXT NOT NULL,
+                    expires_at BIGINT NOT NULL,
+                    INDEX idx_dharma_claims_expires (expires_at)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+            );
+            getPhpStorageEngineName('pdo-' . $driver);
+        }
+        $pdo = $conn;
+        return $pdo;
+    } catch (Throwable $e) {
+        getPhpStorageEngineName('atomic-json');
+        return null;
+    }
+}
+
+function getPhpStoreDomainKeys(): array
+{
+    return ['system', 'schools', 'judges', 'managers', 'registrars', 'schedules', 'registrations', 'scores', 'criteria'];
+}
+
+function buildPhpDomainPayloads(array $normalized): array
+{
+    $asObj = static function ($v) {
+        return (is_array($v) && count($v) === 0) ? new stdClass() : $v;
+    };
+
+    $systemDoc = [
+        'adminCredentials' => $normalized['adminCredentials'] ?? [],
+        'registrationOpen' => (bool)($normalized['registrationOpen'] ?? true),
+        'newsTicker' => mergeNewsTicker($normalized['newsTicker'] ?? null),
+        'announcementBoard' => mergeAnnouncementBoard($normalized['announcementBoard'] ?? null),
+        'certNumberConfig' => mergeCertNumberConfig($normalized['certNumberConfig'] ?? null),
+        'visitorStats' => mergeVisitorStats($normalized['visitorStats'] ?? null),
+        'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
+        'backgrounds' => $asObj($normalized['backgrounds'] ?? []),
+        'documents' => $asObj($normalized['documents'] ?? getDefaultDocuments()),
+        'supportThreads' => mergeSupportThreads($normalized['supportThreads'] ?? []),
+    ];
+    $scoresDoc = [
+        'scores' => $asObj($normalized['scores'] ?? []),
+        'scoreCriteriaDetails' => $asObj($normalized['scoreCriteriaDetails'] ?? []),
+        'roundScores' => $asObj($normalized['roundScores'] ?? []),
+        'roundScoreCriteriaDetails' => $asObj($normalized['roundScoreCriteriaDetails'] ?? []),
+        'checkIns' => $asObj($normalized['checkIns'] ?? []),
+        'evalMeta' => $asObj($normalized['evalMeta'] ?? []),
+        'absentRegs' => $asObj($normalized['absentRegs'] ?? []),
+        'recusedJudges' => $asObj($normalized['recusedJudges'] ?? []),
+        'tieBreakNotes' => $asObj($normalized['tieBreakNotes'] ?? []),
+        'trophyCheckIns' => $asObj($normalized['trophyCheckIns'] ?? []),
+        'dharmaQuizConfigs' => $asObj($normalized['dharmaQuizConfigs'] ?? []),
+        'dharmaQuizSheets' => $asObj($normalized['dharmaQuizSheets'] ?? []),
+        'competitionOrders' => $asObj($normalized['competitionOrders'] ?? []),
+    ];
+
+    return [
+        'system' => $systemDoc,
+        'schools' => array_values((array)($normalized['schools'] ?? [])),
+        'judges' => array_values((array)($normalized['judges'] ?? [])),
+        'managers' => array_values((array)($normalized['managers'] ?? [])),
+        'registrars' => array_values((array)($normalized['registrars'] ?? [])),
+        'schedules' => $asObj($normalized['schedules'] ?? []),
+        'registrations' => array_values((array)($normalized['registrations'] ?? [])),
+        'scores' => $scoresDoc,
+        'criteria' => $asObj($normalized['customCriteriaByComp'] ?? []),
+    ];
+}
+
+function assemblePhpDbFromDomainMap(array $domainMap): array
+{
+    $sys = is_array($domainMap['system'] ?? null) ? $domainMap['system'] : [];
+    $scoreBundle = is_array($domainMap['scores'] ?? null) ? $domainMap['scores'] : [];
+    return [
+        'adminCredentials' => $sys['adminCredentials'] ?? null,
+        'registrationOpen' => $sys['registrationOpen'] ?? true,
+        'newsTicker' => $sys['newsTicker'] ?? null,
+        'announcementBoard' => $sys['announcementBoard'] ?? null,
+        'certNumberConfig' => $sys['certNumberConfig'] ?? null,
+        'visitorStats' => $sys['visitorStats'] ?? null,
+        'menuPermissions' => $sys['menuPermissions'] ?? [],
+        'backgrounds' => $sys['backgrounds'] ?? [],
+        'documents' => $sys['documents'] ?? [],
+        'schools' => is_array($domainMap['schools'] ?? null) ? $domainMap['schools'] : [],
+        'judges' => is_array($domainMap['judges'] ?? null) ? $domainMap['judges'] : [],
+        'managers' => is_array($domainMap['managers'] ?? null) ? $domainMap['managers'] : [],
+        'registrars' => is_array($domainMap['registrars'] ?? null) ? $domainMap['registrars'] : [],
+        'schedules' => is_array($domainMap['schedules'] ?? null) ? $domainMap['schedules'] : [],
+        'registrations' => is_array($domainMap['registrations'] ?? null) ? $domainMap['registrations'] : [],
+        'scores' => is_array($scoreBundle['scores'] ?? null) ? $scoreBundle['scores'] : [],
+        'scoreCriteriaDetails' => is_array($scoreBundle['scoreCriteriaDetails'] ?? null) ? $scoreBundle['scoreCriteriaDetails'] : [],
+        'roundScores' => is_array($scoreBundle['roundScores'] ?? null) ? $scoreBundle['roundScores'] : [],
+        'roundScoreCriteriaDetails' => is_array($scoreBundle['roundScoreCriteriaDetails'] ?? null) ? $scoreBundle['roundScoreCriteriaDetails'] : [],
+        'checkIns' => is_array($scoreBundle['checkIns'] ?? null) ? $scoreBundle['checkIns'] : [],
+        'evalMeta' => is_array($scoreBundle['evalMeta'] ?? null) ? $scoreBundle['evalMeta'] : [],
+        'absentRegs' => is_array($scoreBundle['absentRegs'] ?? null) ? $scoreBundle['absentRegs'] : [],
+        'recusedJudges' => is_array($scoreBundle['recusedJudges'] ?? null) ? $scoreBundle['recusedJudges'] : [],
+        'tieBreakNotes' => is_array($scoreBundle['tieBreakNotes'] ?? null) ? $scoreBundle['tieBreakNotes'] : [],
+        'trophyCheckIns' => is_array($scoreBundle['trophyCheckIns'] ?? null) ? $scoreBundle['trophyCheckIns'] : [],
+        'dharmaQuizConfigs' => is_array($scoreBundle['dharmaQuizConfigs'] ?? null) ? $scoreBundle['dharmaQuizConfigs'] : [],
+        'dharmaQuizSheets' => is_array($scoreBundle['dharmaQuizSheets'] ?? null) ? $scoreBundle['dharmaQuizSheets'] : [],
+        'competitionOrders' => is_array($scoreBundle['competitionOrders'] ?? null) ? $scoreBundle['competitionOrders'] : [],
+        'customCriteriaByComp' => is_array($domainMap['criteria'] ?? null) ? $domainMap['criteria'] : [],
+        'supportThreads' => is_array($sys['supportThreads'] ?? null) ? $sys['supportThreads'] : [],
+    ];
 }
 
 function hydrateDbShape(array $decoded, bool &$migrated = false): array
@@ -1167,6 +1613,7 @@ function hydrateDbShape(array $decoded, bool &$migrated = false): array
             'displayName' => 'ผู้ดูแลระบบ',
         ];
     }
+    $decoded['supportThreads'] = mergeSupportThreads($decoded['supportThreads'] ?? []);
     return $decoded;
 }
 
@@ -1174,54 +1621,66 @@ function loadDb(): array
 {
     ensureStorageDirs();
     $store = getStoreFiles();
+    $pdo = getPhpPdoConnection();
 
-    // If modular store files exist, load from organized domain files
+    if ($pdo instanceof PDO) {
+        try {
+            $stmt = $pdo->query('SELECT domain_key, json_value, sha256 FROM kv_domains');
+            $rows = $stmt ? $stmt->fetchAll() : [];
+            if (is_array($rows) && count($rows) > 0) {
+                $domainMap = [];
+                $GLOBALS['__phpDomainHashes'] = [];
+                foreach ($rows as $row) {
+                    $k = (string)($row['domain_key'] ?? '');
+                    $rawJson = (string)($row['json_value'] ?? '');
+                    if ($k === '' || $rawJson === '') {
+                        continue;
+                    }
+                    $decoded = json_decode($rawJson, true);
+                    if (is_array($decoded)) {
+                        $domainMap[$k] = $decoded;
+                        $GLOBALS['__phpDomainHashes'][$k] = (string)($row['sha256'] ?? hash('sha256', $rawJson));
+                    }
+                }
+                if (isset($domainMap['system'])) {
+                    $combined = assemblePhpDbFromDomainMap($domainMap);
+                    $migrated = false;
+                    $hydrated = hydrateDbShape($combined, $migrated);
+                    if ($migrated) {
+                        saveDb($hydrated);
+                    }
+                    return $hydrated;
+                }
+            }
+        } catch (Throwable $e) {
+            // Fall through to legacy JSON migration / fallback
+        }
+    }
+
+    // Load from modular JSON files if present (and migrate automatically into PDO SQLite/MySQL)
     if (file_exists($store['system'])) {
-        $sys = readJsonFileLocked($store['system']) ?? [];
-        $schools = readJsonFileLocked($store['schools']);
-        $judges = readJsonFileLocked($store['judges']);
-        $managers = readJsonFileLocked($store['managers']);
-        $registrars = readJsonFileLocked($store['registrars']);
-        $schedules = readJsonFileLocked($store['schedules']);
-        $registrations = readJsonFileLocked($store['registrations']);
-        $scoreBundle = readJsonFileLocked($store['scores']) ?? [];
-        $criteria = readJsonFileLocked($store['criteria']);
-
-        $combined = [
-            'adminCredentials' => $sys['adminCredentials'] ?? null,
-            'registrationOpen' => $sys['registrationOpen'] ?? true,
-            'newsTicker' => $sys['newsTicker'] ?? null,
-            'announcementBoard' => $sys['announcementBoard'] ?? null,
-            'certNumberConfig' => $sys['certNumberConfig'] ?? null,
-            'visitorStats' => $sys['visitorStats'] ?? null,
-            'menuPermissions' => $sys['menuPermissions'] ?? [],
-            'backgrounds' => $sys['backgrounds'] ?? [],
-            'documents' => $sys['documents'] ?? [],
-            'schools' => is_array($schools) ? $schools : [],
-            'judges' => is_array($judges) ? $judges : [],
-            'managers' => is_array($managers) ? $managers : [],
-            'registrars' => is_array($registrars) ? $registrars : [],
-            'schedules' => is_array($schedules) ? $schedules : [],
-            'registrations' => is_array($registrations) ? $registrations : [],
-            'scores' => is_array($scoreBundle['scores'] ?? null) ? $scoreBundle['scores'] : [],
-            'scoreCriteriaDetails' => is_array($scoreBundle['scoreCriteriaDetails'] ?? null) ? $scoreBundle['scoreCriteriaDetails'] : [],
-            'roundScores' => is_array($scoreBundle['roundScores'] ?? null) ? $scoreBundle['roundScores'] : [],
-            'roundScoreCriteriaDetails' => is_array($scoreBundle['roundScoreCriteriaDetails'] ?? null) ? $scoreBundle['roundScoreCriteriaDetails'] : [],
-            'checkIns' => is_array($scoreBundle['checkIns'] ?? null) ? $scoreBundle['checkIns'] : [],
-            'evalMeta' => is_array($scoreBundle['evalMeta'] ?? null) ? $scoreBundle['evalMeta'] : [],
-            'absentRegs' => is_array($scoreBundle['absentRegs'] ?? null) ? $scoreBundle['absentRegs'] : [],
-            'recusedJudges' => is_array($scoreBundle['recusedJudges'] ?? null) ? $scoreBundle['recusedJudges'] : [],
-            'tieBreakNotes' => is_array($scoreBundle['tieBreakNotes'] ?? null) ? $scoreBundle['tieBreakNotes'] : [],
-            'trophyCheckIns' => is_array($scoreBundle['trophyCheckIns'] ?? null) ? $scoreBundle['trophyCheckIns'] : [],
-            'dharmaQuizConfigs' => is_array($scoreBundle['dharmaQuizConfigs'] ?? null) ? $scoreBundle['dharmaQuizConfigs'] : [],
-            'dharmaQuizSheets' => is_array($scoreBundle['dharmaQuizSheets'] ?? null) ? $scoreBundle['dharmaQuizSheets'] : [],
-            'competitionOrders' => is_array($scoreBundle['competitionOrders'] ?? null) ? $scoreBundle['competitionOrders'] : [],
-            'customCriteriaByComp' => is_array($criteria) ? $criteria : [],
-        ];
+        $domainMap = [];
+        $GLOBALS['__phpDomainHashes'] = [];
+        foreach (getPhpStoreDomainKeys() as $k) {
+            $data = readJsonFileLocked($store[$k]);
+            if (is_array($data)) {
+                $domainMap[$k] = $data;
+            }
+        }
+        $combined = assemblePhpDbFromDomainMap($domainMap);
         $migrated = false;
         $hydrated = hydrateDbShape($combined, $migrated);
-        if ($migrated) {
+        if ($pdo instanceof PDO || $migrated) {
             saveDb($hydrated);
+        } else {
+            // Seed hashes so unchanged domains aren't rewritten later
+            $normalized = normalizeJsonMaps($hydrated);
+            foreach (buildPhpDomainPayloads($normalized) as $dk => $payload) {
+                $raw = json_encode($payload, JSON_UNESCAPED_UNICODE);
+                if ($raw !== false) {
+                    $GLOBALS['__phpDomainHashes'][$dk] = hash('sha256', $raw);
+                }
+            }
         }
         return $hydrated;
     }
@@ -1257,54 +1716,63 @@ function saveDb(array $db): bool
 {
     ensureStorageDirs();
     $normalized = normalizeJsonMaps($db);
-    $store = getStoreFiles();
-    $asObj = static function ($v) {
-        return (is_array($v) && count($v) === 0) ? new stdClass() : $v;
-    };
+    $payloads = buildPhpDomainPayloads($normalized);
+    $prevHashes = is_array($GLOBALS['__phpDomainHashes'] ?? null) ? $GLOBALS['__phpDomainHashes'] : [];
 
-    $systemDoc = [
-        'adminCredentials' => $normalized['adminCredentials'] ?? [],
-        'registrationOpen' => (bool)($normalized['registrationOpen'] ?? true),
-        'newsTicker' => mergeNewsTicker($normalized['newsTicker'] ?? null),
-        'announcementBoard' => mergeAnnouncementBoard($normalized['announcementBoard'] ?? null),
-        'certNumberConfig' => mergeCertNumberConfig($normalized['certNumberConfig'] ?? null),
-        'visitorStats' => mergeVisitorStats($normalized['visitorStats'] ?? null),
-        'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
-        'backgrounds' => $asObj($normalized['backgrounds'] ?? []),
-        'documents' => $asObj($normalized['documents'] ?? getDefaultDocuments()),
-    ];
-    $scoresDoc = [
-        'scores' => $asObj($normalized['scores'] ?? []),
-        'scoreCriteriaDetails' => $asObj($normalized['scoreCriteriaDetails'] ?? []),
-        'roundScores' => $asObj($normalized['roundScores'] ?? []),
-        'roundScoreCriteriaDetails' => $asObj($normalized['roundScoreCriteriaDetails'] ?? []),
-        'checkIns' => $asObj($normalized['checkIns'] ?? []),
-        'evalMeta' => $asObj($normalized['evalMeta'] ?? []),
-        'absentRegs' => $asObj($normalized['absentRegs'] ?? []),
-        'recusedJudges' => $asObj($normalized['recusedJudges'] ?? []),
-        'tieBreakNotes' => $asObj($normalized['tieBreakNotes'] ?? []),
-        'trophyCheckIns' => $asObj($normalized['trophyCheckIns'] ?? []),
-        'dharmaQuizConfigs' => $asObj($normalized['dharmaQuizConfigs'] ?? []),
-        'dharmaQuizSheets' => $asObj($normalized['dharmaQuizSheets'] ?? []),
-        'competitionOrders' => $asObj($normalized['competitionOrders'] ?? []),
-    ];
-
-    $ok = writeJsonFileAtomic($store['system'], $systemDoc)
-        && writeJsonFileAtomic($store['schools'], array_values((array)($normalized['schools'] ?? [])))
-        && writeJsonFileAtomic($store['judges'], array_values((array)($normalized['judges'] ?? [])))
-        && writeJsonFileAtomic($store['managers'], array_values((array)($normalized['managers'] ?? [])))
-        && writeJsonFileAtomic($store['registrars'], array_values((array)($normalized['registrars'] ?? [])))
-        && writeJsonFileAtomic($store['schedules'], $asObj($normalized['schedules'] ?? []))
-        && writeJsonFileAtomic($store['registrations'], array_values((array)($normalized['registrations'] ?? [])))
-        && writeJsonFileAtomic($store['scores'], $scoresDoc)
-        && writeJsonFileAtomic($store['criteria'], $asObj($normalized['customCriteriaByComp'] ?? []));
-
-    if (!$ok) {
-        return false;
+    $pending = [];
+    foreach ($payloads as $domainKey => $payload) {
+        $raw = json_encode($payload, JSON_UNESCAPED_UNICODE);
+        if ($raw === false) {
+            return false;
+        }
+        $hash = hash('sha256', $raw);
+        if (($prevHashes[$domainKey] ?? '') === $hash) {
+            continue;
+        }
+        $pending[$domainKey] = ['raw' => $raw, 'hash' => $hash, 'payload' => $payload];
     }
 
-    // Also update legacy db.json snapshot for backward compatibility
-    @writeJsonFileAtomic(DB_FILE, $normalized);
+    if (count($pending) === 0) {
+        return true;
+    }
+
+    $pdo = getPhpPdoConnection();
+    if ($pdo instanceof PDO) {
+        $driver = strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
+        $nowIso = gmdate('c');
+        $sql = ($driver === 'mysql')
+            ? 'INSERT INTO kv_domains (domain_key, json_value, sha256, updated_at) VALUES (?, ?, ?, ?)
+               ON DUPLICATE KEY UPDATE json_value = VALUES(json_value), sha256 = VALUES(sha256), updated_at = VALUES(updated_at)'
+            : 'INSERT INTO kv_domains (domain_key, json_value, sha256, updated_at) VALUES (?, ?, ?, ?)
+               ON CONFLICT(domain_key) DO UPDATE SET json_value = excluded.json_value, sha256 = excluded.sha256, updated_at = excluded.updated_at';
+        try {
+            phpPdoBeginWriteTx($pdo);
+            $stmt = $pdo->prepare($sql);
+            foreach ($pending as $domainKey => $item) {
+                $stmt->execute([$domainKey, $item['raw'], $item['hash'], $nowIso]);
+            }
+            phpPdoCommitTx($pdo);
+            foreach ($pending as $domainKey => $item) {
+                $GLOBALS['__phpDomainHashes'][$domainKey] = $item['hash'];
+            }
+            return true;
+        } catch (Throwable $e) {
+            phpPdoRollbackTx($pdo);
+            return false;
+        }
+    }
+
+    // Fallback: atomic modular JSON writes (only changed domains)
+    $store = getStoreFiles();
+    foreach ($pending as $domainKey => $item) {
+        if (!isset($store[$domainKey])) {
+            continue;
+        }
+        if (!writeJsonFileAtomic($store[$domainKey], $item['payload'])) {
+            return false;
+        }
+        $GLOBALS['__phpDomainHashes'][$domainKey] = $item['hash'];
+    }
     return true;
 }
 
@@ -1353,7 +1821,10 @@ function getStorageStats(array $db): array
         }
     }
 
+    getPhpPdoConnection();
+
     return [
+        'engine' => getPhpStorageEngineName(),
         'totalUploadFiles' => $totalFiles,
         'totalUploadBytes' => $totalBytes,
         'categories' => $categories,
@@ -1495,9 +1966,12 @@ function sanitizeRegistrarForClient(array $reg): array
     ];
 }
 
-function buildClientPayload(array $db, array $auth): array
+function buildClientPayload(array $db, array $auth, string $rawChatToken = ''): array
 {
     $role = (string)($auth['role'] ?? 'guest');
+    if ($rawChatToken === '') {
+        $rawChatToken = (string)($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ($_GET['chatToken'] ?? ''));
+    }
     $currentSchoolId = $auth['schoolId'] ?? null;
     $currentJudgeId = $auth['judgeId'] ?? null;
     $currentUserId = $auth['userId'] ?? null;
@@ -1730,7 +2204,10 @@ function buildClientPayload(array $db, array $auth): array
         'competitionOrders' => $asObj($db['competitionOrders'] ?? []),
         'customCriteriaByComp' => $asObj($db['customCriteriaByComp'] ?? []),
         'storageStats' => $role === 'admin' ? getStorageStats($db) : null,
-    ];
+        'isDefaultAdminPassword' => ($role === 'admin')
+            ? password_verify('admin258456', (string)($db['adminCredentials']['passwordHash'] ?? ''))
+            : false,
+    ] + buildPhpSupportChatStateForCaller($db, $auth, $rawChatToken);
 }
 
 function getPhpDharmaClaimsTtlMs(): int
@@ -1770,13 +2247,72 @@ function prunePhpDharmaClaimsMap(array $raw, ?int $nowMs = null): array
 
 function withLockedPhpDharmaClaims(callable $fn)
 {
+    $pdo = getPhpPdoConnection();
+    if ($pdo instanceof PDO) {
+        $driver = strtolower((string)$pdo->getAttribute(PDO::ATTR_DRIVER_NAME));
+        $nowMs = (int)round(microtime(true) * 1000);
+        try {
+            phpPdoBeginWriteTx($pdo);
+            $purgeStmt = $pdo->prepare('DELETE FROM dharma_claims WHERE expires_at <= ?');
+            $purgeStmt->execute([$nowMs]);
+
+            $selectStmt = $pdo->prepare('SELECT registration_id, json_value FROM dharma_claims WHERE expires_at > ?');
+            $selectStmt->execute([$nowMs]);
+            $rows = $selectStmt->fetchAll();
+            $rawMap = [];
+            foreach ($rows as $row) {
+                $rid = (string)($row['registration_id'] ?? '');
+                $decoded = json_decode((string)($row['json_value'] ?? ''), true);
+                if ($rid !== '' && is_array($decoded)) {
+                    $rawMap[$rid] = $decoded;
+                }
+            }
+
+            $claims = prunePhpDharmaClaimsMap($rawMap, $nowMs);
+            $beforeIds = array_keys($claims);
+            $shouldSave = false;
+            $result = $fn($claims, $shouldSave);
+
+            if ($shouldSave) {
+                $claims = prunePhpDharmaClaimsMap($claims);
+                $upsertSql = ($driver === 'mysql')
+                    ? 'INSERT INTO dharma_claims (registration_id, json_value, expires_at) VALUES (?, ?, ?)
+                       ON DUPLICATE KEY UPDATE json_value = VALUES(json_value), expires_at = VALUES(expires_at)'
+                    : 'INSERT INTO dharma_claims (registration_id, json_value, expires_at) VALUES (?, ?, ?)
+                       ON CONFLICT(registration_id) DO UPDATE SET json_value = excluded.json_value, expires_at = excluded.expires_at';
+                $upsertStmt = $pdo->prepare($upsertSql);
+                $delStmt = $pdo->prepare('DELETE FROM dharma_claims WHERE registration_id = ?');
+
+                foreach ($beforeIds as $oldId) {
+                    if (!isset($claims[$oldId])) {
+                        $delStmt->execute([$oldId]);
+                    }
+                }
+                foreach ($claims as $rid => $claimItem) {
+                    $json = json_encode($claimItem, JSON_UNESCAPED_UNICODE);
+                    if ($json !== false) {
+                        $upsertStmt->execute([(string)$rid, $json, (int)($claimItem['expiresAt'] ?? 0)]);
+                    }
+                }
+            }
+            phpPdoCommitTx($pdo);
+            return $result;
+        } catch (Throwable $e) {
+            phpPdoRollbackTx($pdo);
+            $empty = [];
+            $noop = false;
+            return $fn($empty, $noop);
+        }
+    }
+
     ensureStorageDirs();
     $store = getStoreFiles();
     $filePath = $store['dharma_claims'];
     $fp = @fopen($filePath, 'c+');
     if (!$fp) {
         $empty = [];
-        return $fn($empty);
+        $noop = false;
+        return $fn($empty, $noop);
     }
     flock($fp, LOCK_EX);
     $rawStr = stream_get_contents($fp);
@@ -1801,6 +2337,27 @@ function withLockedPhpDharmaClaims(callable $fn)
 
 function loadPhpDharmaClaims(): array
 {
+    $pdo = getPhpPdoConnection();
+    if ($pdo instanceof PDO) {
+        $nowMs = (int)round(microtime(true) * 1000);
+        try {
+            $stmt = $pdo->prepare('SELECT registration_id, json_value FROM dharma_claims WHERE expires_at > ?');
+            $stmt->execute([$nowMs]);
+            $rows = $stmt->fetchAll();
+            $rawMap = [];
+            foreach ($rows as $row) {
+                $rid = (string)($row['registration_id'] ?? '');
+                $decoded = json_decode((string)($row['json_value'] ?? ''), true);
+                if ($rid !== '' && is_array($decoded)) {
+                    $rawMap[$rid] = $decoded;
+                }
+            }
+            return prunePhpDharmaClaimsMap($rawMap, $nowMs);
+        } catch (Throwable $e) {
+            return [];
+        }
+    }
+
     ensureStorageDirs();
     $store = getStoreFiles();
     $filePath = $store['dharma_claims'];

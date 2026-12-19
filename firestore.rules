@@ -1,0 +1,623 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 4.1: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connection check endpoint (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Global Hardened Helpers (Phase 3)
+    // ------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasUserDoc() {
+      return isVerifiedUser() && exists(userDocPath());
+    }
+
+    function userRole() {
+      return hasUserDoc() ? get(userDocPath()).data.role : 'pending';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'jiad_1983@hotmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        userRole() == 'admin'
+      );
+    }
+
+    function isManager() {
+      return isVerifiedUser() && userRole() == 'manager';
+    }
+
+    function isRegistrar() {
+      return isVerifiedUser() && userRole() == 'registrar';
+    }
+
+    function isJudgeRole() {
+      return isVerifiedUser() && userRole() == 'judge';
+    }
+
+    function isStaffMember() {
+      return isAdmin() || isManager() || isRegistrar() || isJudgeRole();
+    }
+
+    function isSchoolMember(schoolId) {
+      return isVerifiedUser() &&
+        userRole() == 'school' &&
+        get(userDocPath()).data.linkedSchoolId == schoolId;
+    }
+
+    function isJudgeUser(judgeId) {
+      return isJudgeRole() && get(userDocPath()).data.linkedJudgeId == judgeId;
+    }
+
+    // ------------------------------------------------------------------------
+    // Entity Validation Blueprints (Phase 2 / Pillar 2)
+    // ------------------------------------------------------------------------
+    function isValidAdminAccount(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'role', 'linkedSchoolId', 'linkedJudgeId', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.role in ['pending', 'school', 'judge', 'manager', 'registrar', 'admin'] &&
+        (!('linkedSchoolId' in data) || (data.linkedSchoolId is string && data.linkedSchoolId.size() <= 128)) &&
+        (!('linkedJudgeId' in data) || (data.linkedJudgeId is string && data.linkedJudgeId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['ownerUid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'email', 'phone', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerUid) &&
+        data.email is string && data.email.size() <= 160 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicStateDoc(data) {
+      return data.keys().hasAll(['docKey', 'payload', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['docKey', 'payload', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+        data.docKey in [
+          'settings',
+          'schedules',
+          'announcements',
+          'documents',
+          'criteria',
+          'approved_results',
+          'competition_orders',
+          'visitor_stats'
+        ] &&
+        data.payload is map &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchool(data) {
+      return data.keys().hasAll(['id', 'schoolCode', 'name', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'schoolCode', 'name', 'director', 'phone',
+          'subdistrict', 'district', 'province', 'postalCode',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.schoolCode is string && data.schoolCode.size() >= 1 && data.schoolCode.size() <= 40 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
+        (!('director' in data) || (data.director is string && data.director.size() <= 150)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        (!('subdistrict' in data) || (data.subdistrict is string && data.subdistrict.size() <= 100)) &&
+        (!('district' in data) || (data.district is string && data.district.size() <= 100)) &&
+        (!('province' in data) || (data.province is string && data.province.size() <= 100)) &&
+        (!('postalCode' in data) || (data.postalCode is string && data.postalCode.size() <= 10 && data.postalCode.matches('^(|[0-9]{5})$'))) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJudge(data) {
+      return data.keys().hasAll(['id', 'username', 'name', 'position', 'competitionId', 'level', 'ownerUid', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'username', 'name', 'phone', 'position',
+          'competitionId', 'level', 'schoolId', 'photoUrl',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 80 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 150 &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 40)) &&
+        data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
+        isValidId(data.competitionId) && data.competitionId.size() <= 40 &&
+        data.level is string && data.level.size() >= 1 && data.level.size() <= 120 &&
+        (!('schoolId' in data) || (data.schoolId is string && data.schoolId.size() <= 128)) &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        isValidId(data.ownerUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRegistration(data) {
+      return data.keys().hasAll([
+          'id', 'schoolId', 'ownerUid', 'competitionId', 'level',
+          'students', 'coaches', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'schoolId', 'ownerUid', 'competitionId', 'level',
+          'students', 'coaches', 'qualifyingSong', 'finalSong',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.competitionId) && data.competitionId.size() <= 40 &&
+        data.level is string && data.level.size() >= 1 && data.level.size() <= 120 &&
+        data.students is list && data.students.size() >= 1 && data.students.size() <= 10 &&
+        data.students[0] is map &&
+        data.coaches is list && data.coaches.size() >= 1 && data.coaches.size() <= 5 &&
+        data.coaches[0] is map &&
+        (!('qualifyingSong' in data) || (data.qualifyingSong is string && data.qualifyingSong.size() <= 200)) &&
+        (!('finalSong' in data) || (data.finalSong is string && data.finalSong.size() <= 200)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScore(data) {
+      return data.keys().hasAll([
+          'id', 'registrationId', 'competitionId', 'level',
+          'judgeId', 'judgeUid', 'round', 'totalScore',
+          'evalLocked', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'registrationId', 'competitionId', 'level',
+          'judgeId', 'judgeUid', 'round', 'totalScore',
+          'criteriaDetails', 'evalLocked', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.registrationId) &&
+        isValidId(data.competitionId) && data.competitionId.size() <= 40 &&
+        data.level is string && data.level.size() >= 1 && data.level.size() <= 120 &&
+        isValidId(data.judgeId) &&
+        isValidId(data.judgeUid) &&
+        data.round in ['single', 'qualifying', 'final'] &&
+        data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 100 &&
+        (!('criteriaDetails' in data) || data.criteriaDetails is map) &&
+        data.evalLocked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCheckIn(data) {
+      return data.keys().hasAll([
+          'registrationId', 'schoolId', 'ownerUid',
+          'compCheckedIn', 'trophyStatus', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'registrationId', 'schoolId', 'ownerUid',
+          'compCheckedIn', 'compCheckedInAt', 'trophyStatus',
+          'trophyRecipient', 'trophyNote', 'updatedByUid',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.registrationId) &&
+        isValidId(data.schoolId) &&
+        isValidId(data.ownerUid) &&
+        data.compCheckedIn is bool &&
+        (!('compCheckedInAt' in data) || (data.compCheckedInAt is string && data.compCheckedInAt.size() <= 64)) &&
+        data.trophyStatus in ['none', 'registered', 'received'] &&
+        (!('trophyRecipient' in data) || (data.trophyRecipient is string && data.trophyRecipient.size() <= 120)) &&
+        (!('trophyNote' in data) || (data.trophyNote is string && data.trophyNote.size() <= 250)) &&
+        isValidId(data.updatedByUid) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDharmaClaim(data) {
+      return data.keys().hasAll([
+          'registrationId', 'competitionId', 'actorId', 'actorUid',
+          'judgeName', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'registrationId', 'competitionId', 'actorId', 'actorUid',
+          'judgeName', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.registrationId) &&
+        data.competitionId == 'comp-7' &&
+        data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+        isValidId(data.actorUid) &&
+        data.judgeName is string && data.judgeName.size() >= 1 && data.judgeName.size() <= 120 &&
+        data.expiresAtMs is number &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportThread(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'senderRole', 'senderName',
+          'kind', 'unreadByAdmin', 'unreadByUser',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'senderRole', 'senderName',
+          'kind', 'unreadByAdmin', 'unreadByUser',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        data.senderRole in ['guest', 'school', 'judge', 'manager', 'registrar', 'admin'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.kind in ['general', 'password_reset'] &&
+        data.unreadByAdmin is number && data.unreadByAdmin >= 0 &&
+        data.unreadByUser is number && data.unreadByUser >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data) {
+      return data.keys().hasAll([
+          'id', 'threadId', 'authorUid', 'senderRole', 'senderName', 'text', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'threadId', 'authorUid', 'senderRole', 'senderName', 'text', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.threadId) &&
+        isValidId(data.authorUid) &&
+        data.senderRole in ['guest', 'school', 'judge', 'manager', 'registrar', 'admin'] &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+        data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------------
+    // Collection Match Blocks (Exhaustive Coverage)
+    // ------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isAdmin() && isValidAdminAccount(incoming()) && incoming().uid == uid;
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow create: if isValidId(uid) && isVerifiedUser() && isValidUserAccount(incoming()) &&
+        incoming().uid == uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(uid) && incoming().role == 'pending' &&
+            (!('linkedSchoolId' in incoming()) || incoming().linkedSchoolId == '') &&
+            (!('linkedJudgeId' in incoming()) || incoming().linkedJudgeId == ''))
+        );
+      allow update: if isValidId(uid) && isVerifiedUser() && isValidUserAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() ||
+          (isOwner(uid) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']))
+        );
+      allow delete: if isValidId(uid) && isAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(uid) && isValidId(docId) && (isOwner(uid) || isAdmin());
+        allow list: if isValidId(uid) && (isOwner(uid) || isAdmin());
+        allow create: if isValidId(uid) && isValidId(docId) && isVerifiedUser() &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().ownerUid == uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (isOwner(uid) || isAdmin());
+        allow update: if isValidId(uid) && isValidId(docId) && isVerifiedUser() &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isAdmin() || (isOwner(uid) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'updatedAt'])));
+        allow delete: if isValidId(uid) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    match /public_state/{docId} {
+      allow get: if isValidId(docId);
+      allow create: if isValidId(docId) && isAdmin() &&
+        isValidPublicStateDoc(incoming()) &&
+        incoming().docKey == docId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && isAdmin() &&
+        isValidPublicStateDoc(incoming()) &&
+        incoming().docKey == existing().docKey &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['payload', 'updatedByUid', 'updatedAt']);
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /schools/{schoolId} {
+      allow get: if isValidId(schoolId) && (
+        isAdmin() || isStaffMember() || isSchoolMember(schoolId) ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || isStaffMember() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(schoolId) && isVerifiedUser() &&
+        isValidSchool(incoming()) &&
+        incoming().id == schoolId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (isAdmin() || incoming().ownerUid == request.auth.uid);
+      allow update: if isValidId(schoolId) && isVerifiedUser() &&
+        isValidSchool(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            (isSchoolMember(schoolId) || existing().ownerUid == request.auth.uid) &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().schoolCode == existing().schoolCode &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'director', 'phone', 'subdistrict', 'district', 'province', 'postalCode', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(schoolId) && isAdmin();
+    }
+
+    match /judges/{judgeId} {
+      allow get: if isValidId(judgeId) && (
+        isAdmin() || isStaffMember() || isJudgeUser(judgeId) ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || isStaffMember() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(judgeId) && isAdmin() &&
+        isValidJudge(incoming()) &&
+        incoming().id == judgeId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(judgeId) && isVerifiedUser() &&
+        isValidJudge(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isJudgeUser(judgeId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['photoUrl', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(judgeId) && isAdmin();
+    }
+
+    match /registrations/{registrationId} {
+      allow get: if isValidId(registrationId) && (
+        isAdmin() || isStaffMember() ||
+        (isVerifiedUser() && (existing().ownerUid == request.auth.uid || isSchoolMember(existing().schoolId)))
+      );
+      allow list: if isAdmin() || isStaffMember() ||
+        (isVerifiedUser() && (existing().ownerUid == request.auth.uid || isSchoolMember(existing().schoolId)));
+      allow create: if isValidId(registrationId) && isVerifiedUser() &&
+        isValidRegistration(incoming()) &&
+        incoming().id == registrationId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/schools/$(incoming().schoolId)) && (
+          isAdmin() || isManager() ||
+          ((isSchoolMember(incoming().schoolId) || incoming().ownerUid == request.auth.uid) &&
+            incoming().ownerUid == request.auth.uid)
+        );
+      allow update: if isValidId(registrationId) && isVerifiedUser() &&
+        isValidRegistration(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || isManager() || (
+            (existing().ownerUid == request.auth.uid || isSchoolMember(existing().schoolId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'competitionId', 'level', 'students', 'coaches', 'qualifyingSong', 'finalSong', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(registrationId) && isVerifiedUser() && (
+        isAdmin() || existing().ownerUid == request.auth.uid || isSchoolMember(existing().schoolId)
+      );
+    }
+
+    match /scores/{scoreId} {
+      allow get: if isValidId(scoreId) && (
+        isAdmin() || isManager() ||
+        (isVerifiedUser() && existing().judgeUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || isManager() ||
+        (isVerifiedUser() && existing().judgeUid == request.auth.uid);
+      allow create: if isValidId(scoreId) && isVerifiedUser() &&
+        isValidScore(incoming()) &&
+        incoming().id == scoreId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/registrations/$(incoming().registrationId)) && (
+          isAdmin() || isManager() ||
+          (isJudgeUser(incoming().judgeId) && incoming().judgeUid == request.auth.uid && incoming().evalLocked == false)
+        );
+      allow update: if isValidId(scoreId) && isVerifiedUser() &&
+        isValidScore(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().registrationId == existing().registrationId &&
+        incoming().judgeId == existing().judgeId &&
+        incoming().judgeUid == existing().judgeUid &&
+        incoming().round == existing().round &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().evalLocked == false &&
+            (isManager() || (isJudgeUser(existing().judgeId) && existing().judgeUid == request.auth.uid && incoming().evalLocked == false)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['totalScore', 'criteriaDetails', 'evalLocked', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(scoreId) && isAdmin();
+    }
+
+    match /checkins/{registrationId} {
+      allow get: if isValidId(registrationId) && (
+        isAdmin() || isStaffMember() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || isStaffMember() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(registrationId) && isVerifiedUser() &&
+        isValidCheckIn(incoming()) &&
+        incoming().registrationId == registrationId &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/registrations/$(incoming().registrationId)) &&
+        (isAdmin() || isManager() || isRegistrar() || isJudgeRole());
+      allow update: if isValidId(registrationId) && isVerifiedUser() &&
+        isValidCheckIn(incoming()) &&
+        incoming().registrationId == existing().registrationId &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            (isManager() || isRegistrar() || isJudgeRole()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'compCheckedIn', 'compCheckedInAt', 'trophyStatus', 'trophyRecipient', 'trophyNote', 'updatedByUid', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(registrationId) && isAdmin();
+    }
+
+    match /dharma_claims/{registrationId} {
+      allow get: if isValidId(registrationId) && (isAdmin() || isManager() || isJudgeRole());
+      allow list: if isAdmin() || isManager() || (isJudgeRole() && existing().competitionId == 'comp-7');
+      allow create: if isValidId(registrationId) && isVerifiedUser() &&
+        isValidDharmaClaim(incoming()) &&
+        incoming().registrationId == registrationId &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/registrations/$(incoming().registrationId)) &&
+        (isAdmin() || isManager() || isJudgeRole());
+      allow update: if isValidId(registrationId) && isVerifiedUser() &&
+        isValidDharmaClaim(incoming()) &&
+        incoming().registrationId == existing().registrationId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            (isManager() || isJudgeRole()) &&
+            incoming().actorUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['actorId', 'actorUid', 'judgeName', 'expiresAtMs', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(registrationId) && isVerifiedUser() && (
+        isAdmin() || isManager() || (isJudgeRole() && existing().actorUid == request.auth.uid)
+      );
+    }
+
+    match /support_threads/{threadId} {
+      allow get: if isValidId(threadId) && (
+        isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
+      allow create: if isValidId(threadId) && isVerifiedUser() &&
+        isValidSupportThread(incoming()) &&
+        incoming().id == threadId &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(threadId) && isVerifiedUser() &&
+        isValidSupportThread(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['unreadByAdmin', 'unreadByUser', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(threadId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(threadId) && isValidId(messageId) && (
+          isAdmin() || (
+            isVerifiedUser() &&
+            get(/databases/$(database)/documents/support_threads/$(threadId)).data.ownerUid == request.auth.uid
+          )
+        );
+        allow list: if isValidId(threadId) && (
+          isAdmin() || (
+            isVerifiedUser() &&
+            existing().threadId == threadId &&
+            get(/databases/$(database)/documents/support_threads/$(threadId)).data.ownerUid == request.auth.uid
+          )
+        );
+        allow create: if isValidId(threadId) && isValidId(messageId) && isVerifiedUser() &&
+          isValidSupportMessage(incoming()) &&
+          incoming().id == messageId &&
+          incoming().threadId == threadId &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/support_threads/$(threadId)) && (
+            isAdmin() ||
+            get(/databases/$(database)/documents/support_threads/$(threadId)).data.ownerUid == request.auth.uid
+          );
+        allow update, delete: if isValidId(threadId) && isValidId(messageId) && isAdmin();
+      }
+    }
+  }
+}
