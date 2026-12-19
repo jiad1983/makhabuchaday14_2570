@@ -31111,24 +31111,48 @@ export default function App() {
         </div>
       )}
 
-      {/* Topmost Countdown Bar */}
+      {/* Topmost Countdown & Visitor Statistics Bar */}
       <div className="bg-emerald-900 text-emerald-50 border-b border-emerald-800 px-4 py-2 text-xs sm:text-sm">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-end gap-2 sm:gap-3">
-          <div className="inline-flex items-center gap-1.5 font-bold text-amber-300">
-            <Clock className="w-4 h-4 animate-pulse shrink-0" />
-            <span>
-              {countdown.isPast
-                ? 'ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ 14 แล้ว!'
-                : 'นับถอยหลังสู่วันแข่งขัน (17 กุมภาพันธ์ 2570):'}
-            </span>
+        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row flex-wrap items-center justify-center sm:justify-end gap-2 sm:gap-3">
+          <div className="inline-flex flex-wrap items-center justify-center gap-2">
+            <div className="inline-flex items-center gap-1.5 font-bold text-amber-300">
+              <Clock className="w-4 h-4 animate-pulse shrink-0" />
+              <span>
+                {countdown.isPast
+                  ? 'ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ 14 แล้ว!'
+                  : 'นับถอยหลังสู่วันแข่งขัน (17 กุมภาพันธ์ 2570):'}
+              </span>
+            </div>
+
+            {!countdown.isPast && (
+              <span className="inline-flex items-baseline gap-1.5 bg-emerald-950/80 border border-emerald-700/80 rounded-lg px-3 py-0.5">
+                <strong className="text-sm sm:text-base font-extrabold text-amber-300">{countdown.days}</strong>
+                <span className="text-xs text-emerald-100">วัน</span>
+              </span>
+            )}
           </div>
 
-          {!countdown.isPast && (
-            <span className="inline-flex items-baseline gap-1.5 bg-emerald-950/80 border border-emerald-700/80 rounded-lg px-3 py-0.5">
-              <strong className="text-sm sm:text-base font-extrabold text-amber-300">{countdown.days}</strong>
-              <span className="text-xs text-emerald-100">วัน</span>
-            </span>
-          )}
+          <span aria-hidden="true" className="hidden sm:inline text-emerald-500/70">|</span>
+
+          <div className="tabular-nums text-xs text-emerald-100/95 flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5">
+            <span>ผู้เข้าชมสะสม</span>
+            <strong className="font-bold text-sky-300">
+              {Number(visitorStats.totalVisits || 0).toLocaleString()}
+            </strong>
+            <span>ครั้ง</span>
+            <span aria-hidden="true" className="text-emerald-400/70">·</span>
+            <span>วันนี้</span>
+            <strong className="font-bold text-amber-300">
+              {Number(visitorStats.todayVisits || 0).toLocaleString()}
+            </strong>
+            <span>ครั้ง</span>
+            <span aria-hidden="true" className="text-emerald-400/70">·</span>
+            <span>กำลังใช้งาน</span>
+            <strong className="font-bold text-emerald-300">
+              {Number(visitorStats.onlineCount || 0).toLocaleString()}
+            </strong>
+            <span>คน</span>
+          </div>
         </div>
       </div>
 
@@ -32100,23 +32124,8 @@ export default function App() {
 
       {/* Standard Application Footer */}
       <footer className="bg-white border-t border-slate-200/90 text-slate-600 mt-auto">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 flex items-center justify-center text-center text-xs text-slate-500">
           <span>© ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์</span>
-          <span className="tabular-nums text-slate-600">
-            ผู้เข้าชมสะสม{' '}
-            <strong className="font-bold text-sky-700">
-              {Number(visitorStats.totalVisits || 0).toLocaleString()}
-            </strong>{' '}
-            ครั้ง · วันนี้{' '}
-            <strong className="font-bold text-amber-700">
-              {Number(visitorStats.todayVisits || 0).toLocaleString()}
-            </strong>{' '}
-            ครั้ง · กำลังใช้งาน{' '}
-            <strong className="font-bold text-emerald-700">
-              {Number(visitorStats.onlineCount || 0).toLocaleString()}
-            </strong>{' '}
-            คน
-          </span>
         </div>
       </footer>
 

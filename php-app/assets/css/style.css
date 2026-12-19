@@ -61,7 +61,42 @@ button, input, select, textarea {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 10px;
+  gap: 8px 12px;
+}
+
+.countdown-divider {
+  color: rgba(110, 231, 183, 0.55);
+  font-size: 12px;
+}
+
+.countdown-visitor-line {
+  font-size: 12px;
+  color: rgba(236, 253, 245, 0.92);
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.countdown-right {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 640px) {
+  .countdown-inner {
+    justify-content: center;
+    text-align: center;
+  }
+  .countdown-divider {
+    display: none;
+  }
+  .countdown-visitor-line,
+  .countdown-right {
+    justify-content: center;
+  }
 }
 
 .countdown-label {

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import express, { type Request, type Response, type Router } from 'express';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { createStoreBackendDriver, type StoreDomainKey } from './sqliteStore.ts';
 
 export const UPLOAD_CATEGORIES = ['students', 'coaches', 'judges', 'backgrounds', 'documents', 'announcements'] as const;
@@ -1413,6 +1414,13 @@ export function createAppStoreRouter(options: {
     legacyJsonFiles: storeFiles,
   });
 
+  const APP_PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 8000;
+  let appPublicBootstrapCache: { json: Buffer; gzip: Buffer; etag: string; expiresAt: number } | null = null;
+
+  function invalidateAppPublicBootstrapCache(): void {
+    appPublicBootstrapCache = null;
+  }
+
   function saveStore(state: AppStoreState): void {
     backendDriver.saveDomains({
       system: {
@@ -1450,6 +1458,7 @@ export function createAppStoreRouter(options: {
       },
       criteria: state.customCriteriaByComp,
     });
+    invalidateAppPublicBootstrapCache();
   }
 
   function loadStore(): AppStoreState {
@@ -2833,10 +2842,53 @@ export function createAppStoreRouter(options: {
     if (sessionUser.role !== 'guest') {
       const refreshedToken = signAppToken(sessionUser);
       setSessionCookie(req, res, refreshedToken);
+      res.setHeader('Cache-Control', 'no-store');
       res.json({ ok: true, token: refreshedToken, state: buildClientState(sessionUser, chatToken) });
       return;
     }
-    res.json({ ok: true, state: buildClientState(sessionUser, chatToken) });
+
+    const hasChatToken = Boolean(String(Array.isArray(chatToken) ? chatToken[0] || '' : chatToken || '').trim());
+    if (hasChatToken) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, state: buildClientState(sessionUser, chatToken) });
+      return;
+    }
+
+    const now = Date.now();
+    if (!appPublicBootstrapCache || now >= appPublicBootstrapCache.expiresAt) {
+      const jsonBuf = Buffer.from(
+        JSON.stringify({ ok: true, state: buildClientState(sessionUser, undefined) }),
+        'utf-8'
+      );
+      const etag = `W/"${crypto.createHash('sha1').update(jsonBuf).digest('hex').slice(0, 16)}"`;
+      appPublicBootstrapCache = {
+        json: jsonBuf,
+        gzip: zlib.gzipSync(jsonBuf, { level: 6 }),
+        etag,
+        expiresAt: now + APP_PUBLIC_BOOTSTRAP_CACHE_TTL_MS,
+      };
+      res.setHeader('X-Cache', 'MISS');
+    } else {
+      res.setHeader('X-Cache', 'HIT');
+    }
+
+    res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=10');
+    res.setHeader('ETag', appPublicBootstrapCache.etag);
+    res.vary('Accept-Encoding');
+    if (String(req.headers['if-none-match'] || '').trim() === appPublicBootstrapCache.etag) {
+      res.status(304).end();
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(appPublicBootstrapCache.gzip.length));
+      res.end(appPublicBootstrapCache.gzip);
+    } else {
+      res.setHeader('Content-Length', String(appPublicBootstrapCache.json.length));
+      res.end(appPublicBootstrapCache.json);
+    }
   });
 
   router.post('/login', (req: Request, res: Response) => {

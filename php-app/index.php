@@ -33,17 +33,21 @@ if ($bootstrapJson === false) {
   </head>
   <body class="app-body">
     <div class="app-shell">
-      <!-- Topmost Countdown Bar -->
+      <!-- Topmost Countdown & Visitor Statistics Bar -->
       <div class="countdown-bar">
         <div class="countdown-inner">
-          <div class="countdown-label">
-            <span class="pulse-dot"></span>
-            <span id="countdownText">นับถอยหลังสู่วันแข่งขัน (17 กุมภาพันธ์ 2570):</span>
+          <div class="countdown-right">
+            <div class="countdown-label">
+              <span class="pulse-dot"></span>
+              <span id="countdownText">นับถอยหลังสู่วันแข่งขัน (17 กุมภาพันธ์ 2570):</span>
+            </div>
+            <span id="countdownBadge" class="countdown-badge">
+              <strong id="countdownDays">0</strong>
+              <span>วัน</span>
+            </span>
           </div>
-          <span id="countdownBadge" class="countdown-badge">
-            <strong id="countdownDays">0</strong>
-            <span>วัน</span>
-          </span>
+          <span class="countdown-divider" aria-hidden="true">|</span>
+          <div id="footerVisitorStats" class="countdown-visitor-line tabular-nums"></div>
         </div>
       </div>
 
@@ -132,7 +136,6 @@ if ($bootstrapJson === false) {
       <footer class="app-footer">
         <div class="footer-inner">
           <div>© ระบบการจัดการแข่งขันวันมาฆบูชา คณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ • สงวนสิทธิ์</div>
-          <div id="footerVisitorStats" class="footer-visitor-line tabular-nums"></div>
         </div>
       </footer>
     </div>

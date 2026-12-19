@@ -9,11 +9,53 @@ header('Content-Type: application/json; charset=utf-8');
 header('X-Content-Type-Options: nosniff');
 header('Cache-Control: no-store, no-cache, must-revalidate');
 
-function jsonResponse(int $statusCode, array $data): void
+function sendCompressedJsonBody(int $statusCode, string $json, ?string $preGzipped = null): void
 {
     http_response_code($statusCode);
-    echo json_encode($data, JSON_UNESCAPED_UNICODE);
+    $acceptEnc = (string)($_SERVER['HTTP_ACCEPT_ENCODING'] ?? '');
+    $zlibAlreadyOn = (bool)filter_var((string)ini_get('zlib.output_compression'), FILTER_VALIDATE_BOOLEAN);
+    $canGzip = !$zlibAlreadyOn
+        && function_exists('gzencode')
+        && stripos($acceptEnc, 'gzip') !== false
+        && strlen($json) >= 1024;
+    if ($canGzip) {
+        $gz = ($preGzipped !== null && $preGzipped !== '') ? $preGzipped : gzencode($json, 6);
+        if (is_string($gz) && $gz !== '') {
+            header('Vary: Accept-Encoding');
+            header('Content-Encoding: gzip');
+            header('Content-Length: ' . (string)strlen($gz));
+            echo $gz;
+            exit;
+        }
+    }
+    header('Content-Length: ' . (string)strlen($json));
+    echo $json;
     exit;
+}
+
+function jsonResponse(int $statusCode, array $data): void
+{
+    $json = (string)json_encode($data, JSON_UNESCAPED_UNICODE);
+    sendCompressedJsonBody($statusCode, $json);
+}
+
+function getPhpPublicBootstrapCachePaths(): array
+{
+    return [
+        'json' => DATA_DIR . DIRECTORY_SEPARATOR . 'cache_public_bootstrap.json',
+        'gz' => DATA_DIR . DIRECTORY_SEPARATOR . 'cache_public_bootstrap.json.gz',
+    ];
+}
+
+function invalidatePhpPublicBootstrapCache(): void
+{
+    $paths = getPhpPublicBootstrapCachePaths();
+    if (is_file($paths['json'])) {
+        @unlink($paths['json']);
+    }
+    if (is_file($paths['gz'])) {
+        @unlink($paths['gz']);
+    }
 }
 
 function getJsonBody(): array
@@ -1183,17 +1225,75 @@ function persistDbOrFail(array $db): void
     if (!saveDb($db)) {
         jsonResponse(500, ['ok' => false, 'error' => 'ไม่สามารถบันทึกข้อมูลลงโฟลเดอร์ data/ ได้ กรุณาตรวจสอบสิทธิ์เขียนไฟล์ (755/775)']);
     }
+    invalidatePhpPublicBootstrapCache();
 }
 
 $action = (string)($_GET['action'] ?? '');
 $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 
+// Fast path: serve unauthenticated public bootstrap from 8s disk cache before opening DB
+if ($method === 'GET' && ($action === 'bootstrap' || $action === '')) {
+    $rawChatToken = trim((string)($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ($_GET['chatToken'] ?? '')));
+    if (currentRole() === 'guest' && $rawChatToken === '') {
+        $cachePaths = getPhpPublicBootstrapCachePaths();
+        $cacheTtlSec = 8;
+        if (is_file($cachePaths['json'])) {
+            $age = time() - (int)@filemtime($cachePaths['json']);
+            if ($age >= 0 && $age < $cacheTtlSec) {
+                $cachedJson = @file_get_contents($cachePaths['json']);
+                if (is_string($cachedJson) && $cachedJson !== '') {
+                    $etag = 'W/"' . substr(sha1($cachedJson), 0, 16) . '"';
+                    header('Cache-Control: public, max-age=5, stale-while-revalidate=10');
+                    header('ETag: ' . $etag);
+                    header('Vary: Accept-Encoding');
+                    header('X-Cache: HIT');
+                    @session_write_close();
+                    if (trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? '')) === $etag) {
+                        http_response_code(304);
+                        exit;
+                    }
+                    $cachedGz = is_file($cachePaths['gz']) ? @file_get_contents($cachePaths['gz']) : false;
+                    sendCompressedJsonBody(200, $cachedJson, is_string($cachedGz) ? $cachedGz : null);
+                }
+            }
+        }
+    }
+}
+
 $db = loadDb();
 
 if ($method === 'GET' && ($action === 'bootstrap' || $action === '')) {
-    $rawChatToken = (string)($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ($_GET['chatToken'] ?? ''));
+    $rawChatToken = trim((string)($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ($_GET['chatToken'] ?? '')));
+    $isPublicGuest = (currentRole() === 'guest' && $rawChatToken === '');
     $payload = buildClientPayload($db, $_SESSION['auth'], $rawChatToken);
     @session_write_close();
+    if ($isPublicGuest) {
+        $json = (string)json_encode(['ok' => true, 'state' => $payload], JSON_UNESCAPED_UNICODE);
+        $etag = 'W/"' . substr(sha1($json), 0, 16) . '"';
+        $gzData = (function_exists('gzencode') && strlen($json) >= 1024) ? gzencode($json, 6) : false;
+        $cachePaths = getPhpPublicBootstrapCachePaths();
+        $suffix = bin2hex(random_bytes(4));
+        $tmpJson = $cachePaths['json'] . '.' . $suffix . '.tmp';
+        if (@file_put_contents($tmpJson, $json, LOCK_EX) !== false) {
+            @rename($tmpJson, $cachePaths['json']);
+        }
+        if (is_string($gzData) && $gzData !== '') {
+            $tmpGz = $cachePaths['gz'] . '.' . $suffix . '.tmp';
+            if (@file_put_contents($tmpGz, $gzData, LOCK_EX) !== false) {
+                @rename($tmpGz, $cachePaths['gz']);
+            }
+        }
+        header('Cache-Control: public, max-age=5, stale-while-revalidate=10');
+        header('ETag: ' . $etag);
+        header('Vary: Accept-Encoding');
+        header('X-Cache: MISS');
+        if (trim((string)($_SERVER['HTTP_IF_NONE_MATCH'] ?? '')) === $etag) {
+            http_response_code(304);
+            exit;
+        }
+        sendCompressedJsonBody(200, $json, is_string($gzData) ? $gzData : null);
+    }
+    header('Cache-Control: no-store');
     jsonResponse(200, ['ok' => true, 'state' => $payload]);
 }
 

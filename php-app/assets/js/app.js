@@ -4889,11 +4889,11 @@
 
   function buildFooterVisitorHtml(vsObj) {
     const vs = vsObj || {};
-    return 'ผู้เข้าชมสะสม <strong style="color:#0369a1;font-weight:700;">' +
+    return 'ผู้เข้าชมสะสม <strong style="color:#7dd3fc;font-weight:700;">' +
       Number(vs.totalVisits || 0).toLocaleString() +
-      '</strong> ครั้ง · วันนี้ <strong style="color:#b45309;font-weight:700;">' +
+      '</strong> ครั้ง <span style="opacity:0.6;">·</span> วันนี้ <strong style="color:#fcd34d;font-weight:700;">' +
       Number(vs.todayVisits || 0).toLocaleString() +
-      '</strong> ครั้ง · กำลังใช้งาน <strong style="color:#047857;font-weight:700;">' +
+      '</strong> ครั้ง <span style="opacity:0.6;">·</span> กำลังใช้งาน <strong style="color:#6ee7b7;font-weight:700;">' +
       Number(vs.onlineCount || 0).toLocaleString() +
       '</strong> คน';
   }

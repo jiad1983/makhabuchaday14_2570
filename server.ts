@@ -3,6 +3,7 @@ import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { createAppStoreRouter, UPLOAD_CATEGORIES } from './src/server/appStore.ts';
 import { COMPETITIONS, getCompetitionById } from './src/shared/competitions.ts';
 import type {
@@ -160,10 +161,18 @@ function loadDb(): DatabaseState {
   }
 }
 
+const PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 8000;
+let publicBootstrapCache: { json: Buffer; gzip: Buffer; etag: string; expiresAt: number } | null = null;
+
+function invalidatePublicBootstrapCache(): void {
+  publicBootstrapCache = null;
+}
+
 function saveDb(state: DatabaseState): void {
   const tmpFile = `${DB_FILE}.${crypto.randomUUID()}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
   fs.renameSync(tmpFile, DB_FILE);
+  invalidatePublicBootstrapCache();
 }
 
 let db: DatabaseState = loadDb();
@@ -393,6 +402,58 @@ function isAdminClaimed(): boolean {
 
 function startServer() {
   const app = express();
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    const canGzip = /\bgzip\b/i.test(acceptEncoding) && req.method !== 'HEAD';
+    if (!canGzip) {
+      next();
+      return;
+    }
+
+    const origSend = res.send.bind(res);
+    res.send = ((body?: unknown): Response => {
+      if (
+        res.headersSent ||
+        res.getHeader('Content-Encoding') ||
+        res.statusCode === 204 ||
+        res.statusCode === 304 ||
+        body === undefined ||
+        body === null
+      ) {
+        return origSend(body as Parameters<typeof origSend>[0]);
+      }
+
+      const rawCt = String(res.getHeader('Content-Type') || '');
+      let buf: Buffer | null = null;
+      let isCompressible = false;
+
+      if (Buffer.isBuffer(body)) {
+        isCompressible = /^(text\/|application\/(json|javascript|xml|svg\+xml))/i.test(rawCt);
+        buf = body;
+      } else if (typeof body === 'string') {
+        isCompressible =
+          rawCt === '' || /^(text\/|application\/(json|javascript|xml|svg\+xml))/i.test(rawCt);
+        buf = Buffer.from(body, 'utf-8');
+      } else if (typeof body === 'object') {
+        isCompressible = true;
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        buf = Buffer.from(JSON.stringify(body), 'utf-8');
+      }
+
+      if (!isCompressible || !buf || buf.length < 1024 || /text\/event-stream/i.test(rawCt)) {
+        return origSend(body as Parameters<typeof origSend>[0]);
+      }
+
+      res.vary('Accept-Encoding');
+      const compressed = zlib.gzipSync(buf, { level: 6 });
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Length', String(compressed.length));
+      res.end(compressed);
+      return res;
+    }) as Response['send'];
+
+    next();
+  });
   app.use(express.json({ limit: '30mb' }));
 
   // Safely serve categorized uploaded files from data/uploads/:category/:filename
@@ -662,20 +723,80 @@ function startServer() {
 
   // Public bootstrap: competition defs, settings, schedules, templates, aggregated level counts, approved results
   app.get('/api/public/bootstrap', attachOptionalAuth, (req: AuthedRequest, res: Response) => {
-    const summaries = buildSummaries();
     const isAdmin = req.user?.role === 'admin';
-
-    const approvedResults: Record<string, RankedResultEntry[]> = {};
-    for (const sum of summaries) {
-      if (sum.approved || isAdmin) {
-        approvedResults[`${sum.competitionId}__${sum.level}`] = computeRankedResults(
-          sum.competitionId,
-          sum.level,
-          isAdmin
+    if (!isAdmin) {
+      const now = Date.now();
+      if (!publicBootstrapCache || now >= publicBootstrapCache.expiresAt) {
+        const summaries = buildSummaries();
+        const approvedResults: Record<string, RankedResultEntry[]> = {};
+        for (const sum of summaries) {
+          if (sum.approved) {
+            approvedResults[`${sum.competitionId}__${sum.level}`] = computeRankedResults(
+              sum.competitionId,
+              sum.level,
+              false
+            );
+          }
+        }
+        const jsonBuf = Buffer.from(
+          JSON.stringify({
+            competitions: COMPETITIONS,
+            settings: db.settings,
+            templates: db.templates,
+            schedules: db.schedules,
+            summaries,
+            approvedResults,
+            totals: {
+              totalSchools: db.schools.length,
+              totalRegistrations: db.registrations.length,
+              totalJudges: db.judges.length,
+            },
+          }),
+          'utf-8'
         );
+        const etag = `W/"${crypto.createHash('sha1').update(jsonBuf).digest('hex').slice(0, 16)}"`;
+        publicBootstrapCache = {
+          json: jsonBuf,
+          gzip: zlib.gzipSync(jsonBuf, { level: 6 }),
+          etag,
+          expiresAt: now + PUBLIC_BOOTSTRAP_CACHE_TTL_MS,
+        };
+        res.setHeader('X-Cache', 'MISS');
+      } else {
+        res.setHeader('X-Cache', 'HIT');
       }
+
+      res.setHeader('Cache-Control', 'public, max-age=5, stale-while-revalidate=10');
+      res.setHeader('ETag', publicBootstrapCache.etag);
+      res.vary('Accept-Encoding');
+      if (String(req.headers['if-none-match'] || '').trim() === publicBootstrapCache.etag) {
+        res.status(304).end();
+        return;
+      }
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(publicBootstrapCache.gzip.length));
+        res.end(publicBootstrapCache.gzip);
+      } else {
+        res.setHeader('Content-Length', String(publicBootstrapCache.json.length));
+        res.end(publicBootstrapCache.json);
+      }
+      return;
     }
 
+    const summaries = buildSummaries();
+    const approvedResults: Record<string, RankedResultEntry[]> = {};
+    for (const sum of summaries) {
+      approvedResults[`${sum.competitionId}__${sum.level}`] = computeRankedResults(
+        sum.competitionId,
+        sum.level,
+        true
+      );
+    }
+
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       competitions: COMPETITIONS,
       settings: db.settings,
