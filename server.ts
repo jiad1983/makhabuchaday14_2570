@@ -481,6 +481,12 @@ function startServer() {
       return;
     }
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader(
+      'Cache-Control',
+      category === 'documents'
+        ? 'public, max-age=3600, stale-while-revalidate=86400'
+        : 'public, max-age=604800'
+    );
     res.sendFile(resolved);
   });
 
@@ -496,6 +502,8 @@ function startServer() {
       res.status(404).end();
       return;
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
     res.sendFile(resolved);
   });
 
@@ -1654,6 +1662,15 @@ function startServer() {
           res.setHeader('Content-Type', 'image/svg+xml');
         } else if (filePath.endsWith('.json')) {
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        }
+
+        const normalized = filePath.replace(/\\/g, '/');
+        if (normalized.endsWith('/index.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        } else if (normalized.includes('/assets/')) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=3600');
         }
       },
     }),

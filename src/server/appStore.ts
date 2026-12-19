@@ -1421,20 +1421,55 @@ export function createAppStoreRouter(options: {
     appPublicBootstrapCache = null;
   }
 
+  function buildSystemDomainPayload(state: AppStoreState) {
+    return {
+      adminCredentials: state.adminCredentials,
+      registrationOpen: state.registrationOpen,
+      newsTicker: state.newsTicker,
+      announcementBoard: state.announcementBoard,
+      certNumberConfig: state.certNumberConfig,
+      menuPermissions: state.menuPermissions,
+      backgrounds: state.backgrounds,
+      documents: state.documents,
+      visitorStats: state.visitorStats,
+      supportThreads: state.supportThreads,
+    };
+  }
+
+  let visitorStatsSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  function flushVisitorStatsSave(): void {
+    if (visitorStatsSaveTimer) {
+      clearTimeout(visitorStatsSaveTimer);
+      visitorStatsSaveTimer = null;
+    }
+    try {
+      backendDriver.saveDomains({ system: buildSystemDomainPayload(appState) });
+    } catch {
+      // ignore transient flush error
+    }
+  }
+  function scheduleVisitorStatsSave(): void {
+    if (visitorStatsSaveTimer) return;
+    visitorStatsSaveTimer = setTimeout(() => {
+      visitorStatsSaveTimer = null;
+      try {
+        backendDriver.saveDomains({ system: buildSystemDomainPayload(appState) });
+      } catch {
+        // ignore transient background save error
+      }
+    }, 15000);
+    if (typeof visitorStatsSaveTimer.unref === 'function') {
+      visitorStatsSaveTimer.unref();
+    }
+  }
+
   function saveStore(state: AppStoreState): void {
+    if (visitorStatsSaveTimer) {
+      clearTimeout(visitorStatsSaveTimer);
+      visitorStatsSaveTimer = null;
+    }
     backendDriver.saveDomains({
-      system: {
-        adminCredentials: state.adminCredentials,
-        registrationOpen: state.registrationOpen,
-        newsTicker: state.newsTicker,
-        announcementBoard: state.announcementBoard,
-        certNumberConfig: state.certNumberConfig,
-        menuPermissions: state.menuPermissions,
-        backgrounds: state.backgrounds,
-        documents: state.documents,
-        visitorStats: state.visitorStats,
-        supportThreads: state.supportThreads,
-      },
+      system: buildSystemDomainPayload(state),
       schools: state.schools,
       judges: state.judges,
       managers: state.managers,
@@ -3996,7 +4031,7 @@ export function createAppStoreRouter(options: {
 
     if (statsChanged) {
       appState.visitorStats = prev;
-      saveStore(appState);
+      scheduleVisitorStatsSave();
     }
 
     res.json({
@@ -4004,6 +4039,13 @@ export function createAppStoreRouter(options: {
       visitorStats: getClientVisitorStats(),
     });
   });
+
+  // Flush pending debounced visitor stats cleanly on graceful process shutdown
+  if (!(globalThis as Record<string, unknown>).__mbVisitorFlushHooked) {
+    (globalThis as Record<string, unknown>).__mbVisitorFlushHooked = true;
+    process.once('SIGTERM', () => flushVisitorStatsSave());
+    process.once('SIGINT', () => flushVisitorStatsSave());
+  }
 
   router.post('/schedules/save', (req: Request, res: Response) => {
     const user = getSessionFromReq(req, true);

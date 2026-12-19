@@ -1228,6 +1228,13 @@ function persistDbOrFail(array $db): void
     invalidatePhpPublicBootstrapCache();
 }
 
+function persistDbKeepPublicCache(array $db): void
+{
+    if (!saveDb($db)) {
+        jsonResponse(500, ['ok' => false, 'error' => 'ไม่สามารถบันทึกข้อมูลลงโฟลเดอร์ data/ ได้ กรุณาตรวจสอบสิทธิ์เขียนไฟล์ (755/775)']);
+    }
+}
+
 $action = (string)($_GET['action'] ?? '');
 $method = strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? 'GET'));
 
@@ -5159,7 +5166,7 @@ switch ($action) {
         }
         if ($statsChanged) {
             $db['visitorStats'] = $prev;
-            persistDbOrFail($db);
+            persistDbKeepPublicCache($db);
         }
 
         jsonResponse(200, [
