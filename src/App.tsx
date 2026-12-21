@@ -160,6 +160,17 @@ interface RegistrarItem {
   phone: string;
 }
 
+interface OrganizingCommitteeMember {
+  id: string;
+  name: string;
+  position: string;
+  duty: string;
+  organization: string;
+  phone: string;
+  photoUrl: string;
+  createdAt?: string;
+}
+
 interface ScheduleItem {
   venue: string;
   dateLabel: string;
@@ -306,7 +317,7 @@ interface ClosedMenuModalState {
   menuLabel: string;
 }
 
-export type CertCategoryKey = 'student' | 'coach' | 'director' | 'school' | 'judge';
+export type CertCategoryKey = 'student' | 'coach' | 'director' | 'school' | 'judge' | 'organizer';
 
 interface CertNumberConfig {
   prefix: string;
@@ -476,6 +487,7 @@ type BackgroundKey =
   | 'studentCardBgUrl'
   | 'coachCardBgUrl'
   | 'judgeCardBgUrl'
+  | 'organizerCardBgUrl'
   | 'certBgUrl';
 
 type DocumentKey = 'suthibat' | 'sitemap' | 'schedule' | 'orders' | 'invitation' | 'manual';
@@ -755,9 +767,9 @@ function parseYouTubeVideoId(rawUrl: string): string | null {
   }
 }
 
-const EVENT_DATE_TH = 'วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570';
+const EVENT_DATE_TH = 'วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570';
 const EVENT_TITLE_TH = 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570';
-const EVENT_VENUE_TH = 'วัดหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์';
+const EVENT_VENUE_TH = 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์';
 
 function getRankAwardLabel(
   rankNum: number | null,
@@ -1469,6 +1481,33 @@ function isTwoRoundCompetition(compId: string): boolean {
   return compId === 'comp-3' || compId === 'comp-4';
 }
 
+const LUKTHUNG_SHARED_PANEL_LABEL = 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (ชาย–หญิง)';
+
+function isSameJudgePanelCompetition(compIdA: string, compIdB: string): boolean {
+  const a = String(compIdA || '').trim();
+  const b = String(compIdB || '').trim();
+  if (!a || !b) return false;
+  return a === b || (isTwoRoundCompetition(a) && isTwoRoundCompetition(b));
+}
+
+function getJudgePanelCompetitionLabel(compId: string, fallbackName = ''): string {
+  return isTwoRoundCompetition(compId) ? LUKTHUNG_SHARED_PANEL_LABEL : fallbackName;
+}
+
+function getJudgePanelSelectLabel(comp: { id: string; name: string }): string {
+  return comp.id === 'comp-3'
+    ? `${LUKTHUNG_SHARED_PANEL_LABEL} — คณะกรรมการร่วม`
+    : comp.name;
+}
+
+function getEffectiveJudgeCompId(
+  judgeObj: { competitionId: string } | null | undefined,
+  division: 'comp-3' | 'comp-4'
+): string {
+  if (!judgeObj) return division;
+  return isTwoRoundCompetition(judgeObj.competitionId) ? division : judgeObj.competitionId;
+}
+
 const DRAW_ELIGIBLE_COMPETITION_IDS = ['comp-1', 'comp-2', 'comp-3', 'comp-4', 'comp-8', 'comp-9'] as const;
 
 function isDrawEligibleCompetition(compId: string): boolean {
@@ -2153,14 +2192,16 @@ const DEFAULT_CERT_NUMBER_CONFIG: CertNumberConfig = {
     coach: 'คฝ',
     director: 'ผอ',
     school: 'รร',
-    judge: 'กต'
+    judge: 'กต',
+    organizer: 'กจ'
   },
   startSeq: {
     student: 1,
     coach: 1,
     director: 1,
     school: 1,
-    judge: 1
+    judge: 1,
+    organizer: 1
   },
   overrides: {}
 };
@@ -2191,14 +2232,16 @@ function mergeClientCertNumberConfig(raw: any): CertNumberConfig {
       coach: String(rawCodes.coach || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.coach,
       director: String(rawCodes.director || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.director,
       school: String(rawCodes.school || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.school,
-      judge: String(rawCodes.judge || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.judge
+      judge: String(rawCodes.judge || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.judge,
+      organizer: String(rawCodes.organizer || '').trim() || DEFAULT_CERT_NUMBER_CONFIG.codes.organizer
     },
     startSeq: {
       student: cleanStart(rawStart.student, 1),
       coach: cleanStart(rawStart.coach, 1),
       director: cleanStart(rawStart.director, 1),
       school: cleanStart(rawStart.school, 1),
-      judge: cleanStart(rawStart.judge, 1)
+      judge: cleanStart(rawStart.judge, 1),
+      organizer: cleanStart(rawStart.organizer, 1)
     },
     overrides:
       raw.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides)
@@ -2683,7 +2726,7 @@ export default function App() {
     () => readStoredActiveMenu() === 'admin-manage'
   );
   const COMP_MANAGE_SUBMENUS: {
-    id: 'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr';
+    id: 'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr' | 'organizing-committee';
     label: string;
     subtitle?: string;
     icon: typeof FileText;
@@ -2692,7 +2735,8 @@ export default function App() {
     { id: 'dharma-omr', label: 'กระดาษคำตอบและเฉลยข้อสอบ', subtitle: 'ตอบปัญหาธรรมะ • ตั้งค่า เฉลย & พิมพ์ทุกชนิด', icon: ClipboardCheck },
     { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: ListChecks },
     { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: SlidersHorizontal },
-    { id: 'cert-registry', label: 'ทะเบียนเลขที่เกียรติบัตร', subtitle: 'รันเลขแยกตามประเภท & ส่งออกรายงาน', icon: Award }
+    { id: 'cert-registry', label: 'ทะเบียนเลขที่เกียรติบัตร', subtitle: 'รันเลขแยกตามประเภท & ส่งออกรายงาน', icon: Award },
+    { id: 'organizing-committee', label: 'บัตร & เกียรติบัตรกรรมการจัดงาน', subtitle: 'รายชื่อ พิมพ์บัตรประจำตัว & เกียรติบัตร', icon: IdCard }
   ];
   const [compManageMenuExpanded, setCompManageMenuExpanded] = useState<boolean>(
     () => readStoredActiveMenu() === 'admin-competition-manage'
@@ -3276,6 +3320,7 @@ export default function App() {
   const [studentCardBgUrl, setStudentCardBgUrl] = useState<string>('');
   const [coachCardBgUrl, setCoachCardBgUrl] = useState<string>('');
   const [judgeCardBgUrl, setJudgeCardBgUrl] = useState<string>('');
+  const [organizerCardBgUrl, setOrganizerCardBgUrl] = useState<string>('');
   const [certBgUrl, setCertBgUrl] = useState<string>('');
   const [certNumberConfig, setCertNumberConfig] = useState<CertNumberConfig>(() =>
     mergeClientCertNumberConfig(null)
@@ -3337,6 +3382,7 @@ export default function App() {
   const [judges, setJudges] = useState<JudgeItem[]>(INITIAL_JUDGES);
   const [managers, setManagers] = useState<ManagerItem[]>([]);
   const [registrars, setRegistrars] = useState<RegistrarItem[]>([]);
+  const [organizingCommittee, setOrganizingCommittee] = useState<OrganizingCommitteeMember[]>([]);
   const [schedules, setSchedules] = useState<Record<string, ScheduleItem>>(() => buildInitialSchedules());
   const [registrations, setRegistrations] = useState<RegistrationItem[]>(INITIAL_REGISTRATIONS);
   const [scores, setScores] = useState<ScoresMap>(INITIAL_SCORES);
@@ -3434,7 +3480,30 @@ export default function App() {
   const [selectedSchoolFilter, setSelectedSchoolFilter] = useState<string>('all');
   const [adminCompManageId, setAdminCompManageId] = useState<string>(COMPETITIONS[0].id);
   const [adminCompManageLevel, setAdminCompManageLevel] = useState<string>('ทั้งหมด');
-  const [adminCompManageTab, setAdminCompManageTab] = useState<'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr'>('sheets');
+  const [adminCompManageTab, setAdminCompManageTab] = useState<
+    'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr' | 'organizing-committee'
+  >('sheets');
+  const [orgCommitteeSearch, setOrgCommitteeSearch] = useState<string>('');
+  const [orgCommitteeModalOpen, setOrgCommitteeModalOpen] = useState<boolean>(false);
+  const [orgCommitteeSaving, setOrgCommitteeSaving] = useState<boolean>(false);
+  const [orgCommitteeDeleteTarget, setOrgCommitteeDeleteTarget] = useState<OrganizingCommitteeMember | null>(null);
+  const [orgCommitteeForm, setOrgCommitteeForm] = useState<{
+    id: string | null;
+    name: string;
+    position: string;
+    duty: string;
+    organization: string;
+    phone: string;
+    photoUrl: string;
+  }>({
+    id: null,
+    name: '',
+    position: 'กรรมการจัดงาน',
+    duty: '',
+    organization: '',
+    phone: '',
+    photoUrl: ''
+  });
   const [dharmaManageLevel, setDharmaManageLevel] = useState<string>(
     () => COMPETITIONS.find((c) => c.id === 'comp-7')?.levels[0] || ''
   );
@@ -3469,6 +3538,7 @@ export default function App() {
   const [scoreEntryRound, setScoreEntryRound] = useState<SingingRound>('qualifying');
   const [scoreEntryDraft, setScoreEntryDraft] = useState<Record<string, Record<string, string>>>({});
   const [judgeScoringRound, setJudgeScoringRound] = useState<SingingRound>('qualifying');
+  const [judgeScoringDivision, setJudgeScoringDivision] = useState<'comp-3' | 'comp-4'>('comp-3');
   const [judgeScoringSchoolFilter, setJudgeScoringSchoolFilter] = useState<string>('all');
   const [chairmanCompleteReviewOpen, setChairmanCompleteReviewOpen] = useState<boolean>(false);
   const [chairmanCompleteSubmitting, setChairmanCompleteSubmitting] = useState<boolean>(false);
@@ -3815,16 +3885,18 @@ export default function App() {
     detailsMap: ScoreCriteriaDetailsMap,
     totalsMap: ScoresMap,
     rDetailsMap: RoundScoreCriteriaDetailsMap,
-    rTotalsMap: RoundScoresMap
+    rTotalsMap: RoundScoresMap,
+    compIdOverride?: string
   ): Record<string, Record<string, number | ''>> => {
-    const isTwoRound = isTwoRoundCompetition(judgeObj.competitionId);
-    const isDharmaQuiz = judgeObj.competitionId === 'comp-7';
+    const targetCompId = compIdOverride || judgeObj.competitionId;
+    const isTwoRound = isTwoRoundCompetition(targetCompId);
+    const isDharmaQuiz = targetCompId === 'comp-7';
     const criteriaList = isDharmaQuiz
       ? [{ key: 'correctAnswers', label: 'คะแนนรวม (กรอกคะแนนจากการตรวจปกติ 0 - 100 คะแนน)', max: 100, maxLabel: '100 คะแนน' }]
-      : getCompetitionCriteria(judgeObj.competitionId, criteriaMap);
+      : getCompetitionCriteria(targetCompId, criteriaMap);
     const initialDraft: Record<string, Record<string, number | ''>> = {};
     regsList
-      .filter((r) => r.competitionId === judgeObj.competitionId && r.level === judgeObj.level)
+      .filter((r) => r.competitionId === targetCompId && r.level === judgeObj.level)
       .forEach((r) => {
         const hasRoundStore = Boolean(rTotalsMap[r.id] || rDetailsMap[r.id]);
         const existingDetail = isTwoRound
@@ -3918,6 +3990,7 @@ export default function App() {
       setStudentCardBgUrl(String(srv.backgrounds.studentCardBgUrl || ''));
       setCoachCardBgUrl(String(srv.backgrounds.coachCardBgUrl || ''));
       setJudgeCardBgUrl(String(srv.backgrounds.judgeCardBgUrl || ''));
+      setOrganizerCardBgUrl(String(srv.backgrounds.organizerCardBgUrl || ''));
       setCertBgUrl(String(srv.backgrounds.certBgUrl || ''));
     }
     if (srv.certNumberConfig && typeof srv.certNumberConfig === 'object') {
@@ -3957,6 +4030,9 @@ export default function App() {
     }
     if (Array.isArray(srv.registrars)) {
       setRegistrars(srv.registrars);
+    }
+    if (Array.isArray(srv.organizingCommittee)) {
+      setOrganizingCommittee(srv.organizingCommittee);
     }
     if (srv.schedules && typeof srv.schedules === 'object') {
       setSchedules({ ...buildInitialSchedules(), ...srv.schedules });
@@ -4724,6 +4800,7 @@ export default function App() {
       studentCardBgUrl,
       coachCardBgUrl,
       judgeCardBgUrl,
+      organizerCardBgUrl,
       certBgUrl,
     },
     documents: documentsMap,
@@ -4752,6 +4829,7 @@ export default function App() {
     studentCardBgUrl,
     coachCardBgUrl,
     judgeCardBgUrl,
+    organizerCardBgUrl,
     certBgUrl,
     documentsMap,
     schedules,
@@ -5039,6 +5117,9 @@ export default function App() {
             const srvRoundDetails = finalState?.roundScoreCriteriaDetails || {};
             const srvRoundScores = finalState?.roundScores || {};
             if (foundJudge) {
+              const initDiv: 'comp-3' | 'comp-4' = foundJudge.competitionId === 'comp-4' ? 'comp-4' : 'comp-3';
+              if (isTwoRoundCompetition(foundJudge.competitionId)) setJudgeScoringDivision(initDiv);
+              const effCompId = getEffectiveJudgeCompId(foundJudge, initDiv);
               setDraftCriteriaScores(
                 buildJudgeDraftForRound(
                   foundJudge,
@@ -5048,7 +5129,8 @@ export default function App() {
                   srvDetails,
                   srvScores,
                   srvRoundDetails,
-                  srvRoundScores
+                  srvRoundScores,
+                  effCompId
                 )
               );
             }
@@ -5570,8 +5652,9 @@ export default function App() {
         signature: ''
       };
     }
+    const effectiveCompId = getEffectiveJudgeCompId(currentJudge, judgeScoringDivision);
     const ranked = buildCompetitionRankedList(
-      currentJudge.competitionId,
+      effectiveCompId,
       currentJudge.level,
       registrations,
       scores,
@@ -5582,7 +5665,7 @@ export default function App() {
       evalMeta
     );
     return detectTop5Ties(ranked);
-  }, [authSession.role, currentJudge, registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta]);
+  }, [authSession.role, currentJudge, judgeScoringDivision, registrations, scores, roundScores, absentRegs, recusedJudges, judges, evalMeta]);
 
   const adminJudgeNotificationSummary = useMemo(() => {
     const pendingItems: Array<{
@@ -6142,6 +6225,7 @@ export default function App() {
     scrollPageToTop();
     if (menuId === 'judge-scoring' && currentJudge) {
       setUnlockedScoreCards({});
+      const effCompId = getEffectiveJudgeCompId(currentJudge, judgeScoringDivision);
       setDraftCriteriaScores(
         buildJudgeDraftForRound(
           currentJudge,
@@ -6151,7 +6235,8 @@ export default function App() {
           scoreCriteriaDetails,
           scores,
           roundScoreCriteriaDetails,
-          roundScores
+          roundScores,
+          effCompId
         )
       );
     }
@@ -6223,6 +6308,8 @@ export default function App() {
         const srvRoundDetails = res.state?.roundScoreCriteriaDetails || roundScoreCriteriaDetails;
         const srvRoundScores = res.state?.roundScores || roundScores;
         if (foundJudge) {
+          const initDiv: 'comp-3' | 'comp-4' = foundJudge.competitionId === 'comp-4' ? 'comp-4' : 'comp-3';
+          setJudgeScoringDivision(initDiv);
           setJudgeScoringRound('qualifying');
           setJudgeScoringSchoolFilter('all');
           setUnlockedScoreCards({});
@@ -6235,7 +6322,8 @@ export default function App() {
               srvDetails,
               srvScores,
               srvRoundDetails,
-              srvRoundScores
+              srvRoundScores,
+              getEffectiveJudgeCompId(foundJudge, initDiv)
             )
           );
         }
@@ -6304,6 +6392,8 @@ export default function App() {
       const srvRoundDetails = res.state?.roundScoreCriteriaDetails || roundScoreCriteriaDetails;
       const srvRoundScores = res.state?.roundScores || roundScores;
       if (foundJudge) {
+        const initDiv: 'comp-3' | 'comp-4' = foundJudge.competitionId === 'comp-4' ? 'comp-4' : 'comp-3';
+        setJudgeScoringDivision(initDiv);
         setJudgeScoringRound('qualifying');
         setJudgeScoringSchoolFilter('all');
         setUnlockedScoreCards({});
@@ -6316,7 +6406,8 @@ export default function App() {
             srvDetails,
             srvScores,
             srvRoundDetails,
-            srvRoundScores
+            srvRoundScores,
+            getEffectiveJudgeCompId(foundJudge, initDiv)
           )
         );
       }
@@ -6862,7 +6953,7 @@ export default function App() {
             `กิจกรรม: ${comp ? comp.name : '-'}`,
             `ระดับชั้น: ${reg.level}`,
             `สถานที่: ${sched.venue}`,
-            `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+            `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
           ],
           true
         );
@@ -6898,7 +6989,7 @@ export default function App() {
                 <div><strong style="color: #78350f;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
                 <div><strong style="color: #78350f;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
                 <div><strong style="color: #78350f;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-                <div><strong style="color: #78350f;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #78350f;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
+                <div><strong style="color: #78350f;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #78350f;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
               </div>
             </div>
 
@@ -6974,7 +7065,7 @@ export default function App() {
             `กิจกรรม: ${comp ? comp.name : '-'}`,
             `ระดับชั้น: ${reg.level}`,
             `สถานที่: ${sched.venue}`,
-            `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+            `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
           ],
           true
         );
@@ -7013,7 +7104,7 @@ export default function App() {
                 <div><strong style="color: #064e3b;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
                 <div><strong style="color: #064e3b;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
                 <div><strong style="color: #064e3b;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-                <div><strong style="color: #064e3b;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #064e3b;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
+                <div><strong style="color: #064e3b;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #064e3b;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
               </div>
             </div>
 
@@ -7056,7 +7147,12 @@ export default function App() {
       : '';
     const cardsHtml = targetJudges.map((jdg) => {
       const comp = COMPETITIONS.find((c) => c.id === jdg.competitionId);
-      const sched = schedules[`${jdg.competitionId}__${jdg.level}`] || {
+      const displayCompName = getJudgePanelCompetitionLabel(jdg.competitionId, comp ? comp.name : '-');
+      const sched =
+        schedules[`${jdg.competitionId}__${jdg.level}`] ||
+        (isTwoRoundCompetition(jdg.competitionId)
+          ? schedules[`comp-3__${jdg.level}`] || schedules[`comp-4__${jdg.level}`]
+          : undefined) || {
         venue: 'กำหนดในวันงาน',
         timeRange: '08.30 น. เป็นต้นไป'
       };
@@ -7069,10 +7165,10 @@ export default function App() {
       const boxMetrics = getCardDetailsBoxMetrics(
         [
           `ตำแหน่ง: ${jdg.position}`,
-          `กิจกรรมที่ตัดสิน: ${comp ? comp.name : '-'}`,
+          `กิจกรรมที่ตัดสิน: ${displayCompName}`,
           `ระดับชั้น: ${jdg.level}`,
           `สถานที่: ${sched.venue}`,
-          `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+          `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
         ],
         Boolean(qrDataUrl)
       );
@@ -7105,10 +7201,10 @@ export default function App() {
 
             <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.88); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
               <div><strong style="color: #0c4a6e;">ตำแหน่ง:</strong> ${escapeHtml(jdg.position)}</div>
-              <div><strong style="color: #0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
+              <div><strong style="color: #0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(displayCompName)}</div>
               <div><strong style="color: #0c4a6e;">ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
               <div><strong style="color: #0c4a6e;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-              <div><strong style="color: #0c4a6e;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #0c4a6e;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
+              <div><strong style="color: #0c4a6e;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #0c4a6e;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
             </div>
           </div>
 
@@ -7130,6 +7226,88 @@ export default function App() {
     const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
     const res = openPrintableDocument(
       `บัตรประจำตัวกรรมการตัดสิน (${isFourUp ? '4 ใบ / 1 แผ่น A4 แนวตั้ง ขอบ 1.5 ซม.' : '1 ใบ / 1 หน้า 10.5×14.85 ซม.'})`,
+      sheetBody,
+      isFourUp ? 'A4 portrait' : '105mm 148.5mm'
+    );
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  const handlePrintOrganizingCommitteeCards = (
+    targetMembers: OrganizingCommitteeMember[],
+    layoutMode: '4-up' | '1-up' = cardPrintLayout
+  ) => {
+    if (!targetMembers || targetMembers.length === 0) {
+      showToast('ไม่พบข้อมูลบัตรกรรมการจัดงาน', 'error');
+      return;
+    }
+
+    const safeBgUrl = safeImageUrl(organizerCardBgUrl);
+    const safeLogoUrl = safeImageUrl(cardLogoUrl);
+    const logoImgHtml = safeLogoUrl
+      ? `<img src="${escapeHtml(safeLogoUrl)}" alt="ตราสัญลักษณ์" style="display: block; height: 11mm; max-width: 32mm; width: auto; object-fit: contain; margin: 0 auto 1px;" />`
+      : '';
+    const cardsHtml = targetMembers.map((mem) => {
+      const bgFallback = `background: linear-gradient(160deg, #ecfdf5 0%, #ccfbf1 50%, #f0fdfa 100%);`;
+      const bgImgHtml = safeBgUrl
+        ? `<img src="${escapeHtml(safeBgUrl)}" alt="" style="position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center; z-index: 0; pointer-events: none;" />`
+        : '';
+      const safePhoto = safeImageUrl(mem.photoUrl);
+      const detailLines = [
+        `ตำแหน่ง: ${mem.position || 'กรรมการจัดงาน'}`,
+        ...(mem.duty ? [`ฝ่าย/หน้าที่: ${mem.duty}`] : []),
+        `สถานที่: วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์`,
+        `วันที่: 18 กุมภาพันธ์ 2570`
+      ];
+      const boxMetrics = getCardDetailsBoxMetrics(detailLines, false);
+
+      return `
+        <div class="card-item" style="width: 105mm; height: 148.5mm; ${bgFallback} border: none; border-radius: 12px; padding: 3.5mm 4.5mm; display: flex; flex-direction: column; gap: 2px; position: relative; overflow: hidden;">
+          ${bgImgHtml}
+          <div style="position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2.5px; text-align: center; padding: 1px 2px; flex-shrink: 0;">
+            ${logoImgHtml}
+            <div style="font-size: 15.5px; font-weight: 800; color: #115e59; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการจัดงาน</div>
+            <div style="font-size: 11px; font-weight: 800; color: #0f766e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
+            <div style="font-size: 11px; font-weight: 800; color: #0d9488; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+          </div>
+
+          <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
+            <div style="display: flex; flex-direction: column; align-items: center; gap: 2.5px; flex-shrink: 0; max-width: 100%;">
+              <div style="display: flex; justify-content: center; flex-shrink: 0;">
+                <div style="width: 36mm; height: 43mm; border-radius: 9px; border: 2px solid rgba(255,255,255,0.95); box-shadow: 0 2px 8px rgba(15,23,42,0.12); background: rgba(255,255,255,0.82); display: flex; align-items: center; justify-content: center; overflow: hidden;">
+                  ${
+                    safePhoto
+                      ? `<img src="${escapeHtml(safePhoto)}" style="width: 100%; height: 100%; object-fit: cover; object-position: center top;" />`
+                      : `<span style="font-size: 10.5px; color: #64748b; text-align: center; padding: 6px;">รูปภาพกรรมการ</span>`
+                  }
+                </div>
+              </div>
+              <div style="align-self: center; font-size: 13.5px; font-weight: 700; color: #ffffff; background: linear-gradient(135deg, #0d9488 0%, #0f766e 100%); border: none; border-radius: 8px; padding: 2.5px 14px; text-align: center; line-height: 1.25; max-width: 100%; flex-shrink: 0;">
+                ${escapeHtml(mem.name)}
+              </div>
+              ${
+                mem.organization
+                  ? `<div style="font-size: 10.8px; font-weight: 800; color: #115e59; line-height: 1.28; text-align: center; max-width: 96%; word-break: break-word; paint-order: stroke fill; -webkit-text-stroke: 2.4px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff; flex-shrink: 0;">${escapeHtml(mem.organization)}</div>`
+                  : ''
+              }
+            </div>
+
+            <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.90); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
+              <div><strong style="color: #115e59;">ตำแหน่ง:</strong> ${escapeHtml(mem.position || 'กรรมการจัดงาน')}</div>
+              ${mem.duty ? `<div><strong style="color: #115e59;">ฝ่าย/หน้าที่:</strong> ${escapeHtml(mem.duty)}</div>` : ''}
+              <div><strong style="color: #115e59;">สถานที่:</strong> วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์</div>
+              <div><strong style="color: #115e59;">วันที่:</strong> 18 กุมภาพันธ์ 2570</div>
+            </div>
+          </div>
+
+          <div style="position: relative; z-index: 1; text-align: center; font-size: 9.8px; font-weight: 800; color: #115e59; line-height: 1.38; padding-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff; flex-shrink: 0;">คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14</div>
+        </div>
+      `;
+    });
+
+    const isFourUp = layoutMode === '4-up';
+    const sheetBody = buildCardSheetsHtml(cardsHtml, layoutMode);
+    const res = openPrintableDocument(
+      `บัตรประจำตัวกรรมการจัดงาน (${isFourUp ? '4 ใบ / 1 แผ่น A4 แนวตั้ง ขอบ 1.5 ซม.' : '1 ใบ / 1 หน้า 10.5×14.85 ซม.'})`,
       sheetBody,
       isFourUp ? 'A4 portrait' : '105mm 148.5mm'
     );
@@ -7205,6 +7383,8 @@ export default function App() {
             ? 'director'
             : item.certNumber.includes('.รร.') || item.certNumber.includes('_รร_')
             ? 'school'
+            : item.certNumber.includes('.กจ.') || item.certNumber.includes('_กจ_')
+            ? 'organizer'
             : 'judge');
         switch (inferred) {
           case 'student':
@@ -7219,6 +7399,9 @@ export default function App() {
           case 'school':
             // Deep Ceremonial Bronze — สง่างาม สำหรับสถานศึกษา
             return { line1: '#78350f', line2: '#92400e', line3: '#1e293b', num: '#0f172a' };
+          case 'organizer':
+            // Deep Ceremonial Teal — ภูมิฐาน สำหรับคณะกรรมการจัดงาน
+            return { line1: '#115e59', line2: '#0f766e', line3: '#0f172a', num: '#0f172a' };
           case 'judge':
           default:
             // Deep Crimson Burgundy — สมเกียรติ สำหรับคณะกรรมการตัดสิน
@@ -8758,7 +8941,7 @@ export default function App() {
         'qualifying'
       );
       const levelJudges = judges.filter(
-        (j) => j.competitionId === comp.id && j.level === lvl
+        (j) => isSameJudgePanelCompetition(j.competitionId, comp.id) && j.level === lvl
       );
       const sched = schedules[`${comp.id}__${lvl}`] || {
         venue: EVENT_VENUE_TH,
@@ -9405,7 +9588,7 @@ export default function App() {
           return buildLevelSheetHtml(lvl, null, 1, true);
         }
         const levelJudges = judges.filter(
-          (j) => j.competitionId === comp.id && j.level === lvl
+          (j) => isSameJudgePanelCompetition(j.competitionId, comp.id) && j.level === lvl
         );
         if (levelJudges.length > 0) {
           return levelJudges
@@ -9439,7 +9622,7 @@ export default function App() {
 
     const buildCombinedLevelHtml = (lvl: string) => {
       const levelJudges = judges.filter(
-        (j) => j.competitionId === comp.id && String(j.level || '').trim() === lvl.trim()
+        (j) => isSameJudgePanelCompetition(j.competitionId, comp.id) && String(j.level || '').trim() === lvl.trim()
       );
       const isDharmaQuiz = comp.id === 'comp-7';
       const scoreJudges = levelJudges;
@@ -9994,11 +10177,11 @@ export default function App() {
     );
   };
 
-  // ---------------- Countdown Timer (วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570 / 2027) ----------------
+  // ---------------- Countdown Timer (วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570 / 2027) ----------------
   const [countdown, setCountdown] = useState({ days: 0, isPast: false });
 
   React.useEffect(() => {
-    const targetDate = new Date('2027-02-17T08:30:00+07:00').getTime();
+    const targetDate = new Date('2027-02-18T08:30:00+07:00').getTime();
     const updateCountdown = () => {
       const now = Date.now();
       const diff = targetDate - now;
@@ -13210,7 +13393,7 @@ export default function App() {
                         `กิจกรรม: ${comp?.name || '-'}`,
                         `ระดับ: ${reg.level}`,
                         `สถานที่: ${sched.venue}`,
-                        `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                        `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
                       ],
                       true
                     );
@@ -13220,7 +13403,7 @@ export default function App() {
                         <div><strong className="text-amber-900">กิจกรรม:</strong> {comp?.name}</div>
                         <div><strong className="text-amber-900">ระดับ:</strong> {reg.level}</div>
                         <div><strong className="text-amber-900">สถานที่:</strong> {sched.venue}</div>
-                        <div><strong className="text-amber-900">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-amber-900">เวลา:</strong> {sched.timeRange}</span></div>
+                        <div><strong className="text-amber-900">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-amber-900">เวลา:</strong> {sched.timeRange}</span></div>
                       </div>
                     );
                   })()}
@@ -13464,7 +13647,7 @@ export default function App() {
                           `กิจกรรม: ${comp?.name || '-'}`,
                           `ระดับ: ${reg.level}`,
                           `สถานที่: ${sched.venue}`,
-                          `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                          `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
                         ],
                         true
                       );
@@ -13474,7 +13657,7 @@ export default function App() {
                           <div><strong className="text-emerald-900">กิจกรรม:</strong> {comp?.name}</div>
                           <div><strong className="text-emerald-900">ระดับ:</strong> {reg.level}</div>
                           <div><strong className="text-emerald-900">สถานที่:</strong> {sched.venue}</div>
-                          <div><strong className="text-emerald-900">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-emerald-900">เวลา:</strong> {sched.timeRange}</span></div>
+                          <div><strong className="text-emerald-900">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-emerald-900">เวลา:</strong> {sched.timeRange}</span></div>
                         </div>
                       );
                     })()}
@@ -13531,7 +13714,7 @@ export default function App() {
     const visibleJudges = isStaffViewer
       ? selectedCompFilter === 'all'
         ? judges
-        : judges.filter((j) => j.competitionId === selectedCompFilter)
+        : judges.filter((j) => isSameJudgePanelCompetition(j.competitionId, selectedCompFilter))
       : judges.filter((j) => j.id === authSession.judgeId);
 
     return (
@@ -13549,14 +13732,14 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-3">
             {isStaffViewer && (
               <select
-                value={selectedCompFilter}
+                value={selectedCompFilter === 'comp-4' ? 'comp-3' : selectedCompFilter}
                 onChange={(e) => setSelectedCompFilter(e.target.value)}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm bg-slate-50 outline-none"
               >
                 <option value="all">ทุกกิจกรรม</option>
-                {COMPETITIONS.map((c) => (
+                {COMPETITIONS.filter((c) => c.id !== 'comp-4').map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {getJudgePanelSelectLabel(c)}
                   </option>
                 ))}
               </select>
@@ -13582,7 +13765,12 @@ export default function App() {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 justify-items-center">
           {visibleJudges.map((jdg) => {
             const comp = COMPETITIONS.find((c) => c.id === jdg.competitionId);
-            const sched = schedules[`${jdg.competitionId}__${jdg.level}`] || {
+            const displayCompName = getJudgePanelCompetitionLabel(jdg.competitionId, comp?.name || '-');
+            const sched =
+              schedules[`${jdg.competitionId}__${jdg.level}`] ||
+              (isTwoRoundCompetition(jdg.competitionId)
+                ? schedules[`comp-3__${jdg.level}`] || schedules[`comp-4__${jdg.level}`]
+                : undefined) || {
               venue: 'กำหนดในวันงาน',
               timeRange: '08.30 น. เป็นต้นไป'
             };
@@ -13663,20 +13851,20 @@ export default function App() {
                     const previewMetrics = getCardDetailsBoxMetrics(
                       [
                         `ตำแหน่ง: ${jdg.position}`,
-                        `กิจกรรม: ${comp?.name || '-'}`,
+                        `กิจกรรม: ${displayCompName}`,
                         `ระดับ: ${jdg.level}`,
                         `สถานที่: ${sched.venue}`,
-                        `วันที่: 17 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                        `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
                       ],
                       Boolean(judgeQrUrl)
                     );
                     return (
                       <div className={`w-fit min-w-[88%] max-w-full flex flex-col gap-[2px] bg-white/88 rounded-xl px-2.5 py-2 ${previewMetrics.previewTextCls} text-slate-900 font-medium leading-[1.28] break-words`}>
                         <div><strong className="text-sky-900">ตำแหน่ง:</strong> {jdg.position}</div>
-                        <div><strong className="text-sky-900">กิจกรรม:</strong> {comp?.name}</div>
+                        <div><strong className="text-sky-900">กิจกรรม:</strong> {displayCompName}</div>
                         <div><strong className="text-sky-900">ระดับ:</strong> {jdg.level}</div>
                         <div><strong className="text-sky-900">สถานที่:</strong> {sched.venue}</div>
-                        <div><strong className="text-sky-900">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-sky-900">เวลา:</strong> {sched.timeRange}</span></div>
+                        <div><strong className="text-sky-900">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-sky-900">เวลา:</strong> {sched.timeRange}</span></div>
                       </div>
                     );
                   })()}
@@ -13743,7 +13931,7 @@ export default function App() {
       const autoCertNumber = formatCertificateNumber(cfg.codes.judge || 'กต', seqNum, cfg);
       const overrideNum = cfg.overrides?.[registryKey];
       const certNumber = overrideNum || autoCertNumber;
-      const activityText = comp?.name || '';
+      const activityText = getJudgePanelCompetitionLabel(j.competitionId, comp?.name || '');
       const positionText = j.position || 'กรรมการตัดสิน';
       const isUnlimitedLevel = j.competitionId === 'comp-10' || j.level === 'ไม่จำกัดระดับ';
       const levelText = !isUnlimitedLevel && j.level ? `ระดับ${j.level}` : '';
@@ -18218,7 +18406,7 @@ export default function App() {
                 drawnPositionByRegId: levelDrawnPosByRegId
               } = sortRegsByCompetitionOrder(rawLevelRegs, selectedComp.id, lvl, competitionOrders, 'qualifying');
               const levelJudges = judges.filter(
-                (j) => j.competitionId === selectedComp.id && j.level === lvl
+                (j) => isSameJudgePanelCompetition(j.competitionId, selectedComp.id) && j.level === lvl
               );
               const sched = schedules[`${selectedComp.id}__${lvl}`] || {
                 venue: EVENT_VENUE_TH,
@@ -18427,7 +18615,7 @@ export default function App() {
             const checkedInPct = activeTeams > 0 ? Math.round((checkedInCount / activeTeams) * 100) : 0;
             const judgeCount = judges.filter(
               (j) =>
-                j.competitionId === comp.id &&
+                isSameJudgePanelCompetition(j.competitionId, comp.id) &&
                 (levelFilterForJudges ? j.level === levelFilterForJudges : regSummaryLevelFilter === 'ทั้งหมด' || j.level === regSummaryLevelFilter)
             ).length;
             return {
@@ -19211,7 +19399,7 @@ export default function App() {
             const autoCertNumber = formatCertificateNumber(cfg.codes.judge || 'กต', seqNum, cfg);
             const overrideNum = cfg.overrides?.[registryKey];
             const comp = COMPETITIONS.find((c) => c.id === j.competitionId);
-            const activityText = comp?.name || '';
+            const activityText = getJudgePanelCompetitionLabel(j.competitionId, comp?.name || '');
             const positionText = j.position || 'กรรมการตัดสิน';
             const isUnlimitedLevel = j.competitionId === 'comp-10' || j.level === 'ไม่จำกัดระดับ';
             const levelText = !isUnlimitedLevel && j.level ? `ระดับ${j.level}` : '';
@@ -19240,6 +19428,42 @@ export default function App() {
                   ? `การแข่งขัน${activityText}`
                   : ''
                 : levelText
+            });
+          });
+
+          const orgStartSeq = Math.max(1, Number(certNumberConfig.startSeq?.organizer) || 1);
+          const orgCode = certNumberConfig.codes?.organizer || 'กจ';
+          organizingCommittee.forEach((m, idx) => {
+            const seqNum = orgStartSeq + idx;
+            const registryKey = `organizer::${m.id}`;
+            const autoCertNumber = formatCertificateNumber(orgCode, seqNum, certNumberConfig);
+            const overrideNum = certNumberConfig.overrides?.[registryKey];
+            const positionText = m.position || 'กรรมการจัดงาน';
+            const dutyText = m.duty ? `ฝ่าย${m.duty.replace(/^ฝ่าย/, '')}` : '';
+            allRegistryEntries.push({
+              registryKey,
+              certNumber: overrideNum || autoCertNumber,
+              autoCertNumber,
+              isOverridden: Boolean(overrideNum),
+              certType: 'organizer',
+              recipientTypeLabel: 'กรรมการจัดงาน',
+              recipientName: m.name,
+              schoolName: m.organization || '',
+              roleLabel: positionText,
+              activityName: dutyText || 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+              levelName: '',
+              seqNum,
+              line1Name: m.name,
+              line2Position: m.organization
+                ? m.organization
+                : dutyText
+                ? `เป็น${positionText}  ${dutyText}`
+                : `เป็น${positionText}`,
+              line3Activity: m.organization
+                ? dutyText
+                  ? `เป็น${positionText}  ${dutyText}`
+                  : `เป็น${positionText}`
+                : 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14'
             });
           });
 
@@ -19284,6 +19508,13 @@ export default function App() {
               badgeCls: 'bg-rose-50 text-rose-900 border-rose-200',
               cardBorderCls: 'border-rose-200',
               textCls: 'text-rose-900'
+            },
+            {
+              key: 'organizer',
+              label: 'กรรมการจัดงาน',
+              badgeCls: 'bg-teal-50 text-teal-900 border-teal-200',
+              cardBorderCls: 'border-teal-200',
+              textCls: 'text-teal-900'
             }
           ];
 
@@ -20211,6 +20442,536 @@ export default function App() {
             </div>
           );
         })()}
+
+        {/* Sub-menu: บัตรประจำตัว & เกียรติบัตรกรรมการจัดงาน */}
+        {adminCompManageTab === 'organizing-committee' && (() => {
+          const cfg = certNumberConfig;
+          const orgStartSeq = Math.max(1, Number(cfg.startSeq?.organizer) || 1);
+          const orgCode = cfg.codes?.organizer || 'กจ';
+          const buildOrgCertItem = (m: OrganizingCommitteeMember): CertificateItem => {
+            const globalIdx = organizingCommittee.findIndex((it) => it.id === m.id);
+            const seqNum = orgStartSeq + (globalIdx >= 0 ? globalIdx : 0);
+            const registryKey = `organizer::${m.id}`;
+            const autoCertNumber = formatCertificateNumber(orgCode, seqNum, cfg);
+            const overrideNum = cfg.overrides?.[registryKey];
+            const positionText = m.position || 'กรรมการจัดงาน';
+            const dutyText = m.duty ? `ฝ่าย${m.duty.replace(/^ฝ่าย/, '')}` : '';
+            return {
+              registryKey,
+              certNumber: overrideNum || autoCertNumber,
+              autoCertNumber,
+              isOverridden: Boolean(overrideNum),
+              certType: 'organizer',
+              recipientTypeLabel: 'กรรมการจัดงาน',
+              recipientName: m.name,
+              schoolName: m.organization || '',
+              roleLabel: positionText,
+              activityName: dutyText || 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+              levelName: '',
+              seqNum,
+              line1Name: m.name,
+              line2Position: m.organization
+                ? m.organization
+                : dutyText
+                ? `เป็น${positionText}  ${dutyText}`
+                : `เป็น${positionText}`,
+              line3Activity: m.organization
+                ? dutyText
+                  ? `เป็น${positionText}  ${dutyText}`
+                  : `เป็น${positionText}`
+                : 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14'
+            };
+          };
+
+          const q = orgCommitteeSearch.trim().toLowerCase();
+          const filteredMembers = q
+            ? organizingCommittee.filter((m) =>
+                [m.name, m.position, m.duty, m.organization, m.phone]
+                  .join(' ')
+                  .toLowerCase()
+                  .includes(q)
+              )
+            : organizingCommittee;
+
+          const openAddModal = () => {
+            setOrgCommitteeForm({
+              id: null,
+              name: '',
+              position: 'กรรมการจัดงาน',
+              duty: '',
+              organization: '',
+              phone: '',
+              photoUrl: ''
+            });
+            setOrgCommitteeModalOpen(true);
+          };
+
+          const openEditModal = (m: OrganizingCommitteeMember) => {
+            setOrgCommitteeForm({
+              id: m.id,
+              name: m.name,
+              position: m.position || 'กรรมการจัดงาน',
+              duty: m.duty || '',
+              organization: m.organization || '',
+              phone: m.phone || '',
+              photoUrl: m.photoUrl || ''
+            });
+            setOrgCommitteeModalOpen(true);
+          };
+
+          const handleSaveOrgMember = async (e: React.FormEvent) => {
+            e.preventDefault();
+            if (!orgCommitteeForm.name.trim()) {
+              showToast('กรุณากรอกชื่อ-นามสกุลกรรมการจัดงาน', 'error');
+              return;
+            }
+            setOrgCommitteeSaving(true);
+            try {
+              const res = await appApiCall('/organizing-committee/save', {
+                id: orgCommitteeForm.id || undefined,
+                name: orgCommitteeForm.name.trim(),
+                position: orgCommitteeForm.position.trim() || 'กรรมการจัดงาน',
+                duty: orgCommitteeForm.duty.trim(),
+                organization: orgCommitteeForm.organization.trim(),
+                phone: orgCommitteeForm.phone.trim(),
+                photoUrl: orgCommitteeForm.photoUrl
+              });
+              setOrgCommitteeModalOpen(false);
+              showToast(res.message || 'บันทึกข้อมูลกรรมการจัดงานเรียบร้อยแล้ว');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อมูลกรรมการจัดงานได้', 'error');
+            } finally {
+              setOrgCommitteeSaving(false);
+            }
+          };
+
+          const handleConfirmDeleteOrgMember = async () => {
+            if (!orgCommitteeDeleteTarget) return;
+            const target = orgCommitteeDeleteTarget;
+            setOrgCommitteeDeleteTarget(null);
+            try {
+              const res = await appApiCall('/organizing-committee/delete', { id: target.id });
+              showToast(res.message || 'ลบรายชื่อกรรมการจัดงานเรียบร้อยแล้ว');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'ไม่สามารถลบรายชื่อได้', 'error');
+            }
+          };
+
+          const handleOrgPhotoPick = async (file: File | null) => {
+            if (!file) return;
+            try {
+              const dataUrl = await compressImageFile(file, 640, 0.82);
+              setOrgCommitteeForm((prev) => ({ ...prev, photoUrl: dataUrl }));
+            } catch {
+              showToast('ไม่สามารถอ่านไฟล์รูปภาพได้', 'error');
+            }
+          };
+
+          return (
+            <div className="space-y-5">
+              <div className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-100 space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 px-2.5 py-0.5 text-[11px] font-bold mb-1">
+                      <IdCard className="w-3.5 h-3.5" />
+                      <span>รหัสทะเบียนเกียรติบัตร: {orgCode}</span>
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-800">
+                      รายชื่อ พิมพ์บัตรประจำตัว และเกียรติบัตรกรรมการจัดงาน
+                    </h3>
+                    <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+                      จัดการรายชื่อคณะกรรมการจัดงาน แยกจากกรรมการตัดสิน เพื่อพิมพ์บัตรประจำตัวและเกียรติบัตร (A4 แนวนอน) ได้ทันที
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={filteredMembers.length === 0}
+                      onClick={() => handlePrintOrganizingCommitteeCards(filteredMembers, cardPrintLayout)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:opacity-95 disabled:opacity-40 text-white px-3.5 py-2 text-xs sm:text-sm font-bold shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>พิมพ์บัตรทั้งหมด ({filteredMembers.length})</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={filteredMembers.length === 0}
+                      onClick={() =>
+                        handleDownloadCertificateA4Landscape(
+                          filteredMembers.map(buildOrgCertItem),
+                          'เกียรติบัตรกรรมการจัดงาน (A4 แนวนอน)'
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:opacity-95 disabled:opacity-40 text-white px-3.5 py-2 text-xs sm:text-sm font-bold shadow-sm cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <Award className="w-4 h-4" />
+                      <span>พิมพ์เกียรติบัตรทั้งหมด ({filteredMembers.length})</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-3 border-t border-slate-100">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={orgCommitteeSearch}
+                      onChange={(e) => setOrgCommitteeSearch(e.target.value)}
+                      placeholder="ค้นหาชื่อ, ตำแหน่ง, ฝ่าย/หน้าที่, สังกัด..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white pl-9 pr-3 py-2 text-xs sm:text-sm text-slate-800 outline-none focus:border-teal-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2 text-xs">
+                    <span className="font-bold text-slate-600">รูปแบบพิมพ์บัตร:</span>
+                    <div className="inline-flex rounded-xl border border-slate-200 p-0.5 bg-slate-50">
+                      <button
+                        type="button"
+                        onClick={() => setCardPrintLayout('4-up')}
+                        className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer transition ${
+                          cardPrintLayout === '4-up'
+                            ? 'bg-teal-700 text-white shadow-sm'
+                            : 'text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        4 ใบ / A4
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCardPrintLayout('1-up')}
+                        className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer transition ${
+                          cardPrintLayout === '1-up'
+                            ? 'bg-teal-700 text-white shadow-sm'
+                            : 'text-slate-600 hover:bg-slate-200/70'
+                        }`}
+                      >
+                        1 ใบ / หน้า
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-white border border-slate-100 shadow-sm overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className="text-sm font-bold text-slate-800">ทะเบียนรายชื่อกรรมการจัดงาน</span>
+                    <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200">
+                      ทั้งหมด {filteredMembers.length} ท่าน
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openAddModal}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white px-3.5 py-2 text-xs sm:text-sm font-bold shadow-sm cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>เพิ่มกรรมการจัดงาน</span>
+                  </button>
+                </div>
+
+                {filteredMembers.length === 0 ? (
+                  <div className="p-10 text-center space-y-3">
+                    <Users className="w-10 h-10 text-slate-300 mx-auto" />
+                    <div className="text-sm font-bold text-slate-600">
+                      {organizingCommittee.length === 0
+                        ? 'ยังไม่มีรายชื่อกรรมการจัดงาน'
+                        : 'ไม่พบรายชื่อที่ตรงกับคำค้นหา'}
+                    </div>
+                    {organizingCommittee.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={openAddModal}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>เพิ่มกรรมการจัดงานคนแรก</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-slate-50 text-slate-600 text-xs border-b border-slate-200">
+                          <th className="py-3 px-3 font-bold w-12 text-center">#</th>
+                          <th className="py-3 px-3 font-bold w-16 text-center">รูป</th>
+                          <th className="py-3 px-3 font-bold whitespace-nowrap">เลขที่เกียรติบัตร</th>
+                          <th className="py-3 px-3 font-bold">ชื่อ-นามสกุล</th>
+                          <th className="py-3 px-3 font-bold">ตำแหน่ง</th>
+                          <th className="py-3 px-3 font-bold">ฝ่าย / หน้าที่</th>
+                          <th className="py-3 px-3 font-bold">สังกัด</th>
+                          <th className="py-3 px-3 font-bold whitespace-nowrap">โทรศัพท์</th>
+                          <th className="py-3 px-4 font-bold text-right whitespace-nowrap">จัดการ / พิมพ์</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredMembers.map((m, idx) => {
+                          const certItem = buildOrgCertItem(m);
+                          const photoSrc = safeImageUrl(m.photoUrl);
+                          return (
+                            <tr key={m.id} className="hover:bg-teal-50/30 transition-colors">
+                              <td className="py-3 px-3 text-center text-xs font-semibold text-slate-500">
+                                {idx + 1}
+                              </td>
+                              <td className="py-3 px-3 text-center">
+                                <div className="w-10 h-12 rounded-lg overflow-hidden border border-slate-200 bg-slate-100 mx-auto flex items-center justify-center">
+                                  {photoSrc ? (
+                                    <img
+                                      src={photoSrc}
+                                      alt={m.name}
+                                      className="w-full h-full object-cover object-top"
+                                    />
+                                  ) : (
+                                    <Users className="w-4 h-4 text-slate-400" />
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-3 px-3 text-xs text-slate-700 whitespace-nowrap font-mono">
+                                {certItem.certNumber}
+                              </td>
+                              <td className="py-3 px-3 font-bold text-slate-800 whitespace-nowrap">
+                                {m.name}
+                              </td>
+                              <td className="py-3 px-3 text-slate-700 whitespace-nowrap">
+                                {m.position || 'กรรมการจัดงาน'}
+                              </td>
+                              <td className="py-3 px-3 text-slate-600">
+                                {m.duty || '-'}
+                              </td>
+                              <td className="py-3 px-3 text-slate-600">
+                                {m.organization || '-'}
+                              </td>
+                              <td className="py-3 px-3 text-xs text-slate-600 whitespace-nowrap">
+                                {m.phone || '-'}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handlePrintOrganizingCommitteeCards([m], cardPrintLayout)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-xs font-bold cursor-pointer"
+                                  >
+                                    <IdCard className="w-3.5 h-3.5" />
+                                    <span>บัตร</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleDownloadCertificateA4Landscape(
+                                        [certItem],
+                                        `เกียรติบัตรกรรมการจัดงาน - ${m.name}`
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer"
+                                  >
+                                    <Award className="w-3.5 h-3.5" />
+                                    <span>เกียรติบัตร</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditModal(m)}
+                                    className="inline-flex items-center justify-center p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
+                                    title="แก้ไข"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setOrgCommitteeDeleteTarget(m)}
+                                    className="inline-flex items-center justify-center p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
+                                    title="ลบ"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {orgCommitteeModalOpen && (
+                <div className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+                  <div className="w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+                    <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-teal-50/60">
+                      <h4 className="font-bold text-slate-800 flex items-center gap-2">
+                        <IdCard className="w-5 h-5 text-teal-700" />
+                        <span>{orgCommitteeForm.id ? 'แก้ไขข้อมูลกรรมการจัดงาน' : 'เพิ่มกรรมการจัดงาน'}</span>
+                      </h4>
+                      <button
+                        type="button"
+                        onClick={() => setOrgCommitteeModalOpen(false)}
+                        className="p-1.5 rounded-lg hover:bg-white text-slate-500 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <form onSubmit={handleSaveOrgMember} className="p-5 space-y-4">
+                      <div className="flex items-start gap-4">
+                        <div className="w-24 h-28 rounded-xl border border-slate-200 bg-slate-50 overflow-hidden flex items-center justify-center shrink-0">
+                          {orgCommitteeForm.photoUrl ? (
+                            <img
+                              src={safeImageUrl(orgCommitteeForm.photoUrl)}
+                              alt="รูปกรรมการ"
+                              className="w-full h-full object-cover object-top"
+                            />
+                          ) : (
+                            <div className="text-center text-[11px] text-slate-400 px-2">
+                              <Camera className="w-5 h-5 mx-auto mb-1 opacity-60" />
+                              ไม่มีรูป
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex-1 space-y-2">
+                          <label className="block text-xs font-bold text-slate-700">รูปติดบัตรประจำตัว (ไม่บังคับ)</label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex items-center gap-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-800 px-3 py-1.5 text-xs font-bold cursor-pointer">
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>อัปโหลดรูปภาพ</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0] || null;
+                                  void handleOrgPhotoPick(f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            {orgCommitteeForm.photoUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setOrgCommitteeForm((prev) => ({ ...prev, photoUrl: '' }))}
+                                className="inline-flex items-center gap-1 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 px-3 py-1.5 text-xs font-bold cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>ลบรูป</span>
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">แนะนำภาพแนวตั้งหน้าตรง ระบบจะย่อขนาดอัตโนมัติ</p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-bold text-slate-700 mb-1">
+                            ชื่อ-นามสกุล <span className="text-rose-500">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={orgCommitteeForm.name}
+                            onChange={(e) => setOrgCommitteeForm((prev) => ({ ...prev, name: e.target.value }))}
+                            placeholder="เช่น นายสมชาย ใจดี"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-teal-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">ตำแหน่งในคณะกรรมการ</label>
+                          <input
+                            type="text"
+                            value={orgCommitteeForm.position}
+                            onChange={(e) => setOrgCommitteeForm((prev) => ({ ...prev, position: e.target.value }))}
+                            placeholder="เช่น ประธานกรรมการ, กรรมการ, เลขานุการ"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-teal-500"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-bold text-slate-700 mb-1">โทรศัพท์ (ไม่บังคับ)</label>
+                          <input
+                            type="text"
+                            value={orgCommitteeForm.phone}
+                            onChange={(e) => setOrgCommitteeForm((prev) => ({ ...prev, phone: e.target.value }))}
+                            placeholder="เช่น 08x-xxx-xxxx"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-teal-500"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-bold text-slate-700 mb-1">ฝ่าย / หน้าที่ความรับผิดชอบ</label>
+                          <input
+                            type="text"
+                            value={orgCommitteeForm.duty}
+                            onChange={(e) => setOrgCommitteeForm((prev) => ({ ...prev, duty: e.target.value }))}
+                            placeholder="เช่น ฝ่ายพิธีการ, ฝ่ายสถานที่, ฝ่ายประมวลผล, ฝ่ายลงทะเบียน"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-teal-500"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-bold text-slate-700 mb-1">ตำแหน่ง / หน่วยงาน (แสดงบนบัตรและเกียรติบัตร)</label>
+                          <input
+                            type="text"
+                            value={orgCommitteeForm.organization}
+                            onChange={(e) => setOrgCommitteeForm((prev) => ({ ...prev, organization: e.target.value }))}
+                            placeholder="เช่น วัดหนองบัว / โรงเรียนบ้านหนองบัว"
+                            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-800 outline-none focus:border-teal-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => setOrgCommitteeModalOpen(false)}
+                          className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 cursor-pointer"
+                        >
+                          ยกเลิก
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={orgCommitteeSaving}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white px-5 py-2 text-xs sm:text-sm font-bold cursor-pointer"
+                        >
+                          {orgCommitteeSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+                          <span>บันทึกข้อมูล</span>
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </div>
+              )}
+
+              {orgCommitteeDeleteTarget && (
+                <div className="fixed inset-0 z-[105] bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+                  <div className="w-full max-w-sm rounded-2xl bg-white shadow-2xl border border-slate-200 p-5 space-y-4">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                        <Trash2 className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h4 className="font-bold text-slate-800 text-sm">ยืนยันลบรายชื่อกรรมการจัดงาน</h4>
+                        <p className="text-xs text-slate-600">
+                          ต้องการลบ <strong>{orgCommitteeDeleteTarget.name}</strong> ออกจากทะเบียนกรรมการจัดงานหรือไม่?
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setOrgCommitteeDeleteTarget(null)}
+                        className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-700 cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmDeleteOrgMember()}
+                        className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2 text-xs font-bold cursor-pointer"
+                      >
+                        ยืนยันลบ
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -20240,7 +21001,7 @@ export default function App() {
 
     const assignedJudges = judges.filter(
       (j) =>
-        j.competitionId === selectedComp.id &&
+        isSameJudgePanelCompetition(j.competitionId, selectedComp.id) &&
         String(j.level || '').trim() === resolvedLevel.trim()
     );
     const scoreEntryJudges = assignedJudges;
@@ -21326,6 +22087,7 @@ export default function App() {
         studentCardBgUrl: 'รูปพื้นหลังบัตรประจำตัวผู้เข้าแข่งขัน',
         coachCardBgUrl: 'รูปพื้นหลังบัตรประจำตัวครูผู้ฝึกสอน',
         judgeCardBgUrl: 'รูปพื้นหลังบัตรประจำตัวกรรมการตัดสิน',
+        organizerCardBgUrl: 'รูปพื้นหลังบัตรประจำตัวกรรมการจัดงาน',
         certBgUrl: 'รูปพื้นหลังเกียรติบัตร'
       };
       openConfirmDialog(
@@ -22287,6 +23049,39 @@ export default function App() {
                 )}
               </div>
 
+              <div className="flex flex-col gap-1.5">
+                <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-emerald-300 bg-emerald-50/50 hover:bg-emerald-50 text-xs font-bold text-emerald-800 cursor-pointer">
+                  <Upload className="w-4 h-4" />
+                  <span>{organizerCardBgUrl ? 'เปลี่ยนพื้นหลังบัตรประจำตัวกรรมการจัดงาน' : 'พื้นหลังบัตรประจำตัวกรรมการจัดงาน'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    disabled={isUploadingImage}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.currentTarget.value = '';
+                      void handleBgFileUpload(f, 'organizerCardBgUrl', setOrganizerCardBgUrl);
+                    }}
+                  />
+                </label>
+                {organizerCardBgUrl && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/40 px-2.5 py-1.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <img src={safeImageUrl(organizerCardBgUrl)} alt="ตัวอย่างพื้นหลังบัตรกรรมการจัดงาน" className="w-8 h-10 rounded object-cover border border-emerald-200 shrink-0" />
+                      <span className="text-[11px] font-semibold text-emerald-700 truncate">จัดเก็บบนเซิร์ฟเวอร์แล้ว</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleBgFileRemove('organizerCardBgUrl', setOrganizerCardBgUrl, 'ลบพื้นหลังบัตรประจำตัวกรรมการจัดงานเรียบร้อยแล้ว')}
+                      className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer shrink-0"
+                    >
+                      ลบรูปพื้นหลัง
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-col gap-1.5 sm:col-span-2">
                 <label className="flex items-center justify-center gap-2 p-3 rounded-xl border border-dashed border-teal-300 bg-teal-50/50 hover:bg-teal-50 text-xs font-bold text-teal-800 cursor-pointer">
                   <Upload className="w-4 h-4" />
@@ -22705,7 +23500,7 @@ export default function App() {
                 <option value="กรรมการตัดสิน">กรรมการตัดสิน</option>
               </select>
               <select
-                value={adminJudgeForm.competitionId}
+                value={adminJudgeForm.competitionId === 'comp-4' ? 'comp-3' : adminJudgeForm.competitionId}
                 onChange={(e) => {
                   const nextComp = COMPETITIONS.find((c) => c.id === e.target.value) || COMPETITIONS[0];
                   setAdminJudgeForm((p) => ({
@@ -22716,9 +23511,9 @@ export default function App() {
                 }}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
               >
-                {COMPETITIONS.map((c) => (
+                {COMPETITIONS.filter((c) => c.id !== 'comp-4').map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name}
+                    {getJudgePanelSelectLabel(c)}
                   </option>
                 ))}
               </select>
@@ -22882,7 +23677,7 @@ export default function App() {
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-xs font-bold text-indigo-700">{j.position}</td>
-                      <td className="py-2.5 px-3 text-slate-700">{comp?.name}</td>
+                      <td className="py-2.5 px-3 text-slate-700">{getJudgePanelCompetitionLabel(j.competitionId, comp?.name || '-')}</td>
                       <td className="py-2.5 px-3 text-xs font-semibold text-amber-800">{j.level}</td>
                       <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
                         <button
@@ -22898,6 +23693,7 @@ export default function App() {
                           onClick={() =>
                             setAdminJudgeEditModal({
                               ...j,
+                              competitionId: j.competitionId === 'comp-4' ? 'comp-3' : j.competitionId,
                               phone: j.phone || '',
                               schoolId: j.schoolId || '',
                               password: '',
@@ -23172,7 +23968,7 @@ export default function App() {
         {activeAdminSubmenu === 'system-settings' && (() => {
           const uploadedDocsCount = DOCUMENT_META_LIST.filter((d) => Boolean(documentsMap[d.key]?.fileUrl)).length;
           const totalDocsCount = DOCUMENT_META_LIST.length;
-          const bgFieldsReady = [cardLogoUrl, studentCardBgUrl, coachCardBgUrl, judgeCardBgUrl, certBgUrl].filter((u) => Boolean(u && u.trim())).length;
+          const bgFieldsReady = [cardLogoUrl, studentCardBgUrl, coachCardBgUrl, judgeCardBgUrl, organizerCardBgUrl, certBgUrl].filter((u) => Boolean(u && u.trim())).length;
           const totalScheduleSlots = COMPETITIONS.reduce((acc, c) => acc + c.levels.length, 0);
           const readyScheduleSlots = COMPETITIONS.reduce(
             (acc, c) =>
@@ -23215,8 +24011,8 @@ export default function App() {
             {
               key: 'backgrounds',
               title: 'โลโก้และพื้นหลังบัตร/เกียรติบัตร',
-              ok: bgFieldsReady === 5,
-              detail: `ตั้งค่าแล้ว ${bgFieldsReady} / 5 รายการ`,
+              ok: bgFieldsReady === 6,
+              detail: `ตั้งค่าแล้ว ${bgFieldsReady} / 6 รายการ`,
               actionLabel: 'ตั้งค่าพื้นหลัง',
               onAction: () => setActiveAdminSubmenu('backgrounds')
             },
@@ -23582,12 +24378,14 @@ export default function App() {
       );
     }
 
-    const isDharmaQuiz = currentJudge.competitionId === 'comp-7';
-    const isTwoRound = isTwoRoundCompetition(currentJudge.competitionId);
-    const judgeFinalistLimit = isTwoRound ? getFinalistLimitForLevel(evalMeta, currentJudge.competitionId, currentJudge.level) : 10;
+    const isSharedLukthungPanel = isTwoRoundCompetition(currentJudge.competitionId);
+    const activeJudgeCompId = getEffectiveJudgeCompId(currentJudge, judgeScoringDivision);
+    const isDharmaQuiz = activeJudgeCompId === 'comp-7';
+    const isTwoRound = isTwoRoundCompetition(activeJudgeCompId);
+    const judgeFinalistLimit = isTwoRound ? getFinalistLimitForLevel(evalMeta, activeJudgeCompId, currentJudge.level) : 10;
     const activeRoundLabel = judgeScoringRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก';
-    const assignedComp = COMPETITIONS.find((c) => c.id === currentJudge.competitionId);
-    const metaKey = `${currentJudge.competitionId}__${currentJudge.level}`;
+    const assignedComp = COMPETITIONS.find((c) => c.id === activeJudgeCompId);
+    const metaKey = `${activeJudgeCompId}__${currentJudge.level}`;
     const isApprovedByAdmin = Boolean(evalMeta[metaKey]?.approved);
     const isJudgeCompleted = Boolean(evalMeta[metaKey]?.judgeCompleted);
     const isChairman = isChairmanJudgePosition(currentJudge.position);
@@ -23596,10 +24394,37 @@ export default function App() {
     const dharmaLevelKeyCount = dharmaLevelConfig ? dharmaLevelConfig.answerKey.filter(Boolean).length : 0;
     const criteriaList = isDharmaQuiz
       ? [{ key: 'correctAnswers', label: 'คะแนนรวม (กรอกคะแนนจากการตรวจปกติ 0 - 100 คะแนน)', max: 100, maxLabel: '100 คะแนน' }]
-      : getCompetitionCriteria(currentJudge.competitionId, customCriteriaByComp);
+      : getCompetitionCriteria(activeJudgeCompId, customCriteriaByComp);
     const assignedRegs = registrations.filter(
-      (r) => r.competitionId === currentJudge.competitionId && r.level === currentJudge.level
+      (r) => r.competitionId === activeJudgeCompId && r.level === currentJudge.level
     );
+    const maleDivCount = isSharedLukthungPanel
+      ? registrations.filter((r) => r.competitionId === 'comp-3' && r.level === currentJudge.level).length
+      : 0;
+    const femaleDivCount = isSharedLukthungPanel
+      ? registrations.filter((r) => r.competitionId === 'comp-4' && r.level === currentJudge.level).length
+      : 0;
+
+    const handleSwitchJudgeDivision = (nextDiv: 'comp-3' | 'comp-4') => {
+      if (nextDiv === activeJudgeCompId) return;
+      setJudgeScoringDivision(nextDiv);
+      setJudgeScoringRound('qualifying');
+      setJudgeScoringSchoolFilter('all');
+      setUnlockedScoreCards({});
+      setDraftCriteriaScores(
+        buildJudgeDraftForRound(
+          currentJudge,
+          'qualifying',
+          registrations,
+          customCriteriaByComp,
+          scoreCriteriaDetails,
+          scores,
+          roundScoreCriteriaDetails,
+          roundScores,
+          nextDiv
+        )
+      );
+    };
 
     const handleSwitchJudgeRound = (nextRound: SingingRound) => {
       setJudgeScoringRound(nextRound);
@@ -23613,7 +24438,8 @@ export default function App() {
           scoreCriteriaDetails,
           scores,
           roundScoreCriteriaDetails,
-          roundScores
+          roundScores,
+          activeJudgeCompId
         )
       );
     };
@@ -23768,6 +24594,7 @@ export default function App() {
 
       try {
         await appApiCall('/judge/scores', {
+          competitionId: activeJudgeCompId,
           entries,
           ...(isTwoRound ? { round: judgeScoringRound } : {}),
           ...(confirmOverwrite ? { confirmOverwrite: true } : {})
@@ -23848,6 +24675,7 @@ export default function App() {
 
       try {
         await appApiCall('/judge/scores', {
+          competitionId: activeJudgeCompId,
           entries: [
             {
               registrationId: regItem.id,
@@ -24009,7 +24837,7 @@ export default function App() {
         return;
       }
       try {
-        const res = await appApiCall('/judge/complete', { completed: false });
+        const res = await appApiCall('/judge/complete', { completed: false, competitionId: activeJudgeCompId });
         showToast(res.message || 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว');
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'ไม่สามารถส่งแจ้งสถานะการตัดสินได้', 'error');
@@ -24045,7 +24873,7 @@ export default function App() {
       }
       setChairmanCompleteSubmitting(true);
       try {
-        const res = await appApiCall('/judge/complete', { completed: true });
+        const res = await appApiCall('/judge/complete', { completed: true, competitionId: activeJudgeCompId });
         setChairmanCompleteReviewOpen(false);
         showToast(
           res.message || 'แจ้งผลการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
@@ -24072,7 +24900,7 @@ export default function App() {
       : 0;
 
     const allRankedForLevel = buildCompetitionRankedList(
-      currentJudge.competitionId,
+      activeJudgeCompId,
       currentJudge.level,
       registrations,
       scores,
@@ -24086,7 +24914,7 @@ export default function App() {
     const levelReviewJudges = judges
       .filter(
         (j) =>
-          j.competitionId === currentJudge.competitionId &&
+          isSameJudgePanelCompetition(j.competitionId, activeJudgeCompId) &&
           String(j.level || '').trim() === String(currentJudge.level || '').trim()
       )
       .sort((a, b) => {
@@ -24135,9 +24963,9 @@ export default function App() {
       pendingReviewTeams.length === 0 &&
       missingFinalTop10ReviewTeams.length === 0 &&
       !top5Ties.hasTop5Tie;
-    const isDrawEligible = isDrawEligibleCompetition(currentJudge.competitionId);
+    const isDrawEligible = isDrawEligibleCompetition(activeJudgeCompId);
     const activeDrawRound: SingingRound = isTwoRound && judgeScoringRound === 'final' ? 'final' : 'qualifying';
-    const currentOrderKey = getCompetitionOrderKey(currentJudge.competitionId, currentJudge.level, activeDrawRound);
+    const currentOrderKey = getCompetitionOrderKey(activeJudgeCompId, currentJudge.level, activeDrawRound);
     const currentDrawRecord = isDrawEligible ? competitionOrders[currentOrderKey] || null : null;
 
     const twoRoundRankedEntries = isTwoRound ? allRankedForLevel : [];
@@ -24159,7 +24987,7 @@ export default function App() {
       drawnPositionByRegId
     } = sortRegsByCompetitionOrder(
       baseSortedAssignedRegs,
-      currentJudge.competitionId,
+      activeJudgeCompId,
       currentJudge.level,
       competitionOrders,
       activeDrawRound
@@ -24189,6 +25017,7 @@ export default function App() {
         setDrawOrderRolling(true);
         try {
           const res = await appApiCall('/judge/draw-order', {
+            competitionId: activeJudgeCompId,
             mode: 'clear',
             round: activeDrawRound
           });
@@ -24223,6 +25052,7 @@ export default function App() {
         }, 90);
         const [res] = await Promise.all([
           appApiCall('/judge/draw-order', {
+            competitionId: activeJudgeCompId,
             mode: 'draw',
             round: activeDrawRound,
             onlyCheckedIn: Boolean(drawOrderOnlyCheckedIn && checkedInDrawCandidateCount > 0)
@@ -24561,6 +25391,50 @@ export default function App() {
           </div>
         )}
 
+        {isSharedLukthungPanel && (
+          <div className="rounded-2xl bg-white p-4 sm:p-5 border border-sky-200 shadow-sm space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                <Users className="w-4 h-4 text-sky-600" />
+                <span>เลือกประเภทการแข่งขัน (คณะกรรมการร่วมชาย–หญิง)</span>
+              </div>
+              <span className="text-xs font-bold text-sky-700 bg-sky-50 border border-sky-200 px-2.5 py-1 rounded-full self-start">
+                กำลังตัดสิน: {activeJudgeCompId === 'comp-4' ? 'หญิง' : 'ชาย'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => handleSwitchJudgeDivision('comp-3')}
+                className={`rounded-xl border px-4 py-3 text-left transition cursor-pointer ${
+                  activeJudgeCompId === 'comp-3'
+                    ? 'bg-sky-600 border-sky-600 text-white shadow-sm'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-sky-50'
+                }`}
+              >
+                <div className="font-bold text-sm">ร้องเพลงไทยลูกทุ่งฯ (ชาย)</div>
+                <div className={`text-xs mt-0.5 ${activeJudgeCompId === 'comp-3' ? 'text-sky-100' : 'text-slate-500'}`}>
+                  ทั้งหมด {maleDivCount} รายการ
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchJudgeDivision('comp-4')}
+                className={`rounded-xl border px-4 py-3 text-left transition cursor-pointer ${
+                  activeJudgeCompId === 'comp-4'
+                    ? 'bg-pink-600 border-pink-600 text-white shadow-sm'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-pink-50'
+                }`}
+              >
+                <div className="font-bold text-sm">ร้องเพลงไทยลูกทุ่งฯ (หญิง)</div>
+                <div className={`text-xs mt-0.5 ${activeJudgeCompId === 'comp-4' ? 'text-pink-100' : 'text-slate-500'}`}>
+                  ทั้งหมด {femaleDivCount} รายการ
+                </div>
+              </button>
+            </div>
+          </div>
+        )}
+
         {isTwoRound && (
           <div className="rounded-2xl bg-white p-4 sm:p-5 border border-amber-200 shadow-sm space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -24582,13 +25456,13 @@ export default function App() {
               <span className="text-xs font-bold text-amber-900 mr-1">จำนวนทีมผ่านเข้ารอบตัดสิน:</span>
               {ALLOWED_FINALIST_LIMITS.map((lim) => {
                 const isActive = judgeFinalistLimit === lim;
-                const isSaving = savingFinalistLimitKey === `${currentJudge.competitionId}__${String(currentJudge.level || '').trim()}`;
+                const isSaving = savingFinalistLimitKey === `${activeJudgeCompId}__${String(currentJudge.level || '').trim()}`;
                 return (
                   <button
                     key={lim}
                     type="button"
                     disabled={isApprovedByAdmin || isSaving}
-                    onClick={() => handleSaveFinalistLimit(currentJudge.competitionId, currentJudge.level, lim)}
+                    onClick={() => handleSaveFinalistLimit(activeJudgeCompId, currentJudge.level, lim)}
                     className={`px-3 py-1 rounded-lg text-xs font-bold border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                       isActive
                         ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
@@ -24699,7 +25573,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      handleDownloadCompetitionOrderPdf(currentJudge.competitionId, currentJudge.level, activeDrawRound)
+                      handleDownloadCompetitionOrderPdf(activeJudgeCompId, currentJudge.level, activeDrawRound)
                     }
                     className="inline-flex items-center gap-1.5 rounded-xl border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 px-3.5 py-2 text-xs font-bold shadow-2xs cursor-pointer"
                   >
@@ -26432,7 +27306,7 @@ export default function App() {
                         disabled={drawOrderRolling}
                         onClick={() =>
                           handleDownloadCompetitionOrderPdf(
-                            currentJudge.competitionId,
+                            activeJudgeCompId,
                             currentJudge.level,
                             activeDrawRound
                           )
@@ -26525,11 +27399,13 @@ export default function App() {
       );
     }
 
-    const assignedComp = COMPETITIONS.find((c) => c.id === currentJudge.competitionId);
-    const metaKey = `${currentJudge.competitionId}__${currentJudge.level}`;
+    const isSharedLukthungPanel = isTwoRoundCompetition(currentJudge.competitionId);
+    const activeJudgeCompId = getEffectiveJudgeCompId(currentJudge, judgeScoringDivision);
+    const assignedComp = COMPETITIONS.find((c) => c.id === activeJudgeCompId);
+    const metaKey = `${activeJudgeCompId}__${currentJudge.level}`;
     const isApprovedByAdmin = Boolean(evalMeta[metaKey]?.approved);
     const assignedRegs = registrations.filter(
-      (r) => r.competitionId === currentJudge.competitionId && r.level === currentJudge.level
+      (r) => r.competitionId === activeJudgeCompId && r.level === currentJudge.level
     );
 
     const absentCount = assignedRegs.filter((r) => Boolean(absentRegs[r.id])).length;
@@ -26612,6 +27488,38 @@ export default function App() {
             <span>ไปหน้าลงคะแนนตัดสิน</span>
           </button>
         </div>
+
+        {isSharedLukthungPanel && (
+          <div className="rounded-2xl bg-white p-4 border border-sky-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs sm:text-sm font-bold text-slate-800">
+              เลือกประเภทการแข่งขัน (คณะกรรมการร่วมชาย–หญิง):
+            </span>
+            <div className="inline-flex rounded-xl border border-slate-200 p-0.5 bg-slate-50 gap-1">
+              <button
+                type="button"
+                onClick={() => setJudgeScoringDivision('comp-3')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                  activeJudgeCompId === 'comp-3'
+                    ? 'bg-sky-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-200/70'
+                }`}
+              >
+                ชาย ({registrations.filter((r) => r.competitionId === 'comp-3' && r.level === currentJudge.level).length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setJudgeScoringDivision('comp-4')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition ${
+                  activeJudgeCompId === 'comp-4'
+                    ? 'bg-pink-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:bg-slate-200/70'
+                }`}
+              >
+                หญิง ({registrations.filter((r) => r.competitionId === 'comp-4' && r.level === currentJudge.level).length})
+              </button>
+            </div>
+          </div>
+        )}
 
         {isApprovedByAdmin && (
           <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 flex items-center gap-3 text-rose-800 text-xs sm:text-sm font-bold">
@@ -29343,7 +30251,7 @@ export default function App() {
                   <div>
                     <label className="block text-xs font-bold text-slate-600 mb-1">กิจกรรมที่รับผิดชอบ</label>
                     <select
-                      value={adminJudgeEditModal.competitionId}
+                      value={adminJudgeEditModal.competitionId === 'comp-4' ? 'comp-3' : adminJudgeEditModal.competitionId}
                       onChange={(e) => {
                         const nextComp = COMPETITIONS.find((c) => c.id === e.target.value) || COMPETITIONS[0];
                         setAdminJudgeEditModal((p) =>
@@ -29358,9 +30266,9 @@ export default function App() {
                       }}
                       className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
                     >
-                      {COMPETITIONS.map((c) => (
+                      {COMPETITIONS.filter((c) => c.id !== 'comp-4').map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.name}
+                          {getJudgePanelSelectLabel(c)}
                         </option>
                       ))}
                     </select>
@@ -31120,7 +32028,7 @@ export default function App() {
               <span>
                 {countdown.isPast
                   ? 'ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ 14 แล้ว!'
-                  : 'นับถอยหลังสู่วันแข่งขัน (17 กุมภาพันธ์ 2570):'}
+                  : 'นับถอยหลังสู่วันแข่งขัน (18 กุมภาพันธ์ 2570):'}
               </span>
             </div>
 

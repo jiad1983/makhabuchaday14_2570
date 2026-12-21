@@ -6,9 +6,9 @@ define('DATA_DIR', APP_ROOT . DIRECTORY_SEPARATOR . 'data');
 define('UPLOADS_DIR', APP_ROOT . DIRECTORY_SEPARATOR . 'uploads');
 define('DB_FILE', DATA_DIR . DIRECTORY_SEPARATOR . 'db.json');
 
-define('EVENT_DATE_TH', 'วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570');
+define('EVENT_DATE_TH', 'วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570');
 define('EVENT_TITLE_TH', 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570');
-define('EVENT_VENUE_TH', 'วัดหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
+define('EVENT_VENUE_TH', 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
 
 define('UPLOAD_CATEGORIES', ['students', 'coaches', 'judges', 'backgrounds', 'documents', 'announcements']);
 define('DOCUMENT_KEYS', ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation', 'manual']);
@@ -17,6 +17,27 @@ define('DRAW_ELIGIBLE_COMPETITION_IDS', ['comp-1', 'comp-2', 'comp-3', 'comp-4',
 function isDrawEligibleCompetition(string $compId): bool
 {
     return in_array($compId, DRAW_ELIGIBLE_COMPETITION_IDS, true);
+}
+
+function isTwoRoundCompetition(string $compId): bool
+{
+    return $compId === 'comp-3' || $compId === 'comp-4';
+}
+
+function isSameJudgePanelCompetition(string $compIdA, string $compIdB): bool
+{
+    $a = trim($compIdA);
+    $b = trim($compIdB);
+    if ($a === '' || $b === '') {
+        return false;
+    }
+    return $a === $b || (isTwoRoundCompetition($a) && isTwoRoundCompetition($b));
+}
+
+function normalizeJudgePanelCompetitionId(string $compId): string
+{
+    $clean = trim($compId);
+    return $clean === 'comp-4' ? 'comp-3' : $clean;
 }
 
 function normalizeCompetitionOrdersMap($raw): array
@@ -413,6 +434,7 @@ function getDefaultCertNumberConfig(): array
             'director' => 'ผอ',
             'school' => 'รร',
             'judge' => 'กต',
+            'organizer' => 'กจ',
         ],
         'startSeq' => [
             'student' => 1,
@@ -420,6 +442,7 @@ function getDefaultCertNumberConfig(): array
             'director' => 1,
             'school' => 1,
             'judge' => 1,
+            'organizer' => 1,
         ],
         'overrides' => new stdClass(),
     ];
@@ -484,6 +507,7 @@ function mergeCertNumberConfig($raw): array
             'director' => $cleanStr($rawCodes['director'] ?? null, $def['codes']['director'], 20),
             'school' => $cleanStr($rawCodes['school'] ?? null, $def['codes']['school'], 20),
             'judge' => $cleanStr($rawCodes['judge'] ?? null, $def['codes']['judge'], 20),
+            'organizer' => $cleanStr($rawCodes['organizer'] ?? null, $def['codes']['organizer'], 20),
         ],
         'startSeq' => [
             'student' => $cleanStart($rawStart['student'] ?? $def['startSeq']['student'], $def['startSeq']['student']),
@@ -491,6 +515,7 @@ function mergeCertNumberConfig($raw): array
             'director' => $cleanStart($rawStart['director'] ?? $def['startSeq']['director'], $def['startSeq']['director']),
             'school' => $cleanStart($rawStart['school'] ?? $def['startSeq']['school'], $def['startSeq']['school']),
             'judge' => $cleanStart($rawStart['judge'] ?? $def['startSeq']['judge'], $def['startSeq']['judge']),
+            'organizer' => $cleanStart($rawStart['organizer'] ?? $def['startSeq']['organizer'], $def['startSeq']['organizer']),
         ],
         'overrides' => count($overrides) === 0 ? new stdClass() : $overrides,
     ];
@@ -789,6 +814,7 @@ function getDbDefaults(): array
             'studentCardBgUrl' => '',
             'coachCardBgUrl' => '',
             'judgeCardBgUrl' => '',
+            'organizerCardBgUrl' => '',
             'certBgUrl' => '',
         ],
         'documents' => getDefaultDocuments(),
@@ -796,6 +822,7 @@ function getDbDefaults(): array
         'judges' => [],
         'managers' => [],
         'registrars' => [],
+        'organizingCommittee' => [],
         'schedules' => buildInitialSchedules(),
         'registrations' => [],
         'scores' => [],
@@ -859,6 +886,7 @@ function createInitialDb(): array
             'studentCardBgUrl' => '',
             'coachCardBgUrl' => '',
             'judgeCardBgUrl' => '',
+            'organizerCardBgUrl' => '',
             'certBgUrl' => '',
         ],
         'schools' => [
@@ -1067,6 +1095,7 @@ function createInitialDb(): array
         'customCriteriaByComp' => $criteriaMap,
         'managers' => [],
         'registrars' => [],
+        'organizingCommittee' => [],
         'documents' => getDefaultDocuments(),
         'supportThreads' => [],
     ];
@@ -1487,6 +1516,7 @@ function buildPhpDomainPayloads(array $normalized): array
         'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
         'backgrounds' => $asObj($normalized['backgrounds'] ?? []),
         'documents' => $asObj($normalized['documents'] ?? getDefaultDocuments()),
+        'organizingCommittee' => array_values(is_array($normalized['organizingCommittee'] ?? null) ? $normalized['organizingCommittee'] : []),
         'supportThreads' => mergeSupportThreads($normalized['supportThreads'] ?? []),
     ];
     $scoresDoc = [
@@ -1536,6 +1566,7 @@ function assemblePhpDbFromDomainMap(array $domainMap): array
         'judges' => is_array($domainMap['judges'] ?? null) ? $domainMap['judges'] : [],
         'managers' => is_array($domainMap['managers'] ?? null) ? $domainMap['managers'] : [],
         'registrars' => is_array($domainMap['registrars'] ?? null) ? $domainMap['registrars'] : [],
+        'organizingCommittee' => is_array($sys['organizingCommittee'] ?? null) ? $sys['organizingCommittee'] : [],
         'schedules' => is_array($domainMap['schedules'] ?? null) ? $domainMap['schedules'] : [],
         'registrations' => is_array($domainMap['registrations'] ?? null) ? $domainMap['registrations'] : [],
         'scores' => is_array($scoreBundle['scores'] ?? null) ? $scoreBundle['scores'] : [],
@@ -1580,7 +1611,7 @@ function hydrateDbShape(array $decoded, bool &$migrated = false): array
     } else {
         $decoded['registrationOpen'] = (bool)$decoded['registrationOpen'];
     }
-    foreach (['schools', 'judges', 'managers', 'registrars', 'registrations'] as $arrKey) {
+    foreach (['schools', 'judges', 'managers', 'registrars', 'organizingCommittee', 'registrations'] as $arrKey) {
         if (!isset($decoded[$arrKey]) || !is_array($decoded[$arrKey])) {
             $decoded[$arrKey] = $defaults[$arrKey];
         }
@@ -2126,6 +2157,9 @@ function buildClientPayload(array $db, array $auth, string $rawChatToken = ''): 
         'judges' => $judgesOut,
         'managers' => $managersOut,
         'registrars' => $registrarsOut,
+        'organizingCommittee' => ($role === 'admin' || $role === 'manager')
+            ? array_values(is_array($db['organizingCommittee'] ?? null) ? $db['organizingCommittee'] : [])
+            : [],
         'schedules' => $asObj($db['schedules'] ?? []),
         'registrations' => $db['registrations'],
         'scores' => $asObj($db['scores'] ?? []),

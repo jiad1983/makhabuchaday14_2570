@@ -21,7 +21,7 @@ if ($bootstrapJson === false) {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>มาฆบูชาคณะสงฆ์อำเภอศีขรภูมิ — วันมาฆบูชา ครั้งที่ ๑๔ ประจำปี ๒๕๗๐</title>
-    <meta name="description" content="ระบบบริหารจัดการการแข่งขันงานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570 ณ วัดหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์" />
+    <meta name="description" content="ระบบบริหารจัดการการแข่งขันงานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570 ณ วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์" />
     <meta property="og:title" content="มาฆบูชาคณะสงฆ์อำเภอศีขรภูมิ — วันมาฆบูชา ครั้งที่ ๑๔ ประจำปี ๒๕๗๐" />
     <meta property="og:description" content="ระบบบริหารจัดการการแข่งขันงานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570" />
     <meta property="og:type" content="website" />
@@ -39,7 +39,7 @@ if ($bootstrapJson === false) {
           <div class="countdown-right">
             <div class="countdown-label">
               <span class="pulse-dot"></span>
-              <span id="countdownText">นับถอยหลังสู่วันแข่งขัน (17 กุมภาพันธ์ 2570):</span>
+              <span id="countdownText">นับถอยหลังสู่วันแข่งขัน (18 กุมภาพันธ์ 2570):</span>
             </div>
             <span id="countdownBadge" class="countdown-badge">
               <strong id="countdownDays">0</strong>

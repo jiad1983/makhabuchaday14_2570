@@ -24,8 +24,8 @@ export interface AppDocumentRecord {
   previewCount?: number;
 }
 
-const EVENT_DATE_TH = 'วันพุธที่ 17 กุมภาพันธ์ พ.ศ. 2570';
-const EVENT_VENUE_TH = 'วัดหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์';
+const EVENT_DATE_TH = 'วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570';
+const EVENT_VENUE_TH = 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์';
 
 const LEVELS_STANDARD = [
   'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
@@ -99,6 +99,17 @@ export interface StoredAppManager {
   phone: string;
 }
 
+export interface StoredOrganizingCommitteeMember {
+  id: string;
+  name: string;
+  position: string;
+  duty: string;
+  organization: string;
+  phone: string;
+  photoUrl: string;
+  createdAt: string;
+}
+
 export interface StoredAppRegistrar {
   id: string;
   username: string;
@@ -141,6 +152,7 @@ export interface AppBackgrounds {
   studentCardBgUrl: string;
   coachCardBgUrl: string;
   judgeCardBgUrl: string;
+  organizerCardBgUrl: string;
   certBgUrl: string;
 }
 
@@ -205,6 +217,20 @@ export function isTwoRoundCompetition(compId: string): boolean {
   return compId === 'comp-3' || compId === 'comp-4';
 }
 
+export const LUKTHUNG_SHARED_PANEL_LABEL = 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (ชาย–หญิง)';
+
+export function isSameJudgePanelCompetition(compIdA: string, compIdB: string): boolean {
+  const a = String(compIdA || '').trim();
+  const b = String(compIdB || '').trim();
+  if (!a || !b) return false;
+  return a === b || (isTwoRoundCompetition(a) && isTwoRoundCompetition(b));
+}
+
+export function normalizeJudgePanelCompetitionId(compId: string): string {
+  const clean = String(compId || '').trim();
+  return clean === 'comp-4' ? 'comp-3' : clean;
+}
+
 export function isChairmanJudgePosition(position?: string): boolean {
   const pos = String(position || '');
   return pos.includes('ประธาน') && !pos.includes('รองประธาน');
@@ -252,7 +278,7 @@ export interface AppAnnouncementBoard {
   items: AppAnnouncementItem[];
 }
 
-export type CertCategoryKey = 'student' | 'coach' | 'director' | 'school' | 'judge';
+export type CertCategoryKey = 'student' | 'coach' | 'director' | 'school' | 'judge' | 'organizer';
 
 export interface AppCertNumberConfig {
   prefix: string;
@@ -375,6 +401,7 @@ interface AppStoreState {
   judges: StoredAppJudge[];
   managers: StoredAppManager[];
   registrars: StoredAppRegistrar[];
+  organizingCommittee: StoredOrganizingCommitteeMember[];
   schedules: Record<string, AppScheduleItem>;
   registrations: AppRegistration[];
   scores: Record<string, Record<string, number>>;
@@ -1037,6 +1064,7 @@ function getDefaultCertNumberConfig(): AppCertNumberConfig {
       director: 'ผอ',
       school: 'รร',
       judge: 'กต',
+      organizer: 'กจ',
     },
     startSeq: {
       student: 1,
@@ -1044,6 +1072,7 @@ function getDefaultCertNumberConfig(): AppCertNumberConfig {
       director: 1,
       school: 1,
       judge: 1,
+      organizer: 1,
     },
     overrides: {},
   };
@@ -1101,6 +1130,7 @@ function mergeCertNumberConfig(raw: unknown): AppCertNumberConfig {
       director: cleanStr(rawCodes.director, def.codes.director, 20),
       school: cleanStr(rawCodes.school, def.codes.school, 20),
       judge: cleanStr(rawCodes.judge, def.codes.judge, 20),
+      organizer: cleanStr(rawCodes.organizer, def.codes.organizer, 20),
     },
     startSeq: {
       student: cleanStart(rawStart.student, def.startSeq.student),
@@ -1108,6 +1138,7 @@ function mergeCertNumberConfig(raw: unknown): AppCertNumberConfig {
       director: cleanStart(rawStart.director, def.startSeq.director),
       school: cleanStart(rawStart.school, def.startSeq.school),
       judge: cleanStart(rawStart.judge, def.startSeq.judge),
+      organizer: cleanStart(rawStart.organizer, def.startSeq.organizer),
     },
     overrides,
   };
@@ -1146,9 +1177,11 @@ function createInitialAppStore(): AppStoreState {
       studentCardBgUrl: '',
       coachCardBgUrl: '',
       judgeCardBgUrl: '',
+      organizerCardBgUrl: '',
       certBgUrl: '',
     },
     documents: getDefaultDocuments(),
+    organizingCommittee: [],
     schools: [
       {
         id: 'sch-10112201',
@@ -1431,6 +1464,7 @@ export function createAppStoreRouter(options: {
       menuPermissions: state.menuPermissions,
       backgrounds: state.backgrounds,
       documents: state.documents,
+      organizingCommittee: Array.isArray(state.organizingCommittee) ? state.organizingCommittee : [],
       visitorStats: state.visitorStats,
       supportThreads: state.supportThreads,
     };
@@ -1541,6 +1575,20 @@ export function createAppStoreRouter(options: {
       judges: hydratedJudges,
       managers: Array.isArray(managers) ? managers : defaults.managers,
       registrars: Array.isArray(registrars) ? registrars : defaults.registrars,
+      organizingCommittee: Array.isArray((sys as any).organizingCommittee)
+        ? (sys as any).organizingCommittee
+            .filter((m: any) => m && typeof m === 'object' && String(m.name || '').trim() !== '')
+            .map((m: any) => ({
+              id: String(m.id || `org-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).trim(),
+              name: String(m.name || '').trim().slice(0, 120),
+              position: String(m.position || 'กรรมการจัดงาน').trim().slice(0, 120) || 'กรรมการจัดงาน',
+              duty: String(m.duty || '').trim().slice(0, 200),
+              organization: String(m.organization || '').trim().slice(0, 180),
+              phone: String(m.phone || '').trim().slice(0, 30),
+              photoUrl: String(m.photoUrl || '').trim(),
+              createdAt: String(m.createdAt || new Date().toISOString()),
+            }))
+        : [],
       schedules: { ...defaults.schedules, ...(schedules || {}) },
       registrations: Array.isArray(registrations) ? registrations : defaults.registrations,
       scores: scoreBundle.scores || {},
@@ -2092,6 +2140,7 @@ export function createAppStoreRouter(options: {
       documents: appState.documents,
       announcements: appState.announcementBoard.items.map((a) => a.mediaUrl),
       judges: appState.judges.map((j) => j.photoUrl),
+      organizingCommittee: (appState.organizingCommittee || []).map((m) => m.photoUrl),
       registrations: appState.registrations.map((r) => ({
         s: r.students.map((st) => st.photoUrl),
         c: r.coaches.map((co) => co.photoUrl),
@@ -2123,6 +2172,7 @@ export function createAppStoreRouter(options: {
     Object.values(appState.documents).forEach((d) => add(d?.fileUrl));
     (appState.announcementBoard?.items || []).forEach((a) => add(a?.mediaUrl));
     appState.judges.forEach((j) => add(j.photoUrl));
+    (appState.organizingCommittee || []).forEach((m) => add(m.photoUrl));
     appState.registrations.forEach((r) => {
       r.students.forEach((st) => add(st.photoUrl));
       r.coaches.forEach((co) => add(co.photoUrl));
@@ -2431,6 +2481,19 @@ export function createAppStoreRouter(options: {
             phone: r.phone,
           }))
         : [],
+      organizingCommittee:
+        isAdmin || sessionUser.role === 'manager'
+          ? (appState.organizingCommittee || []).map((m) => ({
+              id: m.id,
+              name: m.name,
+              position: m.position,
+              duty: m.duty || '',
+              organization: m.organization || '',
+              phone: m.phone || '',
+              photoUrl: m.photoUrl || '',
+              createdAt: m.createdAt || '',
+            }))
+          : [],
       schedules: appState.schedules,
       registrations: appState.registrations,
       scores: appState.scores,
@@ -4374,7 +4437,7 @@ export function createAppStoreRouter(options: {
     const phone = String(req.body?.phone || '').trim().slice(0, 30);
     const phoneLast6 = derivePinFromPhoneLast6(phone);
     const position = String(req.body?.position || 'กรรมการตัดสิน').trim() || 'กรรมการตัดสิน';
-    const competitionId = String(req.body?.competitionId || 'comp-1').trim();
+    const competitionId = normalizeJudgePanelCompetitionId(String(req.body?.competitionId || 'comp-1').trim());
     const level = String(req.body?.level || '').trim();
     const schoolId = String(req.body?.schoolId || '').trim();
     const photoUrl = saveImageToUploadFolder(String(req.body?.photoUrl || ''), 'judges', 'jdg');
@@ -4504,6 +4567,95 @@ export function createAppStoreRouter(options: {
     saveStore(appState);
     if (target.photoUrl) deleteUploadIfUnused(target.photoUrl);
     res.json({ ok: true, message: 'ลบข้อมูลกรรมการเรียบร้อยแล้ว', state: buildClientState(user) });
+  });
+
+  router.post('/organizing-committee/save', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น' });
+      return;
+    }
+    const id = typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : null;
+    const name = String(req.body?.name || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const position = String(req.body?.position || 'กรรมการจัดงาน').replace(/\s+/g, ' ').trim().slice(0, 120) || 'กรรมการจัดงาน';
+    const duty = String(req.body?.duty || '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const organization = String(req.body?.organization || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+    const phone = String(req.body?.phone || '').replace(/\s+/g, ' ').trim().slice(0, 30);
+    if (!name) {
+      res.status(400).json({ ok: false, error: 'กรุณากรอกชื่อ-นามสกุลกรรมการจัดงาน' });
+      return;
+    }
+
+    const rawPhoto = String(req.body?.photoUrl || '').trim();
+    const photoUrl = rawPhoto ? saveImageToUploadFolder(rawPhoto, 'judges', 'org') : '';
+    if (!Array.isArray(appState.organizingCommittee)) {
+      appState.organizingCommittee = [];
+    }
+
+    let oldPhoto = '';
+    let msg = '';
+    let savedMember: StoredOrganizingCommitteeMember;
+    if (id) {
+      const idx = appState.organizingCommittee.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการจัดงานที่ต้องการแก้ไข' });
+        return;
+      }
+      oldPhoto = appState.organizingCommittee[idx].photoUrl || '';
+      const nextPhoto = photoUrl || (rawPhoto === '' ? '' : oldPhoto);
+      savedMember = {
+        ...appState.organizingCommittee[idx],
+        name,
+        position,
+        duty,
+        organization,
+        phone,
+        photoUrl: nextPhoto,
+      };
+      appState.organizingCommittee[idx] = savedMember;
+      msg = 'แก้ไขข้อมูลกรรมการจัดงานเรียบร้อยแล้ว';
+    } else {
+      savedMember = {
+        id: `org-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        name,
+        position,
+        duty,
+        organization,
+        phone,
+        photoUrl,
+        createdAt: new Date().toISOString(),
+      };
+      appState.organizingCommittee.push(savedMember);
+      msg = 'เพิ่มรายชื่อกรรมการจัดงานเรียบร้อยแล้ว';
+    }
+
+    saveStore(appState);
+    if (oldPhoto && oldPhoto !== savedMember.photoUrl) {
+      deleteUploadIfUnused(oldPhoto);
+    }
+    pruneOrphanPersonUploads(30 * 60 * 1000);
+    res.json({ ok: true, message: msg, member: savedMember, state: buildClientState(user) });
+  });
+
+  router.post('/organizing-committee/delete', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น' });
+      return;
+    }
+    const id = String(req.body?.id || '').trim();
+    if (!Array.isArray(appState.organizingCommittee)) {
+      appState.organizingCommittee = [];
+    }
+    const target = appState.organizingCommittee.find((m) => m.id === id);
+    if (!target) {
+      res.status(404).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการจัดงานที่ต้องการลบ' });
+      return;
+    }
+    appState.organizingCommittee = appState.organizingCommittee.filter((m) => m.id !== id);
+    saveStore(appState);
+    if (target.photoUrl) deleteUploadIfUnused(target.photoUrl);
+    res.json({ ok: true, message: 'ลบรายชื่อกรรมการจัดงานเรียบร้อยแล้ว', state: buildClientState(user) });
   });
 
   router.post('/admin/managers/save', (req: Request, res: Response) => {
@@ -4744,6 +4896,7 @@ export function createAppStoreRouter(options: {
       'studentCardBgUrl',
       'coachCardBgUrl',
       'judgeCardBgUrl',
+      'organizerCardBgUrl',
       'certBgUrl',
     ];
     if (!allowed.includes(key)) {
@@ -4988,7 +5141,7 @@ export function createAppStoreRouter(options: {
     const isDharmaQuiz = competitionId === 'comp-7';
     const reqRound: SingingRound = req.body?.round === 'final' ? 'final' : 'qualifying';
     const levelJudges = appState.judges.filter(
-      (j) => j.competitionId === competitionId && String(j.level || '').trim() === level.trim()
+      (j) => isSameJudgePanelCompetition(j.competitionId, competitionId) && String(j.level || '').trim() === level.trim()
     );
     const assignedJudgeIds = new Set(levelJudges.map((j) => j.id));
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
@@ -5163,28 +5316,36 @@ export function createAppStoreRouter(options: {
       res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
+    const reqCompId = typeof req.body?.competitionId === 'string' && req.body.competitionId.trim()
+      ? req.body.competitionId.trim()
+      : judge.competitionId;
+    if (!isSameJudgePanelCompetition(judge.competitionId, reqCompId)) {
+      res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์ลงคะแนนในรายการแข่งขันนี้' });
+      return;
+    }
+    const targetCompId = reqCompId;
+    const metaKey = `${targetCompId}__${judge.level}`;
     if (appState.evalMeta[metaKey]?.approved) {
       res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้' });
       return;
     }
 
-    const isTwoRound = isTwoRoundCompetition(judge.competitionId);
+    const isTwoRound = isTwoRoundCompetition(targetCompId);
     const reqRound: SingingRound = req.body?.round === 'final' ? 'final' : 'qualifying';
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
     const confirmOverwrite = Boolean(req.body?.confirmOverwrite);
     const actor = resolveDharmaActor(user, judge);
     const criteriaList =
-      judge.competitionId === 'comp-7'
+      targetCompId === 'comp-7'
         ? [{ key: 'correctAnswers', label: 'จำนวนข้อสอบที่ตอบถูกต้อง / คะแนน', max: 100 }]
-        : appState.customCriteriaByComp[judge.competitionId] || getDefaultAppCriteria(judge.competitionId);
+        : appState.customCriteriaByComp[targetCompId] || getDefaultAppCriteria(targetCompId);
 
-    if (judge.competitionId === 'comp-7' && !confirmOverwrite) {
+    if (targetCompId === 'comp-7' && !confirmOverwrite) {
       pruneDharmaClaims();
       for (const entry of entries) {
         const regId = String(entry?.registrationId || '').trim();
         const reg = appState.registrations.find((r) => r.id === regId);
-        if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) continue;
+        if (!reg || reg.competitionId !== targetCompId || reg.level !== judge.level) continue;
         if (appState.absentRegs[regId] || appState.recusedJudges[regId]?.[judge.id]) continue;
         const rawCriteria = entry?.criteria && typeof entry.criteria === 'object' ? entry.criteria : {};
         const rawVal = rawCriteria.correctAnswers;
@@ -5227,7 +5388,7 @@ export function createAppStoreRouter(options: {
     for (const entry of entries) {
       const regId = String(entry?.registrationId || '').trim();
       const reg = appState.registrations.find((r) => r.id === regId);
-      if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) continue;
+      if (!reg || reg.competitionId !== targetCompId || reg.level !== judge.level) continue;
       if (isJudgeOwnSchoolRestricted(judge, reg)) {
         res.status(403).json({
           ok: false,
@@ -5290,7 +5451,7 @@ export function createAppStoreRouter(options: {
           const activeLatestRound: SingingRound = hasFinal ? 'final' : 'qualifying';
           appState.scores[regId] = { ...(nextRoundScores[activeLatestRound] || {}) };
           appState.scoreCriteriaDetails[regId] = { ...(nextRoundDetails[activeLatestRound] || {}) };
-        } else if (judge.competitionId === 'comp-7') {
+        } else if (targetCompId === 'comp-7') {
           appState.scores[regId] = { [judge.id]: totalRounded };
           appState.scoreCriteriaDetails[regId] = { [judge.id]: detailOut };
           delete appState.dharmaQuizSheets[regId];
@@ -5312,7 +5473,7 @@ export function createAppStoreRouter(options: {
       approved: Boolean(prevMeta?.approved),
     };
     saveStore(appState);
-    if (judge.competitionId === 'comp-7') {
+    if (targetCompId === 'comp-7') {
       broadcastDharmaSync();
     }
     res.json({
@@ -5796,14 +5957,22 @@ export function createAppStoreRouter(options: {
       res.status(403).json({ ok: false, error: 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่แจ้งผลการตัดสินเสร็จสมบูรณ์ได้' });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
+    const reqCompId = typeof req.body?.competitionId === 'string' && req.body.competitionId.trim()
+      ? req.body.competitionId.trim()
+      : judge.competitionId;
+    if (!isSameJudgePanelCompetition(judge.competitionId, reqCompId)) {
+      res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์แจ้งผลการตัดสินในรายการแข่งขันนี้' });
+      return;
+    }
+    const targetCompId = reqCompId;
+    const metaKey = `${targetCompId}__${judge.level}`;
     if (appState.evalMeta[metaKey]?.approved) {
       res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว' });
       return;
     }
     const completed = Boolean(req.body?.completed);
     if (completed) {
-      const tieCheck = computeAppTop5Ties(judge.competitionId, judge.level);
+      const tieCheck = computeAppTop5Ties(targetCompId, judge.level);
       if (tieCheck.totalRegs === 0) {
         res.status(400).json({
           ok: false,
@@ -5867,15 +6036,15 @@ export function createAppStoreRouter(options: {
       res.status(403).json({ ok: false, error: 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่บันทึกหมายเหตุการตัดสินได้' });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
-    if (appState.evalMeta[metaKey]?.approved) {
-      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขหมายเหตุได้' });
-      return;
-    }
     const regId = String(req.body?.registrationId || '').trim();
     const reg = appState.registrations.find((r) => r.id === regId);
-    if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) {
+    if (!reg || !isSameJudgePanelCompetition(judge.competitionId, reg.competitionId) || reg.level !== judge.level) {
       res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์บันทึกหมายเหตุในรายการนี้' });
+      return;
+    }
+    const metaKey = `${reg.competitionId}__${judge.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขหมายเหตุได้' });
       return;
     }
     const note = String(req.body?.note ?? '').trim().slice(0, 500);
@@ -5913,7 +6082,18 @@ export function createAppStoreRouter(options: {
       });
       return;
     }
-    if (!isDrawEligibleCompetition(judge.competitionId)) {
+    const reqCompId = typeof req.body?.competitionId === 'string' && req.body.competitionId.trim()
+      ? req.body.competitionId.trim()
+      : judge.competitionId;
+    if (!isSameJudgePanelCompetition(judge.competitionId, reqCompId)) {
+      res.status(403).json({
+        ok: false,
+        error: 'ไม่มีสิทธิ์สุ่มลำดับทีมแข่งขันในรายการนี้',
+      });
+      return;
+    }
+    const targetCompId = reqCompId;
+    if (!isDrawEligibleCompetition(targetCompId)) {
       res.status(403).json({
         ok: false,
         error: 'กิจกรรมนี้ไม่เปิดใช้งานการจับสลากสุ่มลำดับทีมแข่งขัน',
@@ -5922,8 +6102,8 @@ export function createAppStoreRouter(options: {
     }
 
     const levelTrim = String(judge.level || '').trim();
-    const metaKey = `${judge.competitionId}__${judge.level}`;
-    const metaAlt = `${judge.competitionId}__${levelTrim}`;
+    const metaKey = `${targetCompId}__${judge.level}`;
+    const metaAlt = `${targetCompId}__${levelTrim}`;
     const meta = appState.evalMeta[metaKey] || appState.evalMeta[metaAlt];
     if (meta?.approved) {
       res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถสุ่มลำดับใหม่ได้' });
@@ -5937,11 +6117,11 @@ export function createAppStoreRouter(options: {
       return;
     }
 
-    const isTwoRound = isTwoRoundCompetition(judge.competitionId);
+    const isTwoRound = isTwoRoundCompetition(targetCompId);
     const reqRound: SingingRound = isTwoRound && req.body?.round === 'final' ? 'final' : 'qualifying';
     const orderKey = isTwoRound && reqRound === 'final'
-      ? `${judge.competitionId}__${levelTrim}__final`
-      : `${judge.competitionId}__${levelTrim}`;
+      ? `${targetCompId}__${levelTrim}__final`
+      : `${targetCompId}__${levelTrim}`;
 
     const mode = req.body?.mode === 'clear' ? 'clear' : 'draw';
     if (mode === 'clear') {
@@ -5959,14 +6139,14 @@ export function createAppStoreRouter(options: {
     const onlyCheckedIn = Boolean(req.body?.onlyCheckedIn);
     let candidateRegs = appState.registrations.filter(
       (r) =>
-        r.competitionId === judge.competitionId &&
+        r.competitionId === targetCompId &&
         String(r.level || '').trim() === levelTrim &&
         !appState.absentRegs[r.id]
     );
 
     if (isTwoRound && reqRound === 'final') {
-      const finalistLimit = getAppFinalistLimit(judge.competitionId, judge.level);
-      const qualRankLookup = computeAppQualifyingRankLookup(judge.competitionId, judge.level);
+      const finalistLimit = getAppFinalistLimit(targetCompId, judge.level);
+      const qualRankLookup = computeAppQualifyingRankLookup(targetCompId, judge.level);
       candidateRegs = candidateRegs.filter((r) => {
         const qr = qualRankLookup[r.id];
         return qr !== undefined && qr <= finalistLimit;
@@ -6103,7 +6283,12 @@ export function createAppStoreRouter(options: {
         res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการตัดสิน' });
         return;
       }
-      competitionId = judge.competitionId;
+      const requestedComp = competitionId || judge.competitionId;
+      if (!isSameJudgePanelCompetition(judge.competitionId, requestedComp)) {
+        res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์กำหนดจำนวนทีมเข้ารอบตัดสินในรายการนี้' });
+        return;
+      }
+      competitionId = requestedComp;
       level = judge.level;
     }
 
@@ -6168,15 +6353,15 @@ export function createAppStoreRouter(options: {
       res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
-    if (appState.evalMeta[metaKey]?.approved) {
-      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถเปลี่ยนสถานะได้' });
-      return;
-    }
     const regId = String(req.body?.registrationId || '').trim();
     const reg = appState.registrations.find((r) => r.id === regId);
-    if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) {
+    if (!reg || !isSameJudgePanelCompetition(judge.competitionId, reg.competitionId) || reg.level !== judge.level) {
       res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์จัดการรายการนี้' });
+      return;
+    }
+    const metaKey = `${reg.competitionId}__${judge.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถเปลี่ยนสถานะได้' });
       return;
     }
 
@@ -6482,6 +6667,9 @@ export function createAppStoreRouter(options: {
     appState.judges.forEach((j) => {
       if (typeof j.photoUrl === 'string' && j.photoUrl.trim()) urls.add(j.photoUrl.trim());
     });
+    (appState.organizingCommittee || []).forEach((m) => {
+      if (typeof m.photoUrl === 'string' && m.photoUrl.trim()) urls.add(m.photoUrl.trim());
+    });
     appState.registrations.forEach((r) => {
       r.students.forEach((st) => {
         if (typeof st.photoUrl === 'string' && st.photoUrl.trim()) urls.add(st.photoUrl.trim());
@@ -6781,6 +6969,7 @@ export function createAppStoreRouter(options: {
       studentCardBgUrl: normalizeRestoredImageUrl(rawBg.studentCardBgUrl, 'backgrounds', 'bg'),
       coachCardBgUrl: normalizeRestoredImageUrl(rawBg.coachCardBgUrl, 'backgrounds', 'bg'),
       judgeCardBgUrl: normalizeRestoredImageUrl(rawBg.judgeCardBgUrl, 'backgrounds', 'bg'),
+      organizerCardBgUrl: normalizeRestoredImageUrl(rawBg.organizerCardBgUrl, 'backgrounds', 'bg'),
       certBgUrl: normalizeRestoredImageUrl(rawBg.certBgUrl, 'backgrounds', 'bg'),
     };
 
@@ -6826,6 +7015,20 @@ export function createAppStoreRouter(options: {
       judges: nextJudges,
       managers: nextManagers,
       registrars: nextRegistrars,
+      organizingCommittee: Array.isArray((rawBackup as any).organizingCommittee)
+        ? (rawBackup as any).organizingCommittee
+            .filter((m: any) => m && typeof m === 'object' && String(m.name || '').trim() !== '')
+            .map((m: any) => ({
+              id: String(m.id || `org-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).trim(),
+              name: String(m.name || '').trim().slice(0, 120),
+              position: String(m.position || 'กรรมการจัดงาน').trim().slice(0, 120) || 'กรรมการจัดงาน',
+              duty: String(m.duty || '').trim().slice(0, 200),
+              organization: String(m.organization || '').trim().slice(0, 180),
+              phone: String(m.phone || '').trim().slice(0, 30),
+              photoUrl: normalizeRestoredImageUrl(m.photoUrl, 'judges', 'org'),
+              createdAt: String(m.createdAt || new Date().toISOString()),
+            }))
+        : appState.organizingCommittee,
       schedules: { ...defaults.schedules, ...asPlainObj(rawBackup.schedules) },
       registrations: nextRegistrations,
       scores: asPlainObj(rawBackup.scores, {}),

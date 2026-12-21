@@ -300,7 +300,9 @@ export const JudgeQrLoginModal: React.FC<JudgeQrLoginModalProps> = ({
   if (!isOpen) return null;
 
   const compName = matchedJudge
-    ? competitions.find((c) => c.id === matchedJudge.competitionId)?.name || matchedJudge.competitionId
+    ? matchedJudge.competitionId === 'comp-3' || matchedJudge.competitionId === 'comp-4'
+      ? 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (ชาย–หญิง)'
+      : competitions.find((c) => c.id === matchedJudge.competitionId)?.name || matchedJudge.competitionId
     : '';
 
   return (

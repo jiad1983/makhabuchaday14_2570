@@ -42,6 +42,7 @@
     judges: Array.isArray(initialState.judges) ? initialState.judges : [],
     managers: Array.isArray(initialState.managers) ? initialState.managers : [],
     registrars: Array.isArray(initialState.registrars) ? initialState.registrars : [],
+    organizingCommittee: Array.isArray(initialState.organizingCommittee) ? initialState.organizingCommittee : [],
     schedules: initialState.schedules || {},
     registrations: Array.isArray(initialState.registrations) ? initialState.registrations : [],
     scores: initialState.scores || {},
@@ -127,6 +128,11 @@
     adminCompManageId: 'comp-1',
     adminCompManageLevel: 'ทั้งหมด',
     adminCompManageTab: 'sheets',
+    orgCommitteeSearch: '',
+    orgCommitteeModalOpen: false,
+    orgCommitteeSaving: false,
+    orgCommitteeDeleteTarget: null,
+    orgCommitteeForm: { id: null, name: '', position: 'กรรมการจัดงาน', duty: '', organization: '', phone: '', photoUrl: '' },
     dharmaManageLevel: 'ประถมศึกษา (ป.1-3)',
     regSummaryViewMode: 'activity',
     regSummaryLevelFilter: 'ทั้งหมด',
@@ -152,6 +158,7 @@
     dharmaPrintMenuOpen: false,
     dharmaScoreFilter: 'all',
     judgeScoringRound: 'qualifying',
+    judgeScoringDivision: 'comp-3',
     judgeScoringSchoolFilter: 'all',
     editingCriterionIdx: null,
     editingScheduleKey: null,
@@ -171,8 +178,8 @@
       prefix: 'จอ.0010.มฆ',
       year: '2570',
       digits: 3,
-      codes: { student: 'ผข', coach: 'คฝ', director: 'ผอ', school: 'รร', judge: 'กต' },
-      startSeq: { student: 1, coach: 1, director: 1, school: 1, judge: 1 },
+      codes: { student: 'ผข', coach: 'คฝ', director: 'ผอ', school: 'รร', judge: 'กต', organizer: 'กจ' },
+      startSeq: { student: 1, coach: 1, director: 1, school: 1, judge: 1, organizer: 1 },
       overrides: {},
     },
     certConfigDraft: null,
@@ -325,6 +332,7 @@
     state.judges = Array.isArray(s.judges) ? s.judges : [];
     state.managers = Array.isArray(s.managers) ? s.managers : [];
     state.registrars = Array.isArray(s.registrars) ? s.registrars : [];
+    state.organizingCommittee = Array.isArray(s.organizingCommittee) ? s.organizingCommittee : [];
     state.schedules = s.schedules || {};
     state.registrations = Array.isArray(s.registrations) ? s.registrations : [];
     state.scores = s.scores || {};
@@ -369,8 +377,8 @@
       prefix: 'จอ.0010.มฆ',
       year: '2570',
       digits: 3,
-      codes: { student: 'ผข', coach: 'คฝ', director: 'ผอ', school: 'รร', judge: 'กต' },
-      startSeq: { student: 1, coach: 1, director: 1, school: 1, judge: 1 },
+      codes: { student: 'ผข', coach: 'คฝ', director: 'ผอ', school: 'รร', judge: 'กต', organizer: 'กจ' },
+      startSeq: { student: 1, coach: 1, director: 1, school: 1, judge: 1, organizer: 1 },
       overrides: {},
     };
     if (!raw || typeof raw !== 'object') return def;
@@ -392,6 +400,7 @@
         director: String(rc.director || '').trim() || def.codes.director,
         school: String(rc.school || '').trim() || def.codes.school,
         judge: String(rc.judge || '').trim() || def.codes.judge,
+        organizer: String(rc.organizer || '').trim() || def.codes.organizer,
       },
       startSeq: {
         student: cleanStart(rs.student, 1),
@@ -399,6 +408,7 @@
         director: cleanStart(rs.director, 1),
         school: cleanStart(rs.school, 1),
         judge: cleanStart(rs.judge, 1),
+        organizer: cleanStart(rs.organizer, 1),
       },
       overrides: raw.overrides && typeof raw.overrides === 'object' && !Array.isArray(raw.overrides) ? Object.assign({}, raw.overrides) : {},
     };
@@ -589,6 +599,7 @@
     { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: '📊' },
     { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: '⚖' },
     { id: 'cert-registry', label: 'ทะเบียนเลขที่เกียรติบัตร', subtitle: 'รันเลขแยกตามประเภท & ส่งออกรายงาน', icon: '🏅' },
+    { id: 'organizing-committee', label: 'บัตร & เกียรติบัตรกรรมการจัดงาน', subtitle: 'รายชื่อ พิมพ์บัตรประจำตัว & เกียรติบัตร', icon: '🪪' },
   ];
 
   const DOCUMENT_META = [
@@ -1059,6 +1070,33 @@
 
   function isTwoRoundComp(compId) {
     return compId === 'comp-3' || compId === 'comp-4';
+  }
+
+  const LUKTHUNG_SHARED_PANEL_LABEL = 'การร้องเพลงไทยลูกทุ่งส่งเสริมคุณธรรม (ชาย–หญิง)';
+
+  function isSameJudgePanelComp(compIdA, compIdB) {
+    const a = String(compIdA || '').trim();
+    const b = String(compIdB || '').trim();
+    if (!a || !b) return false;
+    return a === b || (isTwoRoundComp(a) && isTwoRoundComp(b));
+  }
+
+  function getJudgePanelCompLabel(compId, fallbackName) {
+    return isTwoRoundComp(compId) ? LUKTHUNG_SHARED_PANEL_LABEL : (fallbackName || '');
+  }
+
+  function getJudgePanelSelectLabel(comp) {
+    return comp && comp.id === 'comp-3'
+      ? (LUKTHUNG_SHARED_PANEL_LABEL + ' — คณะกรรมการร่วม')
+      : (comp ? comp.name : '');
+  }
+
+  function getEffectiveJudgeCompId(jdg) {
+    if (!jdg) return state.judgeScoringDivision || 'comp-3';
+    if (isTwoRoundComp(jdg.competitionId)) {
+      return state.judgeScoringDivision === 'comp-4' ? 'comp-4' : 'comp-3';
+    }
+    return jdg.competitionId;
   }
 
   const ALLOWED_FINALIST_LIMITS = [5, 7, 10];
@@ -2714,19 +2752,20 @@
     scrollPageToTop();
   }
 
-  function initJudgeDrafts(roundOverride) {
+  function initJudgeDrafts(roundOverride, compIdOverride) {
     const jdg = getCurrentJudge();
     if (!jdg) return;
-    const isTwoRound = isTwoRoundComp(jdg.competitionId);
-    const isDharmaQuiz = jdg.competitionId === 'comp-7';
+    const activeCompId = compIdOverride || getEffectiveJudgeCompId(jdg);
+    const isTwoRound = isTwoRoundComp(activeCompId);
+    const isDharmaQuiz = activeCompId === 'comp-7';
     const activeRound = roundOverride || state.judgeScoringRound || 'qualifying';
-    const criteriaList = getCriteria(jdg.competitionId);
+    const criteriaList = getCriteria(activeCompId);
     const draft = {};
     const dharmaDrafts = {};
     const dharmaBulk = {};
     const dharmaCfg = isDharmaQuiz ? getResolvedDharmaConfig(jdg.level) : null;
     state.registrations
-      .filter(function (r) { return r.competitionId === jdg.competitionId && r.level === jdg.level; })
+      .filter(function (r) { return r.competitionId === activeCompId && r.level === jdg.level; })
       .forEach(function (r) {
         const hasRoundStore = Boolean(state.roundScores[r.id] || state.roundScoreCriteriaDetails[r.id]);
         const regScoreObj = state.scores[r.id] || {};
@@ -2859,7 +2898,7 @@
             'กิจกรรม: ' + (comp ? comp.name : '-'),
             'ระดับชั้น: ' + (reg.level || ''),
             'สถานที่: ' + (sched.venue || ''),
-            'วันที่: 17 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+            'วันที่: 18 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
           ],
           true
         );
@@ -2886,7 +2925,7 @@
                 '<div><strong style="color:#78350f;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
                 '<div><strong style="color:#78350f;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
                 '<div><strong style="color:#78350f;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-                '<div><strong style="color:#78350f;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#78350f;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
+                '<div><strong style="color:#78350f;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#78350f;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;text-align:center;padding:1px 0;flex-shrink:0;">' +
@@ -2936,7 +2975,7 @@
             'กิจกรรม: ' + (comp ? comp.name : '-'),
             'ระดับชั้น: ' + (reg.level || ''),
             'สถานที่: ' + (sched.venue || ''),
-            'วันที่: 17 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+            'วันที่: 18 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
           ],
           true
         );
@@ -2964,7 +3003,7 @@
                 '<div><strong style="color:#064e3b;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
                 '<div><strong style="color:#064e3b;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
                 '<div><strong style="color:#064e3b;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-                '<div><strong style="color:#064e3b;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#064e3b;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
+                '<div><strong style="color:#064e3b;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#064e3b;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;text-align:center;padding:1px 0;flex-shrink:0;">' +
@@ -2991,7 +3030,10 @@
       : '';
     const cards = targetJudges.map(function (jdg) {
       const comp = getComp(jdg.competitionId);
-      const sched = state.schedules[jdg.competitionId + '__' + jdg.level] || { venue: 'กำหนดในวันงาน', timeRange: '08.30 น. เป็นต้นไป' };
+      const displayCompName = getJudgePanelCompLabel(jdg.competitionId, comp ? comp.name : '-');
+      const sched = state.schedules[jdg.competitionId + '__' + jdg.level] ||
+        (isTwoRoundComp(jdg.competitionId) ? (state.schedules['comp-3__' + jdg.level] || state.schedules['comp-4__' + jdg.level]) : null) ||
+        { venue: 'กำหนดในวันงาน', timeRange: '08.30 น. เป็นต้นไป' };
       const bgFallback = 'background:linear-gradient(160deg,#eff6ff 0%,#dbeafe 50%,#f0fdf4 100%);';
       const bgImgHtml = bgUrl
         ? '<img src="' + esc(bgUrl) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:0;pointer-events:none;" />'
@@ -3001,10 +3043,10 @@
       const boxMetrics = getCardDetailsBoxMetrics(
         [
           'ตำแหน่ง: ' + (jdg.position || ''),
-          'กิจกรรมที่ตัดสิน: ' + (comp ? comp.name : '-'),
+          'กิจกรรมที่ตัดสิน: ' + displayCompName,
           'ระดับชั้น: ' + (jdg.level || ''),
           'สถานที่: ' + (sched.venue || ''),
-          'วันที่: 17 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+          'วันที่: 18 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
         ],
         Boolean(qrDataUrl)
       );
@@ -3028,10 +3070,10 @@
             '</div>' +
             '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.88);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
               '<div><strong style="color:#0c4a6e;">ตำแหน่ง:</strong> ' + esc(jdg.position) + '</div>' +
-              '<div><strong style="color:#0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
+              '<div><strong style="color:#0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ' + esc(displayCompName) + '</div>' +
               '<div><strong style="color:#0c4a6e;">ระดับชั้น:</strong> ' + esc(jdg.level) + '</div>' +
               '<div><strong style="color:#0c4a6e;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-              '<div><strong style="color:#0c4a6e;">วันที่:</strong> 17 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#0c4a6e;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
+              '<div><strong style="color:#0c4a6e;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#0c4a6e;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
             '</div>' +
           '</div>' +
           (qrDataUrl
@@ -3047,6 +3089,61 @@
     });
     const is4 = layoutMode === '4-up';
     openPreview('บัตรประจำตัวกรรมการตัดสิน (' + (is4 ? '4 ใบ / 1 แผ่น A4 แนวตั้ง ขอบ 1.5 ซม.' : '1 ใบ / 1 หน้า 10.5×14.85 ซม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '105mm 148.5mm');
+  }
+
+  function printOrganizingCommitteeCards(targetMembers, layoutMode) {
+    if (!targetMembers || targetMembers.length === 0) {
+      showToast('ไม่พบข้อมูลบัตรกรรมการจัดงาน', 'error');
+      return;
+    }
+    const bgUrl = safeImg(state.backgrounds.organizerCardBgUrl);
+    const logoUrl = safeImg(state.backgrounds.cardLogoUrl);
+    const logoImgHtml = logoUrl
+      ? '<img src="' + esc(logoUrl) + '" alt="ตราสัญลักษณ์" style="display:block;height:11mm;max-width:32mm;width:auto;object-fit:contain;margin:0 auto 1px;" />'
+      : '';
+    const cards = targetMembers.map(function (mem) {
+      const bgFallback = 'background:linear-gradient(160deg,#ecfdf5 0%,#ccfbf1 50%,#f0fdfa 100%);';
+      const bgImgHtml = bgUrl
+        ? '<img src="' + esc(bgUrl) + '" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center;z-index:0;pointer-events:none;" />'
+        : '';
+      const photo = safeImg(mem.photoUrl);
+      const lines = ['ตำแหน่ง: ' + (mem.position || 'กรรมการจัดงาน')];
+      if (mem.duty) lines.push('ฝ่าย/หน้าที่: ' + mem.duty);
+      lines.push('สถานที่: วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
+      lines.push('วันที่: 18 กุมภาพันธ์ 2570');
+      const boxMetrics = getCardDetailsBoxMetrics(lines, false);
+      return (
+        '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:3.5mm 4.5mm;display:flex;flex-direction:column;gap:2px;position:relative;overflow:hidden;">' +
+          bgImgHtml +
+          '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;gap:2.5px;text-align:center;padding:1px 2px;flex-shrink:0;">' +
+            logoImgHtml +
+            '<div style="font-size:15.5px;font-weight:800;color:#115e59;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการจัดงาน</div>' +
+            '<div style="font-size:11px;font-weight:800;color:#0f766e;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
+            '<div style="font-size:11px;font-weight:800;color:#0d9488;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+          '</div>' +
+          '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;">' +
+            '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
+              '<div style="display:flex;justify-content:center;flex-shrink:0;">' +
+                '<div style="width:36mm;height:43mm;border-radius:9px;border:2px solid rgba(255,255,255,0.95);box-shadow:0 2px 8px rgba(15,23,42,0.12);background:rgba(255,255,255,0.82);display:flex;align-items:center;justify-content:center;overflow:hidden;">' +
+                  (photo ? '<img src="' + esc(photo) + '" style="width:100%;height:100%;object-fit:cover;object-position:center top;" />' : '<span style="font-size:10.5px;color:#64748b;text-align:center;">รูปภาพกรรมการ</span>') +
+                '</div>' +
+              '</div>' +
+              '<div style="align-self:center;font-size:13.5px;font-weight:700;color:#ffffff;background:linear-gradient(135deg,#0d9488 0%,#0f766e 100%);border:none;border-radius:8px;padding:2.5px 14px;text-align:center;line-height:1.25;max-width:100%;flex-shrink:0;">' + esc(mem.name) + '</div>' +
+              (mem.organization ? '<div style="font-size:10.8px;font-weight:800;color:#115e59;line-height:1.28;text-align:center;max-width:96%;word-break:break-word;paint-order:stroke fill;-webkit-text-stroke:2.4px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;flex-shrink:0;">' + esc(mem.organization) + '</div>' : '') +
+            '</div>' +
+            '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.90);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
+              '<div><strong style="color:#115e59;">ตำแหน่ง:</strong> ' + esc(mem.position || 'กรรมการจัดงาน') + '</div>' +
+              (mem.duty ? '<div><strong style="color:#115e59;">ฝ่าย/หน้าที่:</strong> ' + esc(mem.duty) + '</div>' : '') +
+              '<div><strong style="color:#115e59;">สถานที่:</strong> วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์</div>' +
+              '<div><strong style="color:#115e59;">วันที่:</strong> 18 กุมภาพันธ์ 2570</div>' +
+            '</div>' +
+          '</div>' +
+          '<div style="position:relative;z-index:1;text-align:center;font-size:9.8px;font-weight:800;color:#115e59;line-height:1.38;padding-top:2px;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;flex-shrink:0;">คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14</div>' +
+        '</div>'
+      );
+    });
+    const is4 = layoutMode === '4-up';
+    openPreview('บัตรประจำตัวกรรมการจัดงาน (' + (is4 ? '4 ใบ / 1 แผ่น A4 แนวตั้ง ขอบ 1.5 ซม.' : '1 ใบ / 1 หน้า 10.5×14.85 ซม.') + ')', P.buildCardSheetsHtml(cards, layoutMode), is4 ? 'A4 portrait' : '105mm 148.5mm');
   }
 
   function printCertificates(certsList, docTitle) {
@@ -3090,12 +3187,14 @@
           : (num.indexOf('.คฝ.') !== -1 || num.indexOf('_คฝ_') !== -1) ? 'coach'
           : (num.indexOf('.ผอ.') !== -1 || num.indexOf('_ผอ_') !== -1) ? 'director'
           : (num.indexOf('.รร.') !== -1 || num.indexOf('_รร_') !== -1) ? 'school'
+          : (num.indexOf('.กจ.') !== -1 || num.indexOf('_กจ_') !== -1) ? 'organizer'
           : 'judge'
       );
       if (inferred === 'student') return { line1: '#1e3a8a', line2: '#1e40af', line3: '#0f172a', num: '#0f172a' };
       if (inferred === 'coach') return { line1: '#1e293b', line2: '#334155', line3: '#0f172a', num: '#0f172a' };
       if (inferred === 'director') return { line1: '#581c87', line2: '#6b21a8', line3: '#1e293b', num: '#0f172a' };
       if (inferred === 'school') return { line1: '#78350f', line2: '#92400e', line3: '#1e293b', num: '#0f172a' };
+      if (inferred === 'organizer') return { line1: '#115e59', line2: '#0f766e', line3: '#0f172a', num: '#0f172a' };
       return { line1: '#881337', line2: '#9f1239', line3: '#0f172a', num: '#0f172a' };
     }
 
@@ -3699,7 +3798,7 @@
           sheets.push('<div class="page-break" style="width:210mm;min-height:297mm;background:#fff;padding:24px;"><div style="text-align:center;border-bottom:2px solid #059669;padding-bottom:10px;margin-bottom:14px;"><h2 style="margin:0;">แบบลงทะเบียนผู้เข้าแข่งขัน (ใบเซ็นชื่อ)</h2><div style="font-size:14px;font-weight:700;">' + esc(comp.name) + ' • ' + esc(lvl) + '</div><div style="font-size:12px;color:#475569;">สถานที่: ' + esc(sched.venue) + ' | เวลา: ' + esc(sched.timeRange) + drawNoteHtml + '</div></div><table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:#d1fae5;"><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">' + (drawRecord ? 'ลำดับแข่งขัน' : 'ที่') + '</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">โรงเรียน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">รายชื่อผู้เข้าแข่งขัน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:left;">ครูผู้ฝึกสอน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">QR เช็กอิน</th><th style="padding:8px;border:1px solid #cbd5e1;text-align:center;">ลงลายมือชื่อ</th></tr></thead><tbody>' + rows + '</tbody></table></div>');
         } else if (mode === 'combined-judge') {
           const levelJudges = state.judges.filter(function (j) {
-            return j.competitionId === comp.id && String(j.level || '').trim() === lvl.trim();
+            return isSameJudgePanelComp(j.competitionId, comp.id) && String(j.level || '').trim() === lvl.trim();
           });
           const isDharmaQuiz = comp.id === 'comp-7';
           const scoreJudges = levelJudges;
@@ -3916,7 +4015,7 @@
     if (!jdg || !isChairmanJudgePosition(jdg.position)) {
       return { hasTop5Tie: false, groups: [], tiedByRegId: {}, signature: '' };
     }
-    const ranked = buildCompetitionRankedList(jdg.competitionId, jdg.level);
+    const ranked = buildCompetitionRankedList(getEffectiveJudgeCompId(jdg), jdg.level);
     return detectTop5Ties(ranked);
   }
 
@@ -4603,7 +4702,9 @@
               ? 'summary'
               : (state.adminCompManageTab === 'dharma-omr'
                 ? 'dharma-omr'
-                : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets')));
+                : (state.adminCompManageTab === 'organizing-committee'
+                  ? 'organizing-committee'
+                  : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets'))));
           subHtml = '<div class="nav-sublist">' +
             COMP_MANAGE_SUBMENUS.map(function (sub) {
               const subAct = state.activeMenu === 'admin-competition-manage' && activeCompSub === sub.id ? ' active' : '';
@@ -6197,7 +6298,7 @@
       const autoCertNumber = P.formatCertNumber(cfg.codes.judge || 'กต', seqNum, cfg);
       const overrideNum = cfg.overrides && cfg.overrides[registryKey];
       const posText = jdg.position || 'กรรมการตัดสิน';
-      const actText = comp ? comp.name : '';
+      const actText = getJudgePanelCompLabel(jdg.competitionId, comp ? comp.name : '');
       const isUnl = jdg.competitionId === 'comp-10' || jdg.level === 'ไม่จำกัดระดับ';
       const lvlText = !isUnl && jdg.level ? 'ระดับ' + jdg.level : '';
       return {
@@ -7368,7 +7469,7 @@
       name: j.name || '',
       phone: j.phone || '',
       position: j.position || 'กรรมการตัดสิน',
-      competitionId: j.competitionId || (state.competitions[0] ? state.competitions[0].id : ''),
+      competitionId: (j.competitionId === 'comp-4' ? 'comp-3' : j.competitionId) || (state.competitions[0] ? state.competitions[0].id : ''),
       level: j.level || '',
       schoolId: j.schoolId || '',
       photoUrl: initialPhotoUrl,
@@ -7400,7 +7501,7 @@
                     '<option value="กรรมการตัดสิน"' + (draft.position !== 'ประธานกรรมการตัดสิน' ? ' selected' : '') + '>กรรมการตัดสิน</option>' +
                   '</select></div>' +
                   '<div><label class="field-label">กิจกรรมที่รับผิดชอบ</label><select class="select" id="mJdgComp">' +
-                    state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (draft.competitionId === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') +
+                    state.competitions.filter(function (c) { return c.id !== 'comp-4'; }).map(function (c) { return '<option value="' + esc(c.id) + '"' + ((draft.competitionId === 'comp-4' ? 'comp-3' : draft.competitionId) === c.id ? ' selected' : '') + '>' + esc(getJudgePanelSelectLabel(c)) + '</option>'; }).join('') +
                   '</select></div>' +
                   '<div><label class="field-label">ระดับชั้น</label><select class="select" id="mJdgLvl">' +
                     cObj.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (draft.level === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') +
@@ -8607,7 +8708,7 @@
           void startCamera();
         }
       } else {
-        const comp = getComp(matchedJudge.competitionId);
+        const compLabel = getJudgePanelCompLabel(matchedJudge.competitionId);
         const photo = safeImg(matchedJudge.photoUrl);
         bodyEl.innerHTML =
           '<form id="judgeQrPinForm" class="stack">' +
@@ -8618,7 +8719,7 @@
               '<div style="min-width:0;">' +
                 '<div style="font-size:16px;font-weight:800;color:#0f172a;">' + esc(matchedJudge.name) + '</div>' +
                 '<div style="font-size:12.5px;font-weight:700;color:#4338ca;margin-top:2px;">' + esc(matchedJudge.position || 'กรรมการตัดสิน') + '</div>' +
-                '<div style="font-size:12px;color:#475569;margin-top:2px;">' + esc(comp ? comp.name : matchedJudge.competitionId) + (matchedJudge.level ? ' • ' + esc(matchedJudge.level) : '') + '</div>' +
+                '<div style="font-size:12px;color:#475569;margin-top:2px;">' + esc(compLabel || matchedJudge.competitionId) + (matchedJudge.level ? ' • ' + esc(matchedJudge.level) : '') + '</div>' +
               '</div>' +
             '</div>' +
             '<div>' +
@@ -8741,7 +8842,7 @@
             '<div class="card-compact" style="background:#f8fafc;text-align:center;">' +
               '<div style="font-weight:800;font-size:15px;color:#0f172a;">' + esc(jdg.name) + '</div>' +
               '<div style="font-size:12.5px;font-weight:700;color:#4338ca;margin-top:2px;">' + esc(jdg.position || 'กรรมการตัดสิน') + '</div>' +
-              '<div style="font-size:12px;color:#475569;margin-top:2px;">' + esc(comp ? comp.name : '-') + ' • ' + esc(jdg.level || '') + '</div>' +
+              '<div style="font-size:12px;color:#475569;margin-top:2px;">' + esc(getJudgePanelCompLabel(jdg.competitionId, comp ? comp.name : '-')) + ' • ' + esc(jdg.level || '') + '</div>' +
             '</div>' +
             (qrPng
               ? '<div style="display:flex;flex-direction:column;align-items:center;gap:8px;">' +
@@ -9515,7 +9616,9 @@
         ? 'summary'
         : (state.adminCompManageTab === 'dharma-omr'
           ? 'dharma-omr'
-          : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets')));
+          : (state.adminCompManageTab === 'organizing-committee'
+            ? 'organizing-committee'
+            : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets'))));
     const rawCompRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && (state.adminCompManageLevel === 'ทั้งหมด' || r.level === state.adminCompManageLevel);
     });
@@ -10062,7 +10165,7 @@
         const autoCertNumber = P.formatCertNumber(cfg.codes.judge || 'กต', seqNum, cfg);
         const overrideNum = cfg.overrides && cfg.overrides[registryKey];
         const compObj = getComp(jdg.competitionId);
-        const actText = compObj ? compObj.name : '';
+        const actText = getJudgePanelCompLabel(jdg.competitionId, compObj ? compObj.name : '');
         const posText = jdg.position || 'กรรมการตัดสิน';
         const isUnl = jdg.competitionId === 'comp-10' || jdg.level === 'ไม่จำกัดระดับ';
         const lvlText = !isUnl && jdg.level ? ('ระดับ' + jdg.level) : '';
@@ -10087,12 +10190,44 @@
         });
       });
 
+      const orgListReg = Array.isArray(state.organizingCommittee) ? state.organizingCommittee : [];
+      const orgStartSeqReg = Math.max(1, Number((cfg.startSeq && cfg.startSeq.organizer) || 1));
+      const orgCodeReg = (cfg.codes && cfg.codes.organizer) || 'กจ';
+      orgListReg.forEach(function (mem, idx) {
+        const seqNum = orgStartSeqReg + idx;
+        const registryKey = 'organizer::' + mem.id;
+        const autoCertNumber = formatCertNumber(orgCodeReg, seqNum, cfg);
+        const overrideNum = cfg.overrides && cfg.overrides[registryKey];
+        const posText = mem.position || 'กรรมการจัดงาน';
+        const dutyText = mem.duty ? ('ฝ่าย' + String(mem.duty).replace(/^ฝ่าย/, '')) : '';
+        allRegistryEntries.push({
+          registryKey: registryKey,
+          certNumber: overrideNum || autoCertNumber,
+          autoCertNumber: autoCertNumber,
+          isOverridden: Boolean(overrideNum),
+          certType: 'organizer',
+          recipientTypeLabel: 'กรรมการจัดงาน',
+          recipientName: mem.name,
+          schoolId: '',
+          schoolName: mem.organization || '',
+          competitionId: '',
+          roleLabel: posText,
+          activityName: dutyText || 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+          levelName: '',
+          fitSingleLine: true,
+          line1Name: mem.name,
+          line2Position: mem.organization ? mem.organization : (dutyText ? ('เป็น' + posText + '  ' + dutyText) : ('เป็น' + posText)),
+          line3Activity: mem.organization ? (dutyText ? ('เป็น' + posText + '  ' + dutyText) : ('เป็น' + posText)) : 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+        });
+      });
+
       const certCats = [
         { key: 'student', label: 'ผู้เข้าแข่งขัน', color: '#1e3a8a', bg: '#eff6ff', border: '#bfdbfe' },
         { key: 'coach', label: 'ครูผู้ฝึกสอน', color: '#1e293b', bg: '#f1f5f9', border: '#cbd5e1' },
         { key: 'director', label: 'ผู้อำนวยการ', color: '#581c87', bg: '#faf5ff', border: '#e9d5ff' },
         { key: 'school', label: 'โรงเรียน', color: '#78350f', bg: '#fffbeb', border: '#fde68a' },
         { key: 'judge', label: 'กรรมการตัดสิน', color: '#881337', bg: '#fff1f2', border: '#fecdd3' },
+        { key: 'organizer', label: 'กรรมการจัดงาน', color: '#115e59', bg: '#f0fdfa', border: '#99f6e4' },
       ];
 
       const catStats = certCats.map(function (cm) {
@@ -10227,6 +10362,147 @@
           '<div class="table-wrap"><table class="data-table"><thead><tr><th>หัวข้อเกณฑ์</th><th style="text-align:center;">คะแนนเต็ม</th><th>จัดการ</th></tr></thead><tbody>' + (critRows || '<tr><td colspan="3" style="text-align:center;padding:18px;">ไม่มีเกณฑ์ย่อย</td></tr>') + '</tbody></table></div>' +
         '</div>';
     }
+    if (activeTab === 'organizing-committee') {
+      const cfg = mergeClientCertConfig(state.certNumberConfig);
+      const orgStartSeq = Math.max(1, Number((cfg.startSeq && cfg.startSeq.organizer) || 1));
+      const orgCode = (cfg.codes && cfg.codes.organizer) || 'กจ';
+      const allOrg = Array.isArray(state.organizingCommittee) ? state.organizingCommittee : [];
+      const buildOrgCert = function (mem) {
+        const gIdx = allOrg.findIndex(function (it) { return it.id === mem.id; });
+        const seqNum = orgStartSeq + (gIdx >= 0 ? gIdx : 0);
+        const registryKey = 'organizer::' + mem.id;
+        const autoCertNumber = formatCertNumber(orgCode, seqNum, cfg);
+        const overrideNum = cfg.overrides && cfg.overrides[registryKey];
+        const posText = mem.position || 'กรรมการจัดงาน';
+        const dutyText = mem.duty ? ('ฝ่าย' + String(mem.duty).replace(/^ฝ่าย/, '')) : '';
+        return {
+          registryKey: registryKey,
+          certNumber: overrideNum || autoCertNumber,
+          autoCertNumber: autoCertNumber,
+          isOverridden: Boolean(overrideNum),
+          certType: 'organizer',
+          recipientTypeLabel: 'กรรมการจัดงาน',
+          recipientName: mem.name,
+          schoolName: mem.organization || '',
+          roleLabel: posText,
+          activityName: dutyText || 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+          levelName: '',
+          fitSingleLine: true,
+          line1Name: mem.name,
+          line2Position: mem.organization ? mem.organization : (dutyText ? ('เป็น' + posText + '  ' + dutyText) : ('เป็น' + posText)),
+          line3Activity: mem.organization ? (dutyText ? ('เป็น' + posText + '  ' + dutyText) : ('เป็น' + posText)) : 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+        };
+      };
+      const q = String(state.orgCommitteeSearch || '').trim().toLowerCase();
+      const filteredOrg = q
+        ? allOrg.filter(function (m) {
+            return [m.name, m.position, m.duty, m.organization, m.phone].join(' ').toLowerCase().indexOf(q) !== -1;
+          })
+        : allOrg;
+      const orgRows = filteredOrg.map(function (m, idx) {
+        const cItem = buildOrgCert(m);
+        const ph = safeImg(m.photoUrl);
+        return '<tr>' +
+          '<td style="text-align:center;">' + (idx + 1) + '</td>' +
+          '<td style="text-align:center;"><div style="width:38px;height:46px;border-radius:8px;overflow:hidden;border:1px solid #cbd5e1;background:#f1f5f9;margin:0 auto;display:flex;align-items:center;justify-content:center;">' +
+            (ph ? '<img src="' + esc(ph) + '" style="width:100%;height:100%;object-fit:cover;object-position:top;" />' : '👤') +
+          '</div></td>' +
+          '<td style="white-space:nowrap;font-family:monospace;font-size:12px;">' + esc(cItem.certNumber) + '</td>' +
+          '<td style="font-weight:700;white-space:nowrap;">' + esc(m.name) + '</td>' +
+          '<td style="white-space:nowrap;">' + esc(m.position || 'กรรมการจัดงาน') + '</td>' +
+          '<td>' + esc(m.duty || '-') + '</td>' +
+          '<td>' + esc(m.organization || '-') + '</td>' +
+          '<td style="white-space:nowrap;font-size:12px;">' + esc(m.phone || '-') + '</td>' +
+          '<td style="text-align:right;white-space:nowrap;">' +
+            '<div style="display:inline-flex;gap:6px;align-items:center;">' +
+              '<button type="button" class="btn btn-sm" style="background:#f0fdfa;color:#115e59;border:1px solid #99f6e4;" data-org-card="' + esc(m.id) + '">🪪 บัตร</button>' +
+              '<button type="button" class="btn btn-sm" style="background:#fffbeb;color:#92400e;border:1px solid #fde68a;" data-org-cert="' + esc(m.id) + '">🏅 เกียรติบัตร</button>' +
+              '<button type="button" class="btn btn-outline btn-sm" data-org-edit="' + esc(m.id) + '">แก้ไข</button>' +
+              '<button type="button" class="btn btn-sm" style="background:#fff1f2;color:#be123c;border:1px solid #fecdd3;" data-org-del="' + esc(m.id) + '">ลบ</button>' +
+            '</div>' +
+          '</td>' +
+        '</tr>';
+      }).join('');
+      const modalForm = state.orgCommitteeModalOpen
+        ? '<div class="modal-backdrop" id="orgModalBackdrop" style="position:fixed;inset:0;z-index:100;background:rgba(15,23,42,.5);display:flex;align-items:center;justify-content:center;padding:16px;">' +
+            '<div class="card" style="width:100%;max-width:520px;padding:0;overflow:hidden;">' +
+              '<div style="padding:14px 18px;background:#f0fdfa;border-bottom:1px solid #ccfbf1;display:flex;justify-content:space-between;align-items:center;">' +
+                '<strong style="color:#115e59;">🪪 ' + (state.orgCommitteeForm.id ? 'แก้ไขข้อมูลกรรมการจัดงาน' : 'เพิ่มกรรมการจัดงาน') + '</strong>' +
+                '<button type="button" class="btn btn-outline btn-sm" id="btnOrgModalClose">✕</button>' +
+              '</div>' +
+              '<form id="orgCommitteeForm" style="padding:18px;display:flex;flex-direction:column;gap:12px;">' +
+                '<div style="display:flex;gap:14px;align-items:flex-start;">' +
+                  '<div style="width:88px;height:106px;border-radius:10px;border:1px solid #cbd5e1;background:#f8fafc;overflow:hidden;display:flex;align-items:center;justify-content:center;flex-shrink:0;">' +
+                    (state.orgCommitteeForm.photoUrl ? '<img src="' + esc(safeImg(state.orgCommitteeForm.photoUrl)) + '" style="width:100%;height:100%;object-fit:cover;object-position:top;" />' : '<span style="font-size:11px;color:#94a3b8;">ไม่มีรูป</span>') +
+                  '</div>' +
+                  '<div style="display:flex;flex-direction:column;gap:6px;flex:1;">' +
+                    '<label class="field-label">รูปติดบัตรประจำตัว (ไม่บังคับ)</label>' +
+                    '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+                      '<label class="btn btn-sm" style="background:#f0fdfa;color:#115e59;border:1px solid #99f6e4;cursor:pointer;">อัปโหลดรูปภาพ<input type="file" accept="image/*" id="orgPhotoInp" style="display:none;" /></label>' +
+                      (state.orgCommitteeForm.photoUrl ? '<button type="button" class="btn btn-sm" style="background:#fff1f2;color:#be123c;border:1px solid #fecdd3;" id="btnOrgRemovePhoto">ลบรูป</button>' : '') +
+                    '</div>' +
+                    '<span style="font-size:11px;color:#64748b;">แนะนำภาพแนวตั้งหน้าตรง ระบบจะย่อขนาดอัตโนมัติ</span>' +
+                  '</div>' +
+                '</div>' +
+                '<div><label class="field-label">ชื่อ-นามสกุล *</label><input type="text" class="input" id="orgNameInp" value="' + esc(state.orgCommitteeForm.name) + '" placeholder="เช่น นายสมชาย ใจดี" required /></div>' +
+                '<div class="grid-2">' +
+                  '<div><label class="field-label">ตำแหน่งในคณะกรรมการ</label><input type="text" class="input" id="orgPosInp" value="' + esc(state.orgCommitteeForm.position) + '" placeholder="เช่น ประธานกรรมการ, กรรมการ" /></div>' +
+                  '<div><label class="field-label">โทรศัพท์ (ไม่บังคับ)</label><input type="text" class="input" id="orgPhoneInp" value="' + esc(state.orgCommitteeForm.phone) + '" placeholder="เช่น 08x-xxx-xxxx" /></div>' +
+                '</div>' +
+                '<div><label class="field-label">ฝ่าย / หน้าที่ความรับผิดชอบ</label><input type="text" class="input" id="orgDutyInp" value="' + esc(state.orgCommitteeForm.duty) + '" placeholder="เช่น ฝ่ายพิธีการ, ฝ่ายสถานที่, ฝ่ายลงทะเบียน" /></div>' +
+                '<div><label class="field-label">ตำแหน่ง / หน่วยงาน (แสดงบนบัตรและเกียรติบัตร)</label><input type="text" class="input" id="orgSchoolInp" value="' + esc(state.orgCommitteeForm.organization) + '" placeholder="เช่น วัดหนองบัว / โรงเรียนบ้านหนองบัว" /></div>' +
+                '<div style="display:flex;justify-content:flex-end;gap:8px;padding-top:10px;border-top:1px solid #e2e8f0;">' +
+                  '<button type="button" class="btn btn-outline" id="btnOrgCancel">ยกเลิก</button>' +
+                  '<button type="submit" class="btn btn-primary" style="background:#0f766e;"' + (state.orgCommitteeSaving ? ' disabled' : '') + '>' + (state.orgCommitteeSaving ? 'กำลังบันทึก...' : 'บันทึกข้อมูล') + '</button>' +
+                '</div>' +
+              '</form>' +
+            '</div>' +
+          '</div>'
+        : '';
+      const delModal = state.orgCommitteeDeleteTarget
+        ? '<div style="position:fixed;inset:0;z-index:105;background:rgba(15,23,42,.5);display:flex;align-items:center;justify-content:center;padding:16px;">' +
+            '<div class="card" style="width:100%;max-width:380px;display:flex;flex-direction:column;gap:12px;">' +
+              '<strong style="font-size:15px;">ยืนยันลบรายชื่อกรรมการจัดงาน</strong>' +
+              '<p style="margin:0;font-size:13px;color:#475569;">ต้องการลบ <strong>' + esc(state.orgCommitteeDeleteTarget.name) + '</strong> ออกจากทะเบียนกรรมการจัดงานหรือไม่?</p>' +
+              '<div style="display:flex;justify-content:flex-end;gap:8px;padding-top:8px;border-top:1px solid #e2e8f0;">' +
+                '<button type="button" class="btn btn-outline btn-sm" id="btnOrgDelCancel">ยกเลิก</button>' +
+                '<button type="button" class="btn btn-sm" style="background:#e11d48;color:#fff;" id="btnOrgDelConfirm">ยืนยันลบ</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>'
+        : '';
+      tabBodyHtml =
+        '<div class="card stack">' +
+          '<div class="row-between" style="flex-wrap:wrap;gap:12px;">' +
+            '<div>' +
+              '<div style="display:inline-block;padding:2px 8px;border-radius:6px;background:#f0fdfa;color:#115e59;border:1px solid #99f6e4;font-size:11px;font-weight:700;margin-bottom:4px;">รหัสทะเบียนเกียรติบัตร: ' + esc(orgCode) + '</div>' +
+              '<h3 style="margin:0;">รายชื่อ พิมพ์บัตรประจำตัว และเกียรติบัตรกรรมการจัดงาน</h3>' +
+              '<p style="margin:4px 0 0;font-size:12.5px;color:#64748b;">จัดการรายชื่อคณะกรรมการจัดงาน แยกจากกรรมการตัดสิน เพื่อพิมพ์บัตรประจำตัวและเกียรติบัตร (A4 แนวนอน) ได้ทันที</p>' +
+            '</div>' +
+            '<div class="row-wrap" style="gap:8px;">' +
+              '<button type="button" class="btn btn-success" id="btnOrgPrintAllCards"' + (filteredOrg.length === 0 ? ' disabled' : '') + '>🖨 พิมพ์บัตรทั้งหมด (' + filteredOrg.length + ')</button>' +
+              '<button type="button" class="btn btn-warning" id="btnOrgPrintAllCerts"' + (filteredOrg.length === 0 ? ' disabled' : '') + '>🏅 พิมพ์เกียรติบัตรทั้งหมด (' + filteredOrg.length + ')</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="row-between" style="flex-wrap:wrap;gap:10px;padding-top:10px;border-top:1px solid #e2e8f0;">' +
+            '<input type="text" class="input" style="max-width:340px;" id="orgSearchInp" value="' + esc(state.orgCommitteeSearch) + '" placeholder="ค้นหาชื่อ, ตำแหน่ง, ฝ่าย/หน้าที่, สังกัด..." />' +
+            '<div style="display:flex;align-items:center;gap:8px;font-size:12px;">' +
+              '<span style="font-weight:700;color:#475569;">รูปแบบพิมพ์บัตร:</span>' +
+              '<button type="button" class="btn btn-sm ' + (state.cardPrintLayout === '4-up' ? 'btn-primary' : 'btn-outline') + '" id="btnOrgLayout4">4 ใบ / A4</button>' +
+              '<button type="button" class="btn btn-sm ' + (state.cardPrintLayout === '1-up' ? 'btn-primary' : 'btn-outline') + '" id="btnOrgLayout1">1 ใบ / หน้า</button>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="card">' +
+          '<div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:10px;">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><strong>ทะเบียนรายชื่อกรรมการจัดงาน</strong><span class="badge" style="background:#f0fdfa;color:#115e59;border:1px solid #99f6e4;">ทั้งหมด ' + filteredOrg.length + ' ท่าน</span></div>' +
+            '<button type="button" class="btn btn-primary btn-sm" style="background:#0f766e;" id="btnOrgAdd">+ เพิ่มกรรมการจัดงาน</button>' +
+          '</div>' +
+          '<div class="table-wrap"><table class="data-table"><thead><tr><th style="text-align:center;">#</th><th style="text-align:center;">รูป</th><th>เลขที่เกียรติบัตร</th><th>ชื่อ-นามสกุล</th><th>ตำแหน่ง</th><th>ฝ่าย / หน้าที่</th><th>สังกัด</th><th>โทรศัพท์</th><th style="text-align:right;">จัดการ / พิมพ์</th></tr></thead><tbody>' +
+            (orgRows || '<tr><td colspan="9" style="text-align:center;padding:24px;color:#64748b;">' + (allOrg.length === 0 ? 'ยังไม่มีรายชื่อกรรมการจัดงาน กดปุ่ม "+ เพิ่มกรรมการจัดงาน" เพื่อเริ่มต้น' : 'ไม่พบรายชื่อที่ตรงกับคำค้นหา') + '</td></tr>') +
+          '</tbody></table></div>' +
+        '</div>' + modalForm + delModal;
+    }
 
     const activeCompSubMeta = COMP_MANAGE_SUBMENUS.find(function (s) { return s.id === activeTab; }) || COMP_MANAGE_SUBMENUS[0];
     main.innerHTML =
@@ -10252,6 +10528,182 @@
       document.getElementById('btnPrintRegSheet').onclick = function () { printAdminSheet('register', state.adminCompManageId, state.adminCompManageLevel); };
       document.getElementById('btnPrintScoreSheet').onclick = function () { printAdminSheet('score', state.adminCompManageId, state.adminCompManageLevel); };
       document.getElementById('btnPrintCombinedJudgeSheet').onclick = function () { printAdminSheet('combined-judge', state.adminCompManageId, state.adminCompManageLevel); };
+    }
+    if (activeTab === 'organizing-committee') {
+      const cfg = mergeClientCertConfig(state.certNumberConfig);
+      const orgStartSeq = Math.max(1, Number((cfg.startSeq && cfg.startSeq.organizer) || 1));
+      const orgCode = (cfg.codes && cfg.codes.organizer) || 'กจ';
+      const allOrg = Array.isArray(state.organizingCommittee) ? state.organizingCommittee : [];
+      const buildOrgCert = function (mem) {
+        const gIdx = allOrg.findIndex(function (it) { return it.id === mem.id; });
+        const seqNum = orgStartSeq + (gIdx >= 0 ? gIdx : 0);
+        const registryKey = 'organizer::' + mem.id;
+        const autoCertNumber = formatCertNumber(orgCode, seqNum, cfg);
+        const overrideNum = cfg.overrides && cfg.overrides[registryKey];
+        const posText = mem.position || 'กรรมการจัดงาน';
+        const dutyText = mem.duty ? ('ฝ่าย' + String(mem.duty).replace(/^ฝ่าย/, '')) : '';
+        return {
+          registryKey: registryKey,
+          certNumber: overrideNum || autoCertNumber,
+          autoCertNumber: autoCertNumber,
+          isOverridden: Boolean(overrideNum),
+          certType: 'organizer',
+          recipientTypeLabel: 'กรรมการจัดงาน',
+          recipientName: mem.name,
+          schoolName: mem.organization || '',
+          roleLabel: posText,
+          activityName: dutyText || 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+          levelName: '',
+          fitSingleLine: true,
+          line1Name: mem.name,
+          line2Position: mem.organization ? mem.organization : (dutyText ? ('เป็น' + posText + '  ' + dutyText) : ('เป็น' + posText)),
+          line3Activity: mem.organization ? (dutyText ? ('เป็น' + posText + '  ' + dutyText) : ('เป็น' + posText)) : 'งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา วันมาฆบูชา ครั้งที่ 14',
+        };
+      };
+      const q = String(state.orgCommitteeSearch || '').trim().toLowerCase();
+      const filteredOrg = q
+        ? allOrg.filter(function (m) {
+            return [m.name, m.position, m.duty, m.organization, m.phone].join(' ').toLowerCase().indexOf(q) !== -1;
+          })
+        : allOrg;
+      if (document.getElementById('btnOrgAdd')) {
+        document.getElementById('btnOrgAdd').onclick = function () {
+          state.orgCommitteeForm = { id: null, name: '', position: 'กรรมการจัดงาน', duty: '', organization: '', phone: '', photoUrl: '' };
+          state.orgCommitteeModalOpen = true;
+          renderAdminCompManage(main);
+        };
+      }
+      if (document.getElementById('btnOrgLayout4')) {
+        document.getElementById('btnOrgLayout4').onclick = function () { state.cardPrintLayout = '4-up'; renderAdminCompManage(main); };
+      }
+      if (document.getElementById('btnOrgLayout1')) {
+        document.getElementById('btnOrgLayout1').onclick = function () { state.cardPrintLayout = '1-up'; renderAdminCompManage(main); };
+      }
+      if (document.getElementById('btnOrgPrintAllCards')) {
+        document.getElementById('btnOrgPrintAllCards').onclick = function () { printOrganizingCommitteeCards(filteredOrg, state.cardPrintLayout); };
+      }
+      if (document.getElementById('btnOrgPrintAllCerts')) {
+        document.getElementById('btnOrgPrintAllCerts').onclick = function () { printCertificates(filteredOrg.map(buildOrgCert), 'เกียรติบัตรกรรมการจัดงาน (A4 แนวนอน)'); };
+      }
+      if (document.getElementById('orgSearchInp')) {
+        document.getElementById('orgSearchInp').oninput = function (e) {
+          const val = e.target.value;
+          const pos = e.target.selectionStart || val.length;
+          state.orgCommitteeSearch = val;
+          renderAdminCompManage(main);
+          const inp = document.getElementById('orgSearchInp');
+          if (inp) { inp.focus(); try { inp.setSelectionRange(pos, pos); } catch (err) {} }
+        };
+      }
+      main.querySelectorAll('[data-org-card]').forEach(function (btn) {
+        btn.onclick = function () {
+          const found = allOrg.find(function (m) { return m.id === btn.getAttribute('data-org-card'); });
+          if (found) printOrganizingCommitteeCards([found], state.cardPrintLayout);
+        };
+      });
+      main.querySelectorAll('[data-org-cert]').forEach(function (btn) {
+        btn.onclick = function () {
+          const found = allOrg.find(function (m) { return m.id === btn.getAttribute('data-org-cert'); });
+          if (found) printCertificates([buildOrgCert(found)], 'เกียรติบัตรกรรมการจัดงาน - ' + found.name);
+        };
+      });
+      main.querySelectorAll('[data-org-edit]').forEach(function (btn) {
+        btn.onclick = function () {
+          const found = allOrg.find(function (m) { return m.id === btn.getAttribute('data-org-edit'); });
+          if (!found) return;
+          state.orgCommitteeForm = {
+            id: found.id,
+            name: found.name || '',
+            position: found.position || 'กรรมการจัดงาน',
+            duty: found.duty || '',
+            organization: found.organization || '',
+            phone: found.phone || '',
+            photoUrl: found.photoUrl || '',
+          };
+          state.orgCommitteeModalOpen = true;
+          renderAdminCompManage(main);
+        };
+      });
+      main.querySelectorAll('[data-org-del]').forEach(function (btn) {
+        btn.onclick = function () {
+          const found = allOrg.find(function (m) { return m.id === btn.getAttribute('data-org-del'); });
+          if (!found) return;
+          state.orgCommitteeDeleteTarget = found;
+          renderAdminCompManage(main);
+        };
+      });
+      if (document.getElementById('btnOrgModalClose')) {
+        document.getElementById('btnOrgModalClose').onclick = function () { state.orgCommitteeModalOpen = false; renderAdminCompManage(main); };
+      }
+      if (document.getElementById('btnOrgCancel')) {
+        document.getElementById('btnOrgCancel').onclick = function () { state.orgCommitteeModalOpen = false; renderAdminCompManage(main); };
+      }
+      if (document.getElementById('orgPhotoInp')) {
+        document.getElementById('orgPhotoInp').onchange = async function (e) {
+          const f = e.target.files && e.target.files[0];
+          if (!f) return;
+          try {
+            state.orgCommitteeForm.name = (document.getElementById('orgNameInp') || {}).value || state.orgCommitteeForm.name;
+            state.orgCommitteeForm.position = (document.getElementById('orgPosInp') || {}).value || state.orgCommitteeForm.position;
+            state.orgCommitteeForm.phone = (document.getElementById('orgPhoneInp') || {}).value || state.orgCommitteeForm.phone;
+            state.orgCommitteeForm.duty = (document.getElementById('orgDutyInp') || {}).value || state.orgCommitteeForm.duty;
+            state.orgCommitteeForm.organization = (document.getElementById('orgSchoolInp') || {}).value || state.orgCommitteeForm.organization;
+            state.orgCommitteeForm.photoUrl = await compressImageFile(f, 640, 0.82);
+            renderAdminCompManage(main);
+          } catch (err) {
+            showToast('ไม่สามารถอ่านไฟล์รูปภาพได้', 'error');
+          }
+        };
+      }
+      if (document.getElementById('btnOrgRemovePhoto')) {
+        document.getElementById('btnOrgRemovePhoto').onclick = function () {
+          state.orgCommitteeForm.photoUrl = '';
+          renderAdminCompManage(main);
+        };
+      }
+      if (document.getElementById('orgCommitteeForm')) {
+        document.getElementById('orgCommitteeForm').onsubmit = async function (e) {
+          e.preventDefault();
+          const nameVal = ((document.getElementById('orgNameInp') || {}).value || '').trim();
+          if (!nameVal) { showToast('กรุณากรอกชื่อ-นามสกุลกรรมการจัดงาน', 'error'); return; }
+          state.orgCommitteeSaving = true;
+          try {
+            const res = await apiCall('save_organizing_committee', {
+              id: state.orgCommitteeForm.id || undefined,
+              name: nameVal,
+              position: ((document.getElementById('orgPosInp') || {}).value || '').trim() || 'กรรมการจัดงาน',
+              phone: ((document.getElementById('orgPhoneInp') || {}).value || '').trim(),
+              duty: ((document.getElementById('orgDutyInp') || {}).value || '').trim(),
+              organization: ((document.getElementById('orgSchoolInp') || {}).value || '').trim(),
+              photoUrl: state.orgCommitteeForm.photoUrl || '',
+            });
+            state.orgCommitteeModalOpen = false;
+            showToast(res.message || 'บันทึกข้อมูลกรรมการจัดงานเรียบร้อยแล้ว');
+          } catch (err) {
+            showToast(err.message || 'ไม่สามารถบันทึกข้อมูลกรรมการจัดงานได้', 'error');
+          } finally {
+            state.orgCommitteeSaving = false;
+            renderAll();
+          }
+        };
+      }
+      if (document.getElementById('btnOrgDelCancel')) {
+        document.getElementById('btnOrgDelCancel').onclick = function () { state.orgCommitteeDeleteTarget = null; renderAdminCompManage(main); };
+      }
+      if (document.getElementById('btnOrgDelConfirm')) {
+        document.getElementById('btnOrgDelConfirm').onclick = async function () {
+          const target = state.orgCommitteeDeleteTarget;
+          state.orgCommitteeDeleteTarget = null;
+          if (!target) { renderAdminCompManage(main); return; }
+          try {
+            const res = await apiCall('delete_organizing_committee', { id: target.id });
+            showToast(res.message || 'ลบรายชื่อกรรมการจัดงานเรียบร้อยแล้ว');
+          } catch (err) {
+            showToast(err.message || 'ไม่สามารถลบรายชื่อได้', 'error');
+          }
+          renderAll();
+        };
+      }
     }
     if (activeTab === 'dharma-omr') {
       if (document.getElementById('dharmaManageLvlSel')) {
@@ -10524,7 +10976,7 @@
       };
       document.getElementById('btnPrintCertRegistry').onclick = function () {
         if (filteredEntries.length === 0) { showToast('ไม่มีรายการทะเบียนเลขที่เกียรติบัตรสำหรับพิมพ์', 'error'); return; }
-        const typeLabelMap = { all: 'ทุกประเภท', student: 'ผู้เข้าแข่งขัน', coach: 'ครูผู้ฝึกสอน', director: 'ผู้อำนวยการโรงเรียน', school: 'โรงเรียน', judge: 'กรรมการตัดสิน' };
+        const typeLabelMap = { all: 'ทุกประเภท', student: 'ผู้เข้าแข่งขัน', coach: 'ครูผู้ฝึกสอน', director: 'ผู้อำนวยการโรงเรียน', school: 'โรงเรียน', judge: 'กรรมการตัดสิน', organizer: 'กรรมการจัดงาน' };
         const tLabel = typeLabelMap[state.certRegistryTypeFilter] || 'ทุกประเภท';
         const rowsHtml = filteredEntries.map(function (it, idx) {
           return '<tr>' +
@@ -10600,7 +11052,7 @@
     const isApproved = Boolean(currentMeta.approved);
 
     const assignedJudges = state.judges.filter(function (j) {
-      return j.competitionId === comp.id && String(j.level || '').trim() === resolvedLevel.trim();
+      return isSameJudgePanelComp(j.competitionId, comp.id) && String(j.level || '').trim() === resolvedLevel.trim();
     });
     const scoreEntryJudges = assignedJudges;
     const dharmaCfg = isDharmaQuiz ? getResolvedDharmaConfig(resolvedLevel) : null;
@@ -11077,6 +11529,7 @@
       { key: 'studentCardBgUrl', label: 'พื้นหลังบัตรผู้เข้าแข่งขัน' },
       { key: 'coachCardBgUrl', label: 'พื้นหลังบัตรครูผู้ฝึกสอน' },
       { key: 'judgeCardBgUrl', label: 'พื้นหลังบัตรกรรมการ' },
+      { key: 'organizerCardBgUrl', label: 'พื้นหลังบัตรกรรมการจัดงาน' },
       { key: 'certBgUrl', label: 'พื้นหลังเกียรติบัตร (A4 แนวนอน)' },
     ];
 
@@ -11315,7 +11768,7 @@
             '<input type="tel" inputmode="tel" maxlength="30" class="input" id="admJdgPhone" value="' + esc(editJdg ? (editJdg.phone || '') : '') + '" placeholder="เบอร์โทร (ตั้ง PIN 6 ตัวท้ายอัตโนมัติ)" />' +
             '<input type="text" inputmode="numeric" maxlength="6" class="input" id="admJdgPin" placeholder="' + (editJdg ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR (อัตโนมัติจากเบอร์ 6 ตัวท้าย)') + '" />' +
             '<input type="text" class="input" id="admJdgPos" value="' + esc(editJdg ? editJdg.position : 'กรรมการตัดสิน') + '" placeholder="ตำแหน่ง" />' +
-            '<select class="select" id="admJdgComp">' + state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (jdgComp.id === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') + '</select>' +
+            '<select class="select" id="admJdgComp">' + state.competitions.filter(function (c) { return c.id !== 'comp-4'; }).map(function (c) { return '<option value="' + esc(c.id) + '"' + ((jdgComp.id === 'comp-4' ? 'comp-3' : jdgComp.id) === c.id ? ' selected' : '') + '>' + esc(getJudgePanelSelectLabel(c)) + '</option>'; }).join('') + '</select>' +
             '<select class="select" id="admJdgLvl">' + jdgComp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (editJdg && editJdg.level === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
             '<select class="select" id="admJdgSchool"><option value="">-- ไม่ระบุสังกัดโรงเรียน (หากเป็นครู/บุคลากรจากโรงเรียนให้เลือก) --</option>' +
               state.schools.map(function (s) { return '<option value="' + esc(s.id) + '"' + ((state.editingJudgeSchoolId || '') === s.id ? ' selected' : '') + '>' + esc(s.name) + '</option>'; }).join('') +
@@ -11335,7 +11788,7 @@
             state.judges.map(function (j) {
               const jc = getComp(j.competitionId);
               const js = j.schoolId ? getSchool(j.schoolId) : null;
-              return '<tr><td><div>' + esc(j.username) + '</div><div style="font-size:11px;font-weight:700;color:#4338ca;">' + (j.qrToken ? 'QR + PIN พร้อมใช้' : 'ตั้งค่า PIN แล้ว') + '</div></td><td><strong>' + esc(j.name) + '</strong>' + (j.phone ? '<div style="font-size:11.5px;color:#475569;">โทร: ' + esc(j.phone) + '</div>' : '') + '<div style="font-size:11.5px;color:#64748b;">' + esc(j.position || 'กรรมการตัดสิน') + '</div></td><td>' + esc(jc ? jc.name : '-') + ' • ' + esc(j.level) + (js ? '<div style="font-size:11.5px;color:#0369a1;">สังกัด: ' + esc(js.name) + '</div>' : '') + '</td><td style="white-space:nowrap;"><button type="button" class="btn btn-outline btn-xs adm-jdg-qr" data-id="' + esc(j.id) + '" style="border-color:#c7d2fe;background:#eef2ff;color:#4338ca;">QR</button> <button type="button" class="btn btn-outline btn-xs adm-jdg-edit" data-id="' + esc(j.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-jdg-del" data-id="' + esc(j.id) + '">ลบ</button></td></tr>';
+              return '<tr><td><div>' + esc(j.username) + '</div><div style="font-size:11px;font-weight:700;color:#4338ca;">' + (j.qrToken ? 'QR + PIN พร้อมใช้' : 'ตั้งค่า PIN แล้ว') + '</div></td><td><strong>' + esc(j.name) + '</strong>' + (j.phone ? '<div style="font-size:11.5px;color:#475569;">โทร: ' + esc(j.phone) + '</div>' : '') + '<div style="font-size:11.5px;color:#64748b;">' + esc(j.position || 'กรรมการตัดสิน') + '</div></td><td>' + esc(getJudgePanelCompLabel(j.competitionId, jc ? jc.name : '-')) + ' • ' + esc(j.level) + (js ? '<div style="font-size:11.5px;color:#0369a1;">สังกัด: ' + esc(js.name) + '</div>' : '') + '</td><td style="white-space:nowrap;"><button type="button" class="btn btn-outline btn-xs adm-jdg-qr" data-id="' + esc(j.id) + '" style="border-color:#c7d2fe;background:#eef2ff;color:#4338ca;">QR</button> <button type="button" class="btn btn-outline btn-xs adm-jdg-edit" data-id="' + esc(j.id) + '">แก้ไข</button> <button type="button" class="btn btn-rose btn-xs adm-jdg-del" data-id="' + esc(j.id) + '">ลบ</button></td></tr>';
             }).join('') +
           '</tbody></table></div>' +
         '</div>';
@@ -11376,7 +11829,7 @@
     } else {
       const uploadedDocsCount = DOCUMENT_META.filter(function (d) { return Boolean(state.documents[d.key] && state.documents[d.key].fileUrl); }).length;
       const totalDocsCount = DOCUMENT_META.length;
-      const bgKeysReady = ['cardLogoUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'certBgUrl'].filter(function (k) {
+      const bgKeysReady = ['cardLogoUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'organizerCardBgUrl', 'certBgUrl'].filter(function (k) {
         return Boolean(state.backgrounds && state.backgrounds[k] && String(state.backgrounds[k]).trim());
       }).length;
       const totalSchedSlots = state.competitions.reduce(function (acc, c) { return acc + (c.levels || []).length; }, 0);
@@ -11414,8 +11867,8 @@
         {
           key: 'backgrounds',
           title: 'โลโก้และพื้นหลังบัตร/เกียรติบัตร',
-          ok: bgKeysReady === 5,
-          detail: 'ตั้งค่าแล้ว ' + bgKeysReady + ' / 5 รายการ',
+          ok: bgKeysReady === 6,
+          detail: 'ตั้งค่าแล้ว ' + bgKeysReady + ' / 6 รายการ',
           actionSub: 'backgrounds',
           actionLabel: 'ตั้งค่าพื้นหลัง',
         },
@@ -12110,11 +12563,13 @@
   function renderJudgeScoring(main) {
     const jdg = getCurrentJudge();
     if (!jdg) { main.innerHTML = '<div class="card">สำหรับกรรมการตัดสินเท่านั้น</div>'; return; }
-    const comp = getComp(jdg.competitionId);
-    const crit = getCriteria(jdg.competitionId);
-    const isTwoRound = isTwoRoundComp(jdg.competitionId);
-    const judgeFinalistLimit = isTwoRound ? getFinalistLimit(jdg.competitionId, jdg.level) : 10;
-    const isDharmaQuiz = jdg.competitionId === 'comp-7';
+    const isSharedLukthungPanel = isTwoRoundComp(jdg.competitionId);
+    const activeJudgeCompId = getEffectiveJudgeCompId(jdg);
+    const comp = getComp(activeJudgeCompId);
+    const crit = getCriteria(activeJudgeCompId);
+    const isTwoRound = isTwoRoundComp(activeJudgeCompId);
+    const judgeFinalistLimit = isTwoRound ? getFinalistLimit(activeJudgeCompId, jdg.level) : 10;
+    const isDharmaQuiz = activeJudgeCompId === 'comp-7';
     const activeRound = state.judgeScoringRound || 'qualifying';
     const activeRoundLabel = activeRound === 'final' ? 'รอบตัดสิน' : 'รอบคัดเลือก';
     const isChairman = isChairmanJudgePosition(jdg.position);
@@ -12122,18 +12577,24 @@
     const dharmaLevelConfig = isDharmaQuiz ? getResolvedDharmaConfig(jdg.level) : null;
     const dharmaLevelKeyCount = dharmaLevelConfig ? dharmaLevelConfig.answerKeyConfiguredCount : 0;
     const levelChairmanJudges = state.judges.filter(function (j) {
-      return j.competitionId === jdg.competitionId && String(j.level || '').trim() === String(jdg.level || '').trim() && isChairmanJudgePosition(j.position);
+      return isSameJudgePanelComp(j.competitionId, activeJudgeCompId) && String(j.level || '').trim() === String(jdg.level || '').trim() && isChairmanJudgePosition(j.position);
     });
-    const metaKey = jdg.competitionId + '__' + jdg.level;
+    const metaKey = activeJudgeCompId + '__' + jdg.level;
     const meta = state.evalMeta[metaKey] || {};
     const isApproved = Boolean(meta.approved);
     const isJudgeCompleted = Boolean(meta.judgeCompleted);
     const ownSchool = jdg.schoolId ? getSchool(jdg.schoolId) : null;
 
-    const baseRegs = state.registrations.filter(function (r) { return r.competitionId === jdg.competitionId && r.level === jdg.level; });
-    const isDrawEligible = isDrawEligibleCompetition(jdg.competitionId);
+    const maleDivCount = isSharedLukthungPanel
+      ? state.registrations.filter(function (r) { return r.competitionId === 'comp-3' && r.level === jdg.level; }).length
+      : 0;
+    const femaleDivCount = isSharedLukthungPanel
+      ? state.registrations.filter(function (r) { return r.competitionId === 'comp-4' && r.level === jdg.level; }).length
+      : 0;
+    const baseRegs = state.registrations.filter(function (r) { return r.competitionId === activeJudgeCompId && r.level === jdg.level; });
+    const isDrawEligible = isDrawEligibleCompetition(activeJudgeCompId);
     const activeDrawRound = (isTwoRound && activeRound === 'final') ? 'final' : 'qualifying';
-    const allRankedForLevel = buildCompetitionRankedList(jdg.competitionId, jdg.level);
+    const allRankedForLevel = buildCompetitionRankedList(activeJudgeCompId, jdg.level);
     const top5Ties = detectTop5Ties(allRankedForLevel);
     const rankedList = isTwoRound ? allRankedForLevel : [];
     const qualRankMap = {};
@@ -12150,7 +12611,7 @@
           return qa - qb;
         })
       : baseRegs;
-    const judgeOrderRes = sortRegsByCompetitionOrder(baseSortedRegs, jdg.competitionId, jdg.level, activeDrawRound);
+    const judgeOrderRes = sortRegsByCompetitionOrder(baseSortedRegs, activeJudgeCompId, jdg.level, activeDrawRound);
     const regs = judgeOrderRes.orderedRegs;
     const currentDrawRecord = isDrawEligible ? judgeOrderRes.drawRecord : null;
     const drawnPositionByRegId = isDrawEligible ? judgeOrderRes.drawnPositionByRegId : {};
@@ -12607,11 +13068,46 @@
         '</div>' +
         statusBannersHtml +
         dharmaInfoBarHtml +
+        (isSharedLukthungPanel
+          ? '<div class="card" style="border:1px solid #bae6fd;background:#f0f9ff;display:flex;flex-direction:column;gap:10px;">' +
+              '<div class="row-between" style="flex-wrap:wrap;gap:8px;">' +
+                '<strong style="font-size:13.5px;color:#0f172a;">👥 เลือกประเภทการแข่งขัน (คณะกรรมการร่วมชาย–หญิง)</strong>' +
+                '<span class="badge badge-sky">กำลังตัดสิน: ' + (activeJudgeCompId === 'comp-4' ? 'หญิง' : 'ชาย') + '</span>' +
+              '</div>' +
+              '<div class="grid-2" style="gap:10px;">' +
+                '<button type="button" class="btn ' + (activeJudgeCompId === 'comp-3' ? 'btn-sky' : 'btn-outline') + '" id="btnJudgeDivMale" style="justify-content:center;padding:10px 14px;">ร้องเพลงไทยลูกทุ่งฯ (ชาย) • ' + maleDivCount + ' รายการ</button>' +
+                '<button type="button" class="btn ' + (activeJudgeCompId === 'comp-4' ? 'btn-rose' : 'btn-outline') + '" id="btnJudgeDivFemale" style="justify-content:center;padding:10px 14px;">ร้องเพลงไทยลูกทุ่งฯ (หญิง) • ' + femaleDivCount + ' รายการ</button>' +
+              '</div>' +
+            '</div>'
+          : '') +
         roundSwitcherHtml +
         drawOrderPanelHtml +
         schoolSelectorHtml +
         (cards || '<div class="card" style="text-align:center;color:#94a3b8;">ยังไม่มีทีมสมัครแข่งขันในระดับนี้</div>') +
       '</div>';
+
+    if (document.getElementById('btnJudgeDivMale')) {
+      document.getElementById('btnJudgeDivMale').onclick = function () {
+        if (activeJudgeCompId === 'comp-3') return;
+        state.judgeScoringDivision = 'comp-3';
+        state.judgeScoringRound = 'qualifying';
+        state.judgeScoringSchoolFilter = 'all';
+        state.unlockedScoreCards = {};
+        initJudgeDrafts('qualifying', 'comp-3');
+        renderAll();
+      };
+    }
+    if (document.getElementById('btnJudgeDivFemale')) {
+      document.getElementById('btnJudgeDivFemale').onclick = function () {
+        if (activeJudgeCompId === 'comp-4') return;
+        state.judgeScoringDivision = 'comp-4';
+        state.judgeScoringRound = 'qualifying';
+        state.judgeScoringSchoolFilter = 'all';
+        state.unlockedScoreCards = {};
+        initJudgeDrafts('qualifying', 'comp-4');
+        renderAll();
+      };
+    }
 
     if (document.getElementById('btnOpenCompDrawModal')) {
       document.getElementById('btnOpenCompDrawModal').onclick = function () {
@@ -12620,7 +13116,7 @@
     }
     if (document.getElementById('btnPrintCompOrderJudge')) {
       document.getElementById('btnPrintCompOrderJudge').onclick = function () {
-        printCompetitionOrderSheet(jdg.competitionId, jdg.level, activeDrawRound);
+        printCompetitionOrderSheet(activeJudgeCompId, jdg.level, activeDrawRound);
       };
     }
 
@@ -12694,7 +13190,7 @@
           allLimitBtns.forEach(function (b) { b.disabled = true; });
           try {
             const res = await apiCall('set_finalist_limit', {
-              competitionId: jdg.competitionId,
+              competitionId: activeJudgeCompId,
               level: jdg.level,
               finalistLimit: nextLimit,
             });
@@ -12715,7 +13211,7 @@
       const levelReviewJudges = state.judges
         .filter(function (j) {
           return (
-            j.competitionId === jdg.competitionId &&
+            isSameJudgePanelComp(j.competitionId, activeJudgeCompId) &&
             String(j.level || '').trim() === String(jdg.level || '').trim()
           );
         })
@@ -12971,7 +13467,7 @@
           confirmBtn.disabled = true;
           confirmBtn.textContent = 'กำลังส่งแจ้งอนุมัติผล...';
           try {
-            const res = await apiCall('toggle_judge_complete', { completed: true });
+            const res = await apiCall('toggle_judge_complete', { completed: true, competitionId: activeJudgeCompId });
             closeModal();
             showToast(res.message);
             renderAll();
@@ -12995,7 +13491,7 @@
       let tickTimer = null;
 
       function getLatestDrawRec() {
-        const key = getCompetitionOrderKey(jdg.competitionId, jdg.level, targetRound);
+        const key = getCompetitionOrderKey(activeJudgeCompId, jdg.level, targetRound);
         return (state.competitionOrders && state.competitionOrders[key]) || null;
       }
 
@@ -13008,7 +13504,7 @@
       function renderDrawModal() {
         const latestRec = getLatestDrawRec();
         const effectiveCandidates = getEffectiveCandidates();
-        const latestMeta = state.evalMeta[jdg.competitionId + '__' + jdg.level] || {};
+        const latestMeta = state.evalMeta[activeJudgeCompId + '__' + jdg.level] || {};
         const lockedByEval = Boolean(latestMeta.approved) || Boolean(latestMeta.judgeCompleted);
         let latestDateText = '';
         if (latestRec && latestRec.drawnAt) {
@@ -13152,7 +13648,7 @@
         }
         if (document.getElementById('btnDrawModalPrint')) {
           document.getElementById('btnDrawModalPrint').onclick = function () {
-            printCompetitionOrderSheet(jdg.competitionId, jdg.level, targetRound);
+            printCompetitionOrderSheet(activeJudgeCompId, jdg.level, targetRound);
           };
         }
         if (document.getElementById('btnDrawModalClear')) {
@@ -13162,7 +13658,7 @@
             modalError = '';
             renderDrawModal();
             try {
-              const res = await apiCall('draw_competition_order', { mode: 'clear', round: targetRound });
+              const res = await apiCall('draw_competition_order', { competitionId: activeJudgeCompId, mode: 'clear', round: targetRound });
               confirmRedraw = false;
               showToast(res.message || 'ล้างผลการจับสลากลำดับทีมแข่งขันเรียบร้อยแล้ว');
               renderAll();
@@ -13212,6 +13708,7 @@
           try {
             const delayPromise = new Promise(function (resolve) { setTimeout(resolve, 1350); });
             const apiPromise = apiCall('draw_competition_order', {
+              competitionId: activeJudgeCompId,
               mode: 'draw',
               round: targetRound,
               onlyCheckedIn: Boolean(state.drawOrderOnlyCheckedIn && checkedInDrawCandidateCount > 0),
@@ -13261,7 +13758,7 @@
           return;
         }
         try {
-          const res = await apiCall('toggle_judge_complete', { completed: false });
+          const res = await apiCall('toggle_judge_complete', { completed: false, competitionId: activeJudgeCompId });
           showToast(res.message); renderAll();
         } catch (err) { showToast(err.message, 'error'); }
       };
@@ -13567,6 +14064,7 @@
       }
       try {
         const res = await apiCall('save_judge_scores', {
+          competitionId: activeJudgeCompId,
           entries: [{ registrationId: rId, criteria: state.draftCriteriaScores[rId] || {} }],
           round: isTwoRound ? activeRound : undefined,
           confirmOverwrite: Boolean(confirmOverwrite),
@@ -13607,6 +14105,7 @@
     async function submitJudgeBulkScores(entries, confirmOverwrite) {
       try {
         const res = await apiCall('save_judge_scores', {
+          competitionId: activeJudgeCompId,
           entries: entries,
           round: isTwoRound ? activeRound : undefined,
           confirmOverwrite: Boolean(confirmOverwrite),
@@ -13689,8 +14188,10 @@
   function renderJudgeAbsent(main) {
     const jdg = getCurrentJudge();
     if (!jdg) { main.innerHTML = '<div class="card">สำหรับกรรมการตัดสินเท่านั้น</div>'; return; }
-    const comp = getComp(jdg.competitionId);
-    const allRegs = state.registrations.filter(function (r) { return r.competitionId === jdg.competitionId && r.level === jdg.level; });
+    const isSharedLukthungPanel = isTwoRoundComp(jdg.competitionId);
+    const activeJudgeCompId = getEffectiveJudgeCompId(jdg);
+    const comp = getComp(activeJudgeCompId);
+    const allRegs = state.registrations.filter(function (r) { return r.competitionId === activeJudgeCompId && r.level === jdg.level; });
 
     function getFilteredAbsentRows() {
       const filtered = allRegs.filter(function (r) {
@@ -13733,6 +14234,10 @@
         '<div class="card row-between">' +
           '<div><h2 style="margin:0;">🚫 แจ้งไม่เข้าร่วมแข่งขัน</h2><p style="margin:4px 0 0;font-size:13px;color:#64748b;">' + esc(comp ? comp.name : '-') + ' • ' + esc(jdg.level) + '</p></div>' +
           '<div class="row-wrap">' +
+            (isSharedLukthungPanel
+              ? '<button type="button" class="btn btn-sm ' + (activeJudgeCompId === 'comp-3' ? 'btn-sky' : 'btn-outline') + '" id="btnAbsDivMale">ชาย (' + state.registrations.filter(function (r) { return r.competitionId === 'comp-3' && r.level === jdg.level; }).length + ')</button>' +
+                '<button type="button" class="btn btn-sm ' + (activeJudgeCompId === 'comp-4' ? 'btn-rose' : 'btn-outline') + '" id="btnAbsDivFemale">หญิง (' + state.registrations.filter(function (r) { return r.competitionId === 'comp-4' && r.level === jdg.level; }).length + ')</button>'
+              : '') +
             '<input type="text" class="input" style="width:200px;" id="abSearch" value="' + esc(state.judgeAbsentSearch) + '" placeholder="ค้นหาโรงเรียน / นักเรียน" />' +
             '<select class="select" style="width:auto;" id="abFilter"><option value="all">ทั้งหมด</option><option value="present"' + (state.judgeAbsentFilter === 'present' ? ' selected' : '') + '>เข้าร่วมแข่งขัน</option><option value="absent"' + (state.judgeAbsentFilter === 'absent' ? ' selected' : '') + '>ไม่เข้าร่วมแข่งขัน</option></select>' +
           '</div>' +
@@ -13742,6 +14247,18 @@
         '</tbody></table></div>' +
       '</div>';
 
+    if (document.getElementById('btnAbsDivMale')) {
+      document.getElementById('btnAbsDivMale').onclick = function () {
+        state.judgeScoringDivision = 'comp-3';
+        renderAll();
+      };
+    }
+    if (document.getElementById('btnAbsDivFemale')) {
+      document.getElementById('btnAbsDivFemale').onclick = function () {
+        state.judgeScoringDivision = 'comp-4';
+        renderAll();
+      };
+    }
     document.getElementById('abSearch').oninput = function (e) {
       state.judgeAbsentSearch = e.target.value;
       document.getElementById('abTableBody').innerHTML = getFilteredAbsentRows();
@@ -14328,7 +14845,7 @@
   }
 
   function updateCountdown() {
-    const target = new Date('2027-02-17T08:30:00+07:00').getTime();
+    const target = new Date('2027-02-18T08:30:00+07:00').getTime();
     const diff = target - Date.now();
     const txtEl = document.getElementById('countdownText');
     const badgeEl = document.getElementById('countdownBadge');
@@ -14337,7 +14854,7 @@
       if (txtEl) txtEl.textContent = 'ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ 14 แล้ว!';
       if (badgeEl) badgeEl.classList.add('hidden');
     } else {
-      if (txtEl) txtEl.textContent = 'นับถอยหลังสู่วันแข่งขัน (17 กุมภาพันธ์ 2570):';
+      if (txtEl) txtEl.textContent = 'นับถอยหลังสู่วันแข่งขัน (18 กุมภาพันธ์ 2570):';
       if (badgeEl) badgeEl.classList.remove('hidden');
       if (daysEl) daysEl.textContent = String(Math.floor(diff / (1000 * 60 * 60 * 24)));
     }

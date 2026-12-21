@@ -274,7 +274,7 @@ function buildPhpExcludedJudgesForReg(array $db, array $reg): array
     $compId = (string)($reg['competitionId'] ?? '');
     if ($rSch !== '' && $compId !== 'comp-7') {
         foreach (($db['judges'] ?? []) as $j) {
-            if (($j['competitionId'] ?? '') === $compId && trim((string)($j['schoolId'] ?? '')) === $rSch) {
+            if (isSameJudgePanelCompetition((string)($j['competitionId'] ?? ''), $compId) && trim((string)($j['schoolId'] ?? '')) === $rSch) {
                 $excluded[(string)($j['id'] ?? '')] = true;
             }
         }
@@ -1093,6 +1093,11 @@ function collectPhpActiveUploads(array $db): array
             $add($j['photoUrl'] ?? '');
         }
     }
+    foreach (($db['organizingCommittee'] ?? []) as $oc) {
+        if (is_array($oc)) {
+            $add($oc['photoUrl'] ?? '');
+        }
+    }
     foreach (($db['registrations'] ?? []) as $r) {
         if (!is_array($r)) {
             continue;
@@ -1326,6 +1331,11 @@ function collectPhpEmbeddedUploadsForBackup(array $db): array
     foreach (($db['judges'] ?? []) as $j) {
         if (!empty($j['photoUrl']) && is_string($j['photoUrl'])) {
             $urls[trim($j['photoUrl'])] = true;
+        }
+    }
+    foreach (($db['organizingCommittee'] ?? []) as $oc) {
+        if (is_array($oc) && !empty($oc['photoUrl']) && is_string($oc['photoUrl'])) {
+            $urls[trim($oc['photoUrl'])] = true;
         }
     }
     foreach (($db['registrations'] ?? []) as $r) {
@@ -2841,7 +2851,7 @@ switch ($action) {
         $phone = function_exists('mb_substr') ? mb_substr($rawPhone, 0, 30, 'UTF-8') : substr($rawPhone, 0, 30);
         $phoneLast6 = derivePhpPinFromPhoneLast6($phone);
         $position = trim((string)($body['position'] ?? 'กรรมการตัดสิน')) ?: 'กรรมการตัดสิน';
-        $compId = trim((string)($body['competitionId'] ?? 'comp-1'));
+        $compId = normalizeJudgePanelCompetitionId(trim((string)($body['competitionId'] ?? 'comp-1')));
         $level = trim((string)($body['level'] ?? ''));
         $schoolId = trim((string)($body['schoolId'] ?? ''));
         $photoUrl = saveValidatedImageDataUrl((string)($body['photoUrl'] ?? ''), 'jdg', 'judges');
@@ -3136,6 +3146,113 @@ switch ($action) {
         jsonResponse(200, ['ok' => true, 'message' => 'ลบเจ้าหน้าที่ลงทะเบียนเรียบร้อยแล้ว', 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
+    case 'save_organizing_committee': {
+        requireRoles(['admin', 'manager']);
+        $id = isset($body['id']) && is_string($body['id']) && trim($body['id']) !== '' ? trim($body['id']) : null;
+        $name = trim((string)preg_replace('/\s+/u', ' ', (string)($body['name'] ?? '')));
+        $position = trim((string)preg_replace('/\s+/u', ' ', (string)($body['position'] ?? 'กรรมการจัดงาน')));
+        if ($position === '') {
+            $position = 'กรรมการจัดงาน';
+        }
+        $duty = trim((string)preg_replace('/\s+/u', ' ', (string)($body['duty'] ?? '')));
+        $organization = trim((string)preg_replace('/\s+/u', ' ', (string)($body['organization'] ?? '')));
+        $phone = trim((string)preg_replace('/\s+/u', ' ', (string)($body['phone'] ?? '')));
+        if ($name === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'กรุณากรอกชื่อ-นามสกุลกรรมการจัดงาน']);
+        }
+        $clip = static function (string $s, int $max): string {
+            return function_exists('mb_substr') ? mb_substr($s, 0, $max, 'UTF-8') : substr($s, 0, $max);
+        };
+        $name = $clip($name, 120);
+        $position = $clip($position, 120);
+        $duty = $clip($duty, 200);
+        $organization = $clip($organization, 180);
+        $phone = $clip($phone, 30);
+
+        $rawPhoto = trim((string)($body['photoUrl'] ?? ''));
+        $photoUrl = $rawPhoto !== '' ? saveValidatedImageDataUrl($rawPhoto, 'org', 'judges') : '';
+        if (!isset($db['organizingCommittee']) || !is_array($db['organizingCommittee'])) {
+            $db['organizingCommittee'] = [];
+        }
+
+        $oldPhoto = '';
+        $savedMember = null;
+        $msg = '';
+        if ($id !== null) {
+            $foundIdx = -1;
+            foreach ($db['organizingCommittee'] as $idx => $mem) {
+                if (is_array($mem) && (string)($mem['id'] ?? '') === $id) {
+                    $foundIdx = $idx;
+                    break;
+                }
+            }
+            if ($foundIdx < 0) {
+                jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการจัดงานที่ต้องการแก้ไข']);
+            }
+            $existing = $db['organizingCommittee'][$foundIdx];
+            $oldPhoto = (string)($existing['photoUrl'] ?? '');
+            $nextPhoto = $photoUrl !== '' ? $photoUrl : ($rawPhoto === '' ? '' : $oldPhoto);
+            $savedMember = [
+                'id' => $id,
+                'name' => $name,
+                'position' => $position,
+                'duty' => $duty,
+                'organization' => $organization,
+                'phone' => $phone,
+                'photoUrl' => $nextPhoto,
+                'createdAt' => (string)($existing['createdAt'] ?? date('c')),
+            ];
+            $db['organizingCommittee'][$foundIdx] = $savedMember;
+            $msg = 'แก้ไขข้อมูลกรรมการจัดงานเรียบร้อยแล้ว';
+        } else {
+            $savedMember = [
+                'id' => 'org-' . time() . '-' . bin2hex(random_bytes(2)),
+                'name' => $name,
+                'position' => $position,
+                'duty' => $duty,
+                'organization' => $organization,
+                'phone' => $phone,
+                'photoUrl' => $photoUrl,
+                'createdAt' => date('c'),
+            ];
+            $db['organizingCommittee'][] = $savedMember;
+            $msg = 'เพิ่มรายชื่อกรรมการจัดงานเรียบร้อยแล้ว';
+        }
+
+        persistDbOrFail($db);
+        if ($oldPhoto !== '' && $oldPhoto !== $savedMember['photoUrl']) {
+            deleteLocalUploadIfUnused($oldPhoto, $db);
+        }
+        prunePhpOrphanPersonUploads($db, 1800, false);
+        jsonResponse(200, ['ok' => true, 'message' => $msg, 'member' => $savedMember, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'delete_organizing_committee': {
+        requireRoles(['admin', 'manager']);
+        $id = trim((string)($body['id'] ?? ''));
+        if (!isset($db['organizingCommittee']) || !is_array($db['organizingCommittee'])) {
+            $db['organizingCommittee'] = [];
+        }
+        $target = null;
+        $nextList = [];
+        foreach ($db['organizingCommittee'] as $mem) {
+            if (is_array($mem) && (string)($mem['id'] ?? '') === $id) {
+                $target = $mem;
+            } else {
+                $nextList[] = $mem;
+            }
+        }
+        if ($target === null) {
+            jsonResponse(404, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการจัดงานที่ต้องการลบ']);
+        }
+        $db['organizingCommittee'] = array_values($nextList);
+        persistDbOrFail($db);
+        if (!empty($target['photoUrl']) && is_string($target['photoUrl'])) {
+            deleteLocalUploadIfUnused($target['photoUrl'], $db);
+        }
+        jsonResponse(200, ['ok' => true, 'message' => 'ลบรายชื่อกรรมการจัดงานเรียบร้อยแล้ว', 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
     case 'save_admin_settings': {
         requireRoles(['admin']);
         if (isset($body['registrationOpen'])) {
@@ -3211,7 +3328,7 @@ switch ($action) {
     case 'save_background': {
         requireRoles(['admin']);
         $key = trim((string)($body['key'] ?? ''));
-        $allowedKeys = ['bannerBgUrl', 'cardLogoUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'certBgUrl'];
+        $allowedKeys = ['bannerBgUrl', 'cardLogoUrl', 'studentCardBgUrl', 'coachCardBgUrl', 'judgeCardBgUrl', 'organizerCardBgUrl', 'certBgUrl'];
         if (!in_array($key, $allowedKeys, true)) {
             jsonResponse(400, ['ok' => false, 'error' => 'ประเภทพื้นหลังไม่ถูกต้อง']);
         }
@@ -3463,13 +3580,19 @@ switch ($action) {
             jsonResponse(400, ['ok' => false, 'error' => 'ไม่มีข้อมูลคะแนนที่จะบันทึก']);
         }
 
-        $compId = (string)$judge['competitionId'];
+        $reqCompId = isset($body['competitionId']) && is_string($body['competitionId']) && trim($body['competitionId']) !== ''
+            ? trim($body['competitionId'])
+            : (string)$judge['competitionId'];
+        if (!isSameJudgePanelCompetition((string)$judge['competitionId'], $reqCompId)) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์ลงคะแนนในรายการแข่งขันนี้']);
+        }
+        $compId = $reqCompId;
         $level = (string)$judge['level'];
         $metaKey = $compId . '__' . $level;
         if (!empty($db['evalMeta'][$metaKey]['approved'])) {
             jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้']);
         }
-        $isTwoRound = ($compId === 'comp-3' || $compId === 'comp-4');
+        $isTwoRound = isTwoRoundCompetition($compId);
         $reqRound = (($body['round'] ?? 'qualifying') === 'final') ? 'final' : 'qualifying';
         $criteriaList = ($compId === 'comp-7')
             ? [['key' => 'correctAnswers', 'label' => 'จำนวนข้อสอบที่ตอบถูกต้อง', 'max' => 100]]
@@ -3662,7 +3785,7 @@ switch ($action) {
         $reqRound = (($body['round'] ?? 'qualifying') === 'final') ? 'final' : 'qualifying';
         $validJudgeIds = [];
         foreach ($db['judges'] as $j) {
-            if (($j['competitionId'] ?? '') === $compId && trim((string)($j['level'] ?? '')) === trim($level)) {
+            if (isSameJudgePanelCompetition((string)($j['competitionId'] ?? ''), $compId) && trim((string)($j['level'] ?? '')) === trim($level)) {
                 $validJudgeIds[(string)$j['id']] = true;
             }
         }
@@ -4264,14 +4387,21 @@ switch ($action) {
         if (!$isChairman) {
             jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่แจ้งการตัดสินเสร็จสมบูรณ์ได้']);
         }
-        $metaKey = ($judge['competitionId'] ?? '') . '__' . ($judge['level'] ?? '');
+        $reqCompId = isset($body['competitionId']) && is_string($body['competitionId']) && trim($body['competitionId']) !== ''
+            ? trim($body['competitionId'])
+            : (string)($judge['competitionId'] ?? '');
+        if (!isSameJudgePanelCompetition((string)($judge['competitionId'] ?? ''), $reqCompId)) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์แจ้งผลการตัดสินในรายการแข่งขันนี้']);
+        }
+        $targetCompId = $reqCompId;
+        $metaKey = $targetCompId . '__' . ($judge['level'] ?? '');
         $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
         if (!empty($prevMeta['approved'])) {
             jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันรายการนี้แล้ว']);
         }
         $completed = !empty($body['completed']);
         if ($completed) {
-            $tieCheck = computePhpTop5Ties($db, (string)($judge['competitionId'] ?? ''), (string)($judge['level'] ?? ''));
+            $tieCheck = computePhpTop5Ties($db, $targetCompId, (string)($judge['level'] ?? ''));
             if ((int)($tieCheck['totalRegs'] ?? 0) === 0) {
                 jsonResponse(400, [
                     'ok' => false,
@@ -4345,7 +4475,7 @@ switch ($action) {
             if (!$judge || !isChairmanJudgePosition((string)($judge['position'] ?? ''))) {
                 jsonResponse(403, ['ok' => false, 'error' => 'เฉพาะประธานกรรมการตัดสินเท่านั้นที่บันทึกหมายเหตุการตัดสินได้']);
             }
-            if (($reg['competitionId'] ?? '') !== ($judge['competitionId'] ?? '') || ($reg['level'] ?? '') !== ($judge['level'] ?? '')) {
+            if (!isSameJudgePanelCompetition((string)($judge['competitionId'] ?? ''), (string)($reg['competitionId'] ?? '')) || ($reg['level'] ?? '') !== ($judge['level'] ?? '')) {
                 jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์บันทึกหมายเหตุในรายการนี้']);
             }
         }
@@ -4437,7 +4567,11 @@ switch ($action) {
             if (!$judge) {
                 jsonResponse(403, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการตัดสิน']);
             }
-            $compId = (string)($judge['competitionId'] ?? '');
+            $requestedComp = $compId !== '' ? $compId : (string)($judge['competitionId'] ?? '');
+            if (!isSameJudgePanelCompetition((string)($judge['competitionId'] ?? ''), $requestedComp)) {
+                jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์กำหนดจำนวนทีมเข้ารอบตัดสินในรายการนี้']);
+            }
+            $compId = $requestedComp;
             $level = trim((string)($judge['level'] ?? ''));
         }
 
@@ -4504,10 +4638,10 @@ switch ($action) {
                 break;
             }
         }
-        if (!$reg || ($reg['competitionId'] ?? '') !== ($judge['competitionId'] ?? '') || ($reg['level'] ?? '') !== ($judge['level'] ?? '')) {
+        if (!$reg || !isSameJudgePanelCompetition((string)($judge['competitionId'] ?? ''), (string)($reg['competitionId'] ?? '')) || ($reg['level'] ?? '') !== ($judge['level'] ?? '')) {
             jsonResponse(403, ['ok' => false, 'error' => 'ท่านไม่มีสิทธิ์ปรับสถานะผู้เข้าแข่งขันรายการนี้']);
         }
-        $metaKey = ($judge['competitionId'] ?? '') . '__' . ($judge['level'] ?? '');
+        $metaKey = ($reg['competitionId'] ?? '') . '__' . ($judge['level'] ?? '');
         if (!empty($db['evalMeta'][$metaKey]['approved'])) {
             jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถปรับสถานะไม่เข้าร่วมได้']);
         }
@@ -4554,7 +4688,16 @@ switch ($action) {
                 'error' => 'สงวนสิทธิ์เฉพาะ "ประธานกรรมการตัดสิน" เท่านั้นในการกดสุ่มลำดับทีมแข่งขันต่อหน้าผู้เข้าแข่งขัน',
             ]);
         }
-        $compId = (string)($judge['competitionId'] ?? '');
+        $reqCompId = isset($body['competitionId']) && is_string($body['competitionId']) && trim($body['competitionId']) !== ''
+            ? trim($body['competitionId'])
+            : (string)($judge['competitionId'] ?? '');
+        if (!isSameJudgePanelCompetition((string)($judge['competitionId'] ?? ''), $reqCompId)) {
+            jsonResponse(403, [
+                'ok' => false,
+                'error' => 'ไม่มีสิทธิ์สุ่มลำดับทีมแข่งขันในรายการนี้',
+            ]);
+        }
+        $compId = $reqCompId;
         $level = (string)($judge['level'] ?? '');
         $levelTrim = trim($level);
         if (!isDrawEligibleCompetition($compId)) {
@@ -4931,6 +5074,7 @@ switch ($action) {
             'studentCardBgUrl' => normalizeRestoredPhpImageUrl($rawBg['studentCardBgUrl'] ?? '', 'backgrounds', 'bg'),
             'coachCardBgUrl' => normalizeRestoredPhpImageUrl($rawBg['coachCardBgUrl'] ?? '', 'backgrounds', 'bg'),
             'judgeCardBgUrl' => normalizeRestoredPhpImageUrl($rawBg['judgeCardBgUrl'] ?? '', 'backgrounds', 'bg'),
+            'organizerCardBgUrl' => normalizeRestoredPhpImageUrl($rawBg['organizerCardBgUrl'] ?? '', 'backgrounds', 'bg'),
             'certBgUrl' => normalizeRestoredPhpImageUrl($rawBg['certBgUrl'] ?? '', 'backgrounds', 'bg'),
         ];
 
@@ -4993,6 +5137,28 @@ switch ($action) {
             'judges' => $nextJudges,
             'managers' => $nextManagers,
             'registrars' => $nextRegistrars,
+            'organizingCommittee' => (isset($rawBackup['organizingCommittee']) && is_array($rawBackup['organizingCommittee']))
+                ? array_values(array_filter(array_map(static function ($m) use ($normalizeRestoredImg) {
+                    if (!is_array($m)) {
+                        return null;
+                    }
+                    $mName = trim((string)($m['name'] ?? ''));
+                    if ($mName === '') {
+                        return null;
+                    }
+                    $pos = trim((string)($m['position'] ?? 'กรรมการจัดงาน'));
+                    return [
+                        'id' => trim((string)($m['id'] ?? '')) !== '' ? trim((string)$m['id']) : ('org-' . time() . '-' . bin2hex(random_bytes(2))),
+                        'name' => $mName,
+                        'position' => $pos !== '' ? $pos : 'กรรมการจัดงาน',
+                        'duty' => trim((string)($m['duty'] ?? '')),
+                        'organization' => trim((string)($m['organization'] ?? '')),
+                        'phone' => trim((string)($m['phone'] ?? '')),
+                        'photoUrl' => $normalizeRestoredImg((string)($m['photoUrl'] ?? ''), 'org', 'judges'),
+                        'createdAt' => (string)($m['createdAt'] ?? date('c')),
+                    ];
+                }, $rawBackup['organizingCommittee'])))
+                : (is_array($db['organizingCommittee'] ?? null) ? $db['organizingCommittee'] : []),
             'schedules' => array_merge($defaults['schedules'], $asAssoc($rawBackup['schedules'] ?? [])),
             'registrations' => $nextRegs,
             'scores' => $asAssoc($rawBackup['scores'] ?? []),
