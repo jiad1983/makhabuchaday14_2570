@@ -37,12 +37,14 @@ var import_dotenv = __toESM(require("dotenv"), 1);
 var import_express2 = __toESM(require("express"), 1);
 var import_fs3 = __toESM(require("fs"), 1);
 var import_path3 = __toESM(require("path"), 1);
+var import_zlib2 = __toESM(require("zlib"), 1);
 
 // src/server/appStore.ts
 var import_crypto2 = __toESM(require("crypto"), 1);
 var import_express = __toESM(require("express"), 1);
 var import_fs2 = __toESM(require("fs"), 1);
 var import_path2 = __toESM(require("path"), 1);
+var import_zlib = __toESM(require("zlib"), 1);
 
 // src/server/sqliteStore.ts
 var import_crypto = __toESM(require("crypto"), 1);
@@ -297,8 +299,8 @@ function createStoreBackendDriver(options) {
 // src/server/appStore.ts
 var UPLOAD_CATEGORIES = ["students", "coaches", "judges", "backgrounds", "documents", "announcements"];
 var DOCUMENT_KEYS = ["suthibat", "sitemap", "schedule", "orders", "invitation", "manual"];
-var EVENT_DATE_TH = "\u0E27\u0E31\u0E19\u0E1E\u0E38\u0E18\u0E17\u0E35\u0E48 17 \u0E01\u0E38\u0E21\u0E20\u0E32\u0E1E\u0E31\u0E19\u0E18\u0E4C \u0E1E.\u0E28. 2570";
-var EVENT_VENUE_TH = "\u0E27\u0E31\u0E14\u0E2B\u0E19\u0E2D\u0E07\u0E1A\u0E31\u0E27 \u0E15\u0E33\u0E1A\u0E25\u0E2B\u0E19\u0E2D\u0E07\u0E1A\u0E31\u0E27 \u0E2D\u0E33\u0E40\u0E20\u0E2D\u0E28\u0E35\u0E02\u0E23\u0E20\u0E39\u0E21\u0E34 \u0E08\u0E31\u0E07\u0E2B\u0E27\u0E31\u0E14\u0E2A\u0E38\u0E23\u0E34\u0E19\u0E17\u0E23\u0E4C";
+var EVENT_DATE_TH = "\u0E27\u0E31\u0E19\u0E1E\u0E24\u0E2B\u0E31\u0E2A\u0E1A\u0E14\u0E35\u0E17\u0E35\u0E48 18 \u0E01\u0E38\u0E21\u0E20\u0E32\u0E1E\u0E31\u0E19\u0E18\u0E4C \u0E1E.\u0E28. 2570";
+var EVENT_VENUE_TH = "\u0E27\u0E31\u0E14\u0E2B\u0E19\u0E2D\u0E07\u0E1A\u0E31\u0E27 \u0E41\u0E25\u0E30\u0E42\u0E23\u0E07\u0E40\u0E23\u0E35\u0E22\u0E19\u0E1A\u0E49\u0E32\u0E19\u0E2B\u0E19\u0E2D\u0E07\u0E1A\u0E31\u0E27 \u0E15\u0E33\u0E1A\u0E25\u0E2B\u0E19\u0E2D\u0E07\u0E1A\u0E31\u0E27 \u0E2D\u0E33\u0E40\u0E20\u0E2D\u0E28\u0E35\u0E02\u0E23\u0E20\u0E39\u0E21\u0E34 \u0E08\u0E31\u0E07\u0E2B\u0E27\u0E31\u0E14\u0E2A\u0E38\u0E23\u0E34\u0E19\u0E17\u0E23\u0E4C";
 var LEVELS_STANDARD = [
   "\u0E1B\u0E23\u0E30\u0E16\u0E21\u0E28\u0E36\u0E01\u0E29\u0E32\u0E15\u0E2D\u0E19\u0E1B\u0E25\u0E32\u0E22 (\u0E1B.4-\u0E1B.6)",
   "\u0E21\u0E31\u0E18\u0E22\u0E21\u0E28\u0E36\u0E01\u0E29\u0E32\u0E15\u0E2D\u0E19\u0E15\u0E49\u0E19 (\u0E21.1-\u0E21.3)",
@@ -331,9 +333,24 @@ function isDrawEligibleCompetition(compId) {
 function isTwoRoundCompetition(compId) {
   return compId === "comp-3" || compId === "comp-4";
 }
+function isSameJudgePanelCompetition(compIdA, compIdB) {
+  const a = String(compIdA || "").trim();
+  const b = String(compIdB || "").trim();
+  if (!a || !b) return false;
+  return a === b || isTwoRoundCompetition(a) && isTwoRoundCompetition(b);
+}
+function normalizeJudgePanelCompetitionId(compId) {
+  const clean = String(compId || "").trim();
+  return clean === "comp-4" ? "comp-3" : clean;
+}
 function isChairmanJudgePosition(position) {
   const pos = String(position || "");
   return pos.includes("\u0E1B\u0E23\u0E30\u0E18\u0E32\u0E19") && !pos.includes("\u0E23\u0E2D\u0E07\u0E1B\u0E23\u0E30\u0E18\u0E32\u0E19");
+}
+function normalizeFinalistLimit(raw) {
+  const n = Number(raw);
+  if (n === 5 || n === 7 || n === 10) return n;
+  return 10;
 }
 function normalizeDharmaChoice(raw) {
   const s = String(raw || "").trim().toUpperCase();
@@ -928,14 +945,16 @@ function getDefaultCertNumberConfig() {
       coach: "\u0E04\u0E1D",
       director: "\u0E1C\u0E2D",
       school: "\u0E23\u0E23",
-      judge: "\u0E01\u0E15"
+      judge: "\u0E01\u0E15",
+      organizer: "\u0E01\u0E08"
     },
     startSeq: {
       student: 1,
       coach: 1,
       director: 1,
       school: 1,
-      judge: 1
+      judge: 1,
+      organizer: 1
     },
     overrides: {}
   };
@@ -980,14 +999,16 @@ function mergeCertNumberConfig(raw) {
       coach: cleanStr(rawCodes.coach, def.codes.coach, 20),
       director: cleanStr(rawCodes.director, def.codes.director, 20),
       school: cleanStr(rawCodes.school, def.codes.school, 20),
-      judge: cleanStr(rawCodes.judge, def.codes.judge, 20)
+      judge: cleanStr(rawCodes.judge, def.codes.judge, 20),
+      organizer: cleanStr(rawCodes.organizer, def.codes.organizer, 20)
     },
     startSeq: {
       student: cleanStart(rawStart.student, def.startSeq.student),
       coach: cleanStart(rawStart.coach, def.startSeq.coach),
       director: cleanStart(rawStart.director, def.startSeq.director),
       school: cleanStart(rawStart.school, def.startSeq.school),
-      judge: cleanStart(rawStart.judge, def.startSeq.judge)
+      judge: cleanStart(rawStart.judge, def.startSeq.judge),
+      organizer: cleanStart(rawStart.organizer, def.startSeq.organizer)
     },
     overrides
   };
@@ -1024,9 +1045,11 @@ function createInitialAppStore() {
       studentCardBgUrl: "",
       coachCardBgUrl: "",
       judgeCardBgUrl: "",
+      organizerCardBgUrl: "",
       certBgUrl: ""
     },
     documents: getDefaultDocuments(),
+    organizingCommittee: [],
     schools: [
       {
         id: "sch-10112201",
@@ -1267,20 +1290,57 @@ function createAppStoreRouter(options) {
     storeDir,
     legacyJsonFiles: storeFiles
   });
+  const APP_PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 8e3;
+  let appPublicBootstrapCache = null;
+  function invalidateAppPublicBootstrapCache() {
+    appPublicBootstrapCache = null;
+  }
+  function buildSystemDomainPayload(state) {
+    return {
+      adminCredentials: state.adminCredentials,
+      registrationOpen: state.registrationOpen,
+      newsTicker: state.newsTicker,
+      announcementBoard: state.announcementBoard,
+      certNumberConfig: state.certNumberConfig,
+      menuPermissions: state.menuPermissions,
+      backgrounds: state.backgrounds,
+      documents: state.documents,
+      organizingCommittee: Array.isArray(state.organizingCommittee) ? state.organizingCommittee : [],
+      visitorStats: state.visitorStats,
+      supportThreads: state.supportThreads
+    };
+  }
+  let visitorStatsSaveTimer = null;
+  function flushVisitorStatsSave() {
+    if (visitorStatsSaveTimer) {
+      clearTimeout(visitorStatsSaveTimer);
+      visitorStatsSaveTimer = null;
+    }
+    try {
+      backendDriver.saveDomains({ system: buildSystemDomainPayload(appState) });
+    } catch {
+    }
+  }
+  function scheduleVisitorStatsSave() {
+    if (visitorStatsSaveTimer) return;
+    visitorStatsSaveTimer = setTimeout(() => {
+      visitorStatsSaveTimer = null;
+      try {
+        backendDriver.saveDomains({ system: buildSystemDomainPayload(appState) });
+      } catch {
+      }
+    }, 15e3);
+    if (typeof visitorStatsSaveTimer.unref === "function") {
+      visitorStatsSaveTimer.unref();
+    }
+  }
   function saveStore(state) {
+    if (visitorStatsSaveTimer) {
+      clearTimeout(visitorStatsSaveTimer);
+      visitorStatsSaveTimer = null;
+    }
     backendDriver.saveDomains({
-      system: {
-        adminCredentials: state.adminCredentials,
-        registrationOpen: state.registrationOpen,
-        newsTicker: state.newsTicker,
-        announcementBoard: state.announcementBoard,
-        certNumberConfig: state.certNumberConfig,
-        menuPermissions: state.menuPermissions,
-        backgrounds: state.backgrounds,
-        documents: state.documents,
-        visitorStats: state.visitorStats,
-        supportThreads: state.supportThreads
-      },
+      system: buildSystemDomainPayload(state),
       schools: state.schools,
       judges: state.judges,
       managers: state.managers,
@@ -1304,6 +1364,7 @@ function createAppStoreRouter(options) {
       },
       criteria: state.customCriteriaByComp
     });
+    invalidateAppPublicBootstrapCache();
   }
   function loadStore() {
     if (!backendDriver.hasInitialized()) {
@@ -1348,6 +1409,16 @@ function createAppStoreRouter(options) {
       judges: hydratedJudges,
       managers: Array.isArray(managers) ? managers : defaults.managers,
       registrars: Array.isArray(registrars) ? registrars : defaults.registrars,
+      organizingCommittee: Array.isArray(sys.organizingCommittee) ? sys.organizingCommittee.filter((m) => m && typeof m === "object" && String(m.name || "").trim() !== "").map((m) => ({
+        id: String(m.id || `org-${Date.now()}-${import_crypto2.default.randomBytes(2).toString("hex")}`).trim(),
+        name: String(m.name || "").trim().slice(0, 120),
+        position: String(m.position || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19").trim().slice(0, 120) || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19",
+        duty: String(m.duty || "").trim().slice(0, 200),
+        organization: String(m.organization || "").trim().slice(0, 180),
+        phone: String(m.phone || "").trim().slice(0, 30),
+        photoUrl: String(m.photoUrl || "").trim(),
+        createdAt: String(m.createdAt || (/* @__PURE__ */ new Date()).toISOString())
+      })) : [],
       schedules: { ...defaults.schedules, ...schedules || {} },
       registrations: Array.isArray(registrations) ? registrations : defaults.registrations,
       scores: scoreBundle.scores || {},
@@ -1829,6 +1900,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       documents: appState.documents,
       announcements: appState.announcementBoard.items.map((a) => a.mediaUrl),
       judges: appState.judges.map((j) => j.photoUrl),
+      organizingCommittee: (appState.organizingCommittee || []).map((m) => m.photoUrl),
       registrations: appState.registrations.map((r) => ({
         s: r.students.map((st) => st.photoUrl),
         c: r.coaches.map((co) => co.photoUrl)
@@ -1855,6 +1927,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     Object.values(appState.documents).forEach((d) => add(d?.fileUrl));
     (appState.announcementBoard?.items || []).forEach((a) => add(a?.mediaUrl));
     appState.judges.forEach((j) => add(j.photoUrl));
+    (appState.organizingCommittee || []).forEach((m) => add(m.photoUrl));
     appState.registrations.forEach((r) => {
       r.students.forEach((st) => add(st.photoUrl));
       r.coaches.forEach((co) => add(co.photoUrl));
@@ -2132,6 +2205,16 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
         name: r.name,
         phone: r.phone
       })) : [],
+      organizingCommittee: isAdmin || sessionUser.role === "manager" ? (appState.organizingCommittee || []).map((m) => ({
+        id: m.id,
+        name: m.name,
+        position: m.position,
+        duty: m.duty || "",
+        organization: m.organization || "",
+        phone: m.phone || "",
+        photoUrl: m.photoUrl || "",
+        createdAt: m.createdAt || ""
+      })) : [],
       schedules: appState.schedules,
       registrations: appState.registrations,
       scores: appState.scores,
@@ -2251,6 +2334,11 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     });
     return qRankMap;
   }
+  function getAppFinalistLimit(compId, level) {
+    const levelTrim = String(level || "").trim();
+    const meta = appState.evalMeta[`${compId}__${level}`] || appState.evalMeta[`${compId}__${levelTrim}`];
+    return normalizeFinalistLimit(meta?.finalistLimit);
+  }
   function computeAppTop5Ties(compId, level) {
     const normalizedLevel = String(level || "").trim();
     const levelRegs = appState.registrations.filter(
@@ -2258,6 +2346,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     );
     const judgeById = new Map(appState.judges.map((j) => [j.id, j]));
     const isTwoRound = isTwoRoundCompetition(compId);
+    const finalistLimit = isTwoRound ? getAppFinalistLimit(compId, level) : 10;
     const isDharmaQuiz = compId === "comp-7";
     const scoredEntries = [];
     let pendingCount = 0;
@@ -2319,7 +2408,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
           return;
         }
         const qRank = qRankMap[it.reg.id] ?? null;
-        const isTop10 = qRank !== null && qRank <= 10 || !hasAnyQual && hasFinal;
+        const isTop10 = qRank !== null && qRank <= finalistLimit || !hasAnyQual && hasFinal;
         if (isTop10) {
           finalTop10.push({
             reg: it.reg,
@@ -2368,7 +2457,8 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       summaryText: tieParts.join(" / "),
       totalRegs: levelRegs.length,
       pendingCount,
-      missingFinalCount
+      missingFinalCount,
+      finalistLimit
     };
   }
   function getRankedEntryForRegistration(regId) {
@@ -2381,6 +2471,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     );
     const judgeById = new Map(appState.judges.map((j) => [j.id, j]));
     const isTwoRound = isTwoRoundCompetition(compId);
+    const finalistLimit = isTwoRound ? getAppFinalistLimit(compId, normalizedLevel) : 10;
     const isDharmaQuiz = compId === "comp-7";
     if (!isTwoRound) {
       const items = levelRegs.map((reg, idx) => {
@@ -2434,7 +2525,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       const hasFinal = it.finalCalc.judgeCount > 0;
       if (!hasQual && !hasFinal) return;
       const qRank = qRankMap[it.reg.id] ?? null;
-      const isTop10 = qRank !== null && qRank <= 10 || !hasAnyQual && hasFinal;
+      const isTop10 = qRank !== null && qRank <= finalistLimit || !hasAnyQual && hasFinal;
       if (isTop10) {
         finalTop10.push({
           reg: it.reg,
@@ -2477,10 +2568,49 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     if (sessionUser.role !== "guest") {
       const refreshedToken = signAppToken(sessionUser);
       setSessionCookie(req, res, refreshedToken);
+      res.setHeader("Cache-Control", "no-store");
       res.json({ ok: true, token: refreshedToken, state: buildClientState(sessionUser, chatToken) });
       return;
     }
-    res.json({ ok: true, state: buildClientState(sessionUser, chatToken) });
+    const hasChatToken = Boolean(String(Array.isArray(chatToken) ? chatToken[0] || "" : chatToken || "").trim());
+    if (hasChatToken) {
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, state: buildClientState(sessionUser, chatToken) });
+      return;
+    }
+    const now = Date.now();
+    if (!appPublicBootstrapCache || now >= appPublicBootstrapCache.expiresAt) {
+      const jsonBuf = Buffer.from(
+        JSON.stringify({ ok: true, state: buildClientState(sessionUser, void 0) }),
+        "utf-8"
+      );
+      const etag = `W/"${import_crypto2.default.createHash("sha1").update(jsonBuf).digest("hex").slice(0, 16)}"`;
+      appPublicBootstrapCache = {
+        json: jsonBuf,
+        gzip: import_zlib.default.gzipSync(jsonBuf, { level: 6 }),
+        etag,
+        expiresAt: now + APP_PUBLIC_BOOTSTRAP_CACHE_TTL_MS
+      };
+      res.setHeader("X-Cache", "MISS");
+    } else {
+      res.setHeader("X-Cache", "HIT");
+    }
+    res.setHeader("Cache-Control", "public, max-age=5, stale-while-revalidate=10");
+    res.setHeader("ETag", appPublicBootstrapCache.etag);
+    res.vary("Accept-Encoding");
+    if (String(req.headers["if-none-match"] || "").trim() === appPublicBootstrapCache.etag) {
+      res.status(304).end();
+      return;
+    }
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    if (/\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""))) {
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Content-Length", String(appPublicBootstrapCache.gzip.length));
+      res.end(appPublicBootstrapCache.gzip);
+    } else {
+      res.setHeader("Content-Length", String(appPublicBootstrapCache.json.length));
+      res.end(appPublicBootstrapCache.json);
+    }
   });
   router.post("/login", (req, res) => {
     const tab = String(req.body?.loginTab || "school");
@@ -3487,13 +3617,18 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     }
     if (statsChanged) {
       appState.visitorStats = prev;
-      saveStore(appState);
+      scheduleVisitorStatsSave();
     }
     res.json({
       ok: true,
       visitorStats: getClientVisitorStats()
     });
   });
+  if (!globalThis.__mbVisitorFlushHooked) {
+    globalThis.__mbVisitorFlushHooked = true;
+    process.once("SIGTERM", () => flushVisitorStatsSave());
+    process.once("SIGINT", () => flushVisitorStatsSave());
+  }
   router.post("/schedules/save", (req, res) => {
     const user = getSessionFromReq(req, true);
     if (user.role !== "admin") {
@@ -3801,7 +3936,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     const phone = String(req.body?.phone || "").trim().slice(0, 30);
     const phoneLast6 = derivePinFromPhoneLast6(phone);
     const position = String(req.body?.position || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19").trim() || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19";
-    const competitionId = String(req.body?.competitionId || "comp-1").trim();
+    const competitionId = normalizeJudgePanelCompetitionId(String(req.body?.competitionId || "comp-1").trim());
     const level = String(req.body?.level || "").trim();
     const schoolId = String(req.body?.schoolId || "").trim();
     const photoUrl = saveImageToUploadFolder(String(req.body?.photoUrl || ""), "judges", "jdg");
@@ -3924,6 +4059,90 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     saveStore(appState);
     if (target.photoUrl) deleteUploadIfUnused(target.photoUrl);
     res.json({ ok: true, message: "\u0E25\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27", state: buildClientState(user) });
+  });
+  router.post("/organizing-committee/save", (req, res) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== "admin" && user.role !== "manager") {
+      res.status(403).json({ ok: false, error: "\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2B\u0E23\u0E37\u0E2D\u0E1C\u0E39\u0E49\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19" });
+      return;
+    }
+    const id = typeof req.body?.id === "string" && req.body.id.trim() ? req.body.id.trim() : null;
+    const name = String(req.body?.name || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const position = String(req.body?.position || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19").replace(/\s+/g, " ").trim().slice(0, 120) || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19";
+    const duty = String(req.body?.duty || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    const organization = String(req.body?.organization || "").replace(/\s+/g, " ").trim().slice(0, 180);
+    const phone = String(req.body?.phone || "").replace(/\s+/g, " ").trim().slice(0, 30);
+    if (!name) {
+      res.status(400).json({ ok: false, error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E01\u0E23\u0E2D\u0E01\u0E0A\u0E37\u0E48\u0E2D-\u0E19\u0E32\u0E21\u0E2A\u0E01\u0E38\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19" });
+      return;
+    }
+    const rawPhoto = String(req.body?.photoUrl || "").trim();
+    const photoUrl = rawPhoto ? saveImageToUploadFolder(rawPhoto, "judges", "org") : "";
+    if (!Array.isArray(appState.organizingCommittee)) {
+      appState.organizingCommittee = [];
+    }
+    let oldPhoto = "";
+    let msg = "";
+    let savedMember;
+    if (id) {
+      const idx = appState.organizingCommittee.findIndex((m) => m.id === id);
+      if (idx === -1) {
+        res.status(404).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19\u0E17\u0E35\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E01\u0E32\u0E23\u0E41\u0E01\u0E49\u0E44\u0E02" });
+        return;
+      }
+      oldPhoto = appState.organizingCommittee[idx].photoUrl || "";
+      const nextPhoto = photoUrl || (rawPhoto === "" ? "" : oldPhoto);
+      savedMember = {
+        ...appState.organizingCommittee[idx],
+        name,
+        position,
+        duty,
+        organization,
+        phone,
+        photoUrl: nextPhoto
+      };
+      appState.organizingCommittee[idx] = savedMember;
+      msg = "\u0E41\u0E01\u0E49\u0E44\u0E02\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27";
+    } else {
+      savedMember = {
+        id: `org-${Date.now()}-${import_crypto2.default.randomBytes(2).toString("hex")}`,
+        name,
+        position,
+        duty,
+        organization,
+        phone,
+        photoUrl,
+        createdAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      appState.organizingCommittee.push(savedMember);
+      msg = "\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E23\u0E32\u0E22\u0E0A\u0E37\u0E48\u0E2D\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27";
+    }
+    saveStore(appState);
+    if (oldPhoto && oldPhoto !== savedMember.photoUrl) {
+      deleteUploadIfUnused(oldPhoto);
+    }
+    pruneOrphanPersonUploads(30 * 60 * 1e3);
+    res.json({ ok: true, message: msg, member: savedMember, state: buildClientState(user) });
+  });
+  router.post("/organizing-committee/delete", (req, res) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== "admin" && user.role !== "manager") {
+      res.status(403).json({ ok: false, error: "\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2B\u0E23\u0E37\u0E2D\u0E1C\u0E39\u0E49\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19" });
+      return;
+    }
+    const id = String(req.body?.id || "").trim();
+    if (!Array.isArray(appState.organizingCommittee)) {
+      appState.organizingCommittee = [];
+    }
+    const target = appState.organizingCommittee.find((m) => m.id === id);
+    if (!target) {
+      res.status(404).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19\u0E17\u0E35\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E01\u0E32\u0E23\u0E25\u0E1A" });
+      return;
+    }
+    appState.organizingCommittee = appState.organizingCommittee.filter((m) => m.id !== id);
+    saveStore(appState);
+    if (target.photoUrl) deleteUploadIfUnused(target.photoUrl);
+    res.json({ ok: true, message: "\u0E25\u0E1A\u0E23\u0E32\u0E22\u0E0A\u0E37\u0E48\u0E2D\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27", state: buildClientState(user) });
   });
   router.post("/admin/managers/save", (req, res) => {
     const user = getSessionFromReq(req, true);
@@ -4147,6 +4366,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       "studentCardBgUrl",
       "coachCardBgUrl",
       "judgeCardBgUrl",
+      "organizerCardBgUrl",
       "certBgUrl"
     ];
     if (!allowed.includes(key)) {
@@ -4377,7 +4597,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     const isDharmaQuiz = competitionId === "comp-7";
     const reqRound = req.body?.round === "final" ? "final" : "qualifying";
     const levelJudges = appState.judges.filter(
-      (j) => j.competitionId === competitionId && String(j.level || "").trim() === level.trim()
+      (j) => isSameJudgePanelCompetition(j.competitionId, competitionId) && String(j.level || "").trim() === level.trim()
     );
     const assignedJudgeIds = new Set(levelJudges.map((j) => j.id));
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
@@ -4535,23 +4755,29 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23" });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
+    const reqCompId = typeof req.body?.competitionId === "string" && req.body.competitionId.trim() ? req.body.competitionId.trim() : judge.competitionId;
+    if (!isSameJudgePanelCompetition(judge.competitionId, reqCompId)) {
+      res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E25\u0E07\u0E04\u0E30\u0E41\u0E19\u0E19\u0E43\u0E19\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E19\u0E35\u0E49" });
+      return;
+    }
+    const targetCompId = reqCompId;
+    const metaKey = `${targetCompId}__${judge.level}`;
     if (appState.evalMeta[metaKey]?.approved) {
       res.status(403).json({ ok: false, error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E41\u0E01\u0E49\u0E44\u0E02\u0E04\u0E30\u0E41\u0E19\u0E19\u0E44\u0E14\u0E49" });
       return;
     }
-    const isTwoRound = isTwoRoundCompetition(judge.competitionId);
+    const isTwoRound = isTwoRoundCompetition(targetCompId);
     const reqRound = req.body?.round === "final" ? "final" : "qualifying";
     const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
     const confirmOverwrite = Boolean(req.body?.confirmOverwrite);
     const actor = resolveDharmaActor(user, judge);
-    const criteriaList = judge.competitionId === "comp-7" ? [{ key: "correctAnswers", label: "\u0E08\u0E33\u0E19\u0E27\u0E19\u0E02\u0E49\u0E2D\u0E2A\u0E2D\u0E1A\u0E17\u0E35\u0E48\u0E15\u0E2D\u0E1A\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 / \u0E04\u0E30\u0E41\u0E19\u0E19", max: 100 }] : appState.customCriteriaByComp[judge.competitionId] || getDefaultAppCriteria(judge.competitionId);
-    if (judge.competitionId === "comp-7" && !confirmOverwrite) {
+    const criteriaList = targetCompId === "comp-7" ? [{ key: "correctAnswers", label: "\u0E08\u0E33\u0E19\u0E27\u0E19\u0E02\u0E49\u0E2D\u0E2A\u0E2D\u0E1A\u0E17\u0E35\u0E48\u0E15\u0E2D\u0E1A\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07 / \u0E04\u0E30\u0E41\u0E19\u0E19", max: 100 }] : appState.customCriteriaByComp[targetCompId] || getDefaultAppCriteria(targetCompId);
+    if (targetCompId === "comp-7" && !confirmOverwrite) {
       pruneDharmaClaims();
       for (const entry of entries) {
         const regId = String(entry?.registrationId || "").trim();
         const reg = appState.registrations.find((r) => r.id === regId);
-        if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) continue;
+        if (!reg || reg.competitionId !== targetCompId || reg.level !== judge.level) continue;
         if (appState.absentRegs[regId] || appState.recusedJudges[regId]?.[judge.id]) continue;
         const rawCriteria = entry?.criteria && typeof entry.criteria === "object" ? entry.criteria : {};
         const rawVal = rawCriteria.correctAnswers;
@@ -4592,7 +4818,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     for (const entry of entries) {
       const regId = String(entry?.registrationId || "").trim();
       const reg = appState.registrations.find((r) => r.id === regId);
-      if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) continue;
+      if (!reg || reg.competitionId !== targetCompId || reg.level !== judge.level) continue;
       if (isJudgeOwnSchoolRestricted(judge, reg)) {
         res.status(403).json({
           ok: false,
@@ -4651,7 +4877,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
           const activeLatestRound = hasFinal ? "final" : "qualifying";
           appState.scores[regId] = { ...nextRoundScores[activeLatestRound] || {} };
           appState.scoreCriteriaDetails[regId] = { ...nextRoundDetails[activeLatestRound] || {} };
-        } else if (judge.competitionId === "comp-7") {
+        } else if (targetCompId === "comp-7") {
           appState.scores[regId] = { [judge.id]: totalRounded };
           appState.scoreCriteriaDetails[regId] = { [judge.id]: detailOut };
           delete appState.dharmaQuizSheets[regId];
@@ -4672,7 +4898,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       approved: Boolean(prevMeta?.approved)
     };
     saveStore(appState);
-    if (judge.competitionId === "comp-7") {
+    if (targetCompId === "comp-7") {
       broadcastDharmaSync();
     }
     res.json({
@@ -5076,14 +5302,20 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       res.status(403).json({ ok: false, error: "\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1B\u0E23\u0E30\u0E18\u0E32\u0E19\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19\u0E17\u0E35\u0E48\u0E41\u0E08\u0E49\u0E07\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E2A\u0E21\u0E1A\u0E39\u0E23\u0E13\u0E4C\u0E44\u0E14\u0E49" });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
+    const reqCompId = typeof req.body?.competitionId === "string" && req.body.competitionId.trim() ? req.body.competitionId.trim() : judge.competitionId;
+    if (!isSameJudgePanelCompetition(judge.competitionId, reqCompId)) {
+      res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E41\u0E08\u0E49\u0E07\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E43\u0E19\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E19\u0E35\u0E49" });
+      return;
+    }
+    const targetCompId = reqCompId;
+    const metaKey = `${targetCompId}__${judge.level}`;
     if (appState.evalMeta[metaKey]?.approved) {
       res.status(403).json({ ok: false, error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27" });
       return;
     }
     const completed = Boolean(req.body?.completed);
     if (completed) {
-      const tieCheck = computeAppTop5Ties(judge.competitionId, judge.level);
+      const tieCheck = computeAppTop5Ties(targetCompId, judge.level);
       if (tieCheck.totalRegs === 0) {
         res.status(400).json({
           ok: false,
@@ -5101,7 +5333,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       if (tieCheck.missingFinalCount > 0) {
         res.status(400).json({
           ok: false,
-          error: `\u0E22\u0E31\u0E07\u0E21\u0E35\u0E17\u0E35\u0E21\u0E1C\u0E39\u0E49\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19 (1\u201310) \u0E17\u0E35\u0E48\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E30\u0E41\u0E19\u0E19\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E08\u0E33\u0E19\u0E27\u0E19 ${tieCheck.missingFinalCount} \u0E17\u0E35\u0E21 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E30\u0E41\u0E19\u0E19\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E43\u0E2B\u0E49\u0E04\u0E23\u0E1A\u0E01\u0E48\u0E2D\u0E19\u0E41\u0E08\u0E49\u0E07\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E2A\u0E21\u0E1A\u0E39\u0E23\u0E13\u0E4C`
+          error: `\u0E22\u0E31\u0E07\u0E21\u0E35\u0E17\u0E35\u0E21\u0E1C\u0E39\u0E49\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19 (1\u2013${tieCheck.finalistLimit}) \u0E17\u0E35\u0E48\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E30\u0E41\u0E19\u0E19\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E08\u0E33\u0E19\u0E27\u0E19 ${tieCheck.missingFinalCount} \u0E17\u0E35\u0E21 \u0E01\u0E23\u0E38\u0E13\u0E32\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E04\u0E30\u0E41\u0E19\u0E19\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E43\u0E2B\u0E49\u0E04\u0E23\u0E1A\u0E01\u0E48\u0E2D\u0E19\u0E41\u0E08\u0E49\u0E07\u0E40\u0E2A\u0E23\u0E47\u0E08\u0E2A\u0E21\u0E1A\u0E39\u0E23\u0E13\u0E4C`
         });
         return;
       }
@@ -5115,6 +5347,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     }
     const prevMeta = appState.evalMeta[metaKey];
     appState.evalMeta[metaKey] = {
+      ...prevMeta || {},
       status: prevMeta?.status || "judging",
       approved: Boolean(prevMeta?.approved),
       judgeCompleted: completed,
@@ -5143,15 +5376,15 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       res.status(403).json({ ok: false, error: "\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1B\u0E23\u0E30\u0E18\u0E32\u0E19\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19\u0E17\u0E35\u0E48\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E2B\u0E21\u0E32\u0E22\u0E40\u0E2B\u0E15\u0E38\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E44\u0E14\u0E49" });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
-    if (appState.evalMeta[metaKey]?.approved) {
-      res.status(403).json({ ok: false, error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E41\u0E01\u0E49\u0E44\u0E02\u0E2B\u0E21\u0E32\u0E22\u0E40\u0E2B\u0E15\u0E38\u0E44\u0E14\u0E49" });
-      return;
-    }
     const regId = String(req.body?.registrationId || "").trim();
     const reg = appState.registrations.find((r) => r.id === regId);
-    if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) {
+    if (!reg || !isSameJudgePanelCompetition(judge.competitionId, reg.competitionId) || reg.level !== judge.level) {
       res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E2B\u0E21\u0E32\u0E22\u0E40\u0E2B\u0E15\u0E38\u0E43\u0E19\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E19\u0E35\u0E49" });
+      return;
+    }
+    const metaKey = `${reg.competitionId}__${judge.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E41\u0E01\u0E49\u0E44\u0E02\u0E2B\u0E21\u0E32\u0E22\u0E40\u0E2B\u0E15\u0E38\u0E44\u0E14\u0E49" });
       return;
     }
     const note = String(req.body?.note ?? "").trim().slice(0, 500);
@@ -5188,7 +5421,16 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       });
       return;
     }
-    if (!isDrawEligibleCompetition(judge.competitionId)) {
+    const reqCompId = typeof req.body?.competitionId === "string" && req.body.competitionId.trim() ? req.body.competitionId.trim() : judge.competitionId;
+    if (!isSameJudgePanelCompetition(judge.competitionId, reqCompId)) {
+      res.status(403).json({
+        ok: false,
+        error: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E2A\u0E38\u0E48\u0E21\u0E25\u0E33\u0E14\u0E31\u0E1A\u0E17\u0E35\u0E21\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E43\u0E19\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E19\u0E35\u0E49"
+      });
+      return;
+    }
+    const targetCompId = reqCompId;
+    if (!isDrawEligibleCompetition(targetCompId)) {
       res.status(403).json({
         ok: false,
         error: "\u0E01\u0E34\u0E08\u0E01\u0E23\u0E23\u0E21\u0E19\u0E35\u0E49\u0E44\u0E21\u0E48\u0E40\u0E1B\u0E34\u0E14\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E01\u0E32\u0E23\u0E08\u0E31\u0E1A\u0E2A\u0E25\u0E32\u0E01\u0E2A\u0E38\u0E48\u0E21\u0E25\u0E33\u0E14\u0E31\u0E1A\u0E17\u0E35\u0E21\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19"
@@ -5196,8 +5438,8 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       return;
     }
     const levelTrim = String(judge.level || "").trim();
-    const metaKey = `${judge.competitionId}__${judge.level}`;
-    const metaAlt = `${judge.competitionId}__${levelTrim}`;
+    const metaKey = `${targetCompId}__${judge.level}`;
+    const metaAlt = `${targetCompId}__${levelTrim}`;
     const meta = appState.evalMeta[metaKey] || appState.evalMeta[metaAlt];
     if (meta?.approved) {
       res.status(403).json({ ok: false, error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E2A\u0E38\u0E48\u0E21\u0E25\u0E33\u0E14\u0E31\u0E1A\u0E43\u0E2B\u0E21\u0E48\u0E44\u0E14\u0E49" });
@@ -5210,9 +5452,9 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       });
       return;
     }
-    const isTwoRound = isTwoRoundCompetition(judge.competitionId);
+    const isTwoRound = isTwoRoundCompetition(targetCompId);
     const reqRound = isTwoRound && req.body?.round === "final" ? "final" : "qualifying";
-    const orderKey = isTwoRound && reqRound === "final" ? `${judge.competitionId}__${levelTrim}__final` : `${judge.competitionId}__${levelTrim}`;
+    const orderKey = isTwoRound && reqRound === "final" ? `${targetCompId}__${levelTrim}__final` : `${targetCompId}__${levelTrim}`;
     const mode = req.body?.mode === "clear" ? "clear" : "draw";
     if (mode === "clear") {
       delete appState.competitionOrders[orderKey];
@@ -5227,18 +5469,19 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     }
     const onlyCheckedIn = Boolean(req.body?.onlyCheckedIn);
     let candidateRegs = appState.registrations.filter(
-      (r) => r.competitionId === judge.competitionId && String(r.level || "").trim() === levelTrim && !appState.absentRegs[r.id]
+      (r) => r.competitionId === targetCompId && String(r.level || "").trim() === levelTrim && !appState.absentRegs[r.id]
     );
     if (isTwoRound && reqRound === "final") {
-      const qualRankLookup = computeAppQualifyingRankLookup(judge.competitionId, judge.level);
+      const finalistLimit = getAppFinalistLimit(targetCompId, judge.level);
+      const qualRankLookup = computeAppQualifyingRankLookup(targetCompId, judge.level);
       candidateRegs = candidateRegs.filter((r) => {
         const qr = qualRankLookup[r.id];
-        return qr !== void 0 && qr <= 10;
+        return qr !== void 0 && qr <= finalistLimit;
       });
       if (candidateRegs.length === 0) {
         res.status(400).json({
           ok: false,
-          error: "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E17\u0E35\u0E21\u0E1C\u0E39\u0E49\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19 (\u0E2D\u0E31\u0E19\u0E14\u0E31\u0E1A 1\u201310 \u0E08\u0E32\u0E01\u0E23\u0E2D\u0E1A\u0E04\u0E31\u0E14\u0E40\u0E25\u0E37\u0E2D\u0E01) \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E08\u0E31\u0E1A\u0E2A\u0E25\u0E32\u0E01\u0E2A\u0E38\u0E48\u0E21\u0E25\u0E33\u0E14\u0E31\u0E1A\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19"
+          error: `\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E21\u0E35\u0E17\u0E35\u0E21\u0E1C\u0E39\u0E49\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19 (\u0E2D\u0E31\u0E19\u0E14\u0E31\u0E1A 1\u2013${finalistLimit} \u0E08\u0E32\u0E01\u0E23\u0E2D\u0E1A\u0E04\u0E31\u0E14\u0E40\u0E25\u0E37\u0E2D\u0E01) \u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E08\u0E31\u0E1A\u0E2A\u0E25\u0E32\u0E01\u0E2A\u0E38\u0E48\u0E21\u0E25\u0E33\u0E14\u0E31\u0E1A\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19`
         });
         return;
       }
@@ -5320,6 +5563,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     const mgrObj = user.role === "manager" ? appState.managers.find((m) => m.id === user.userId) : null;
     const submitterLabel = user.role === "manager" ? `${mgrObj?.name || user.displayName || "\u0E1C\u0E39\u0E49\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19"} (\u0E1C\u0E39\u0E49\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19)` : user.displayName || "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A";
     appState.evalMeta[metaKey] = {
+      ...prevMeta || {},
       status: prevMeta?.status || "judging",
       approved: Boolean(prevMeta?.approved),
       judgeCompleted: completed,
@@ -5330,6 +5574,76 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     res.json({
       ok: true,
       message: completed ? "\u0E41\u0E08\u0E49\u0E07\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1B\u0E23\u0E30\u0E01\u0E32\u0E28\u0E1C\u0E25\u0E04\u0E30\u0E41\u0E19\u0E19\u0E44\u0E1B\u0E22\u0E31\u0E07\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27" : "\u0E22\u0E01\u0E40\u0E25\u0E34\u0E01\u0E01\u0E32\u0E23\u0E41\u0E08\u0E49\u0E07\u0E02\u0E2D\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1B\u0E23\u0E30\u0E01\u0E32\u0E28\u0E1C\u0E25\u0E04\u0E30\u0E41\u0E19\u0E19\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27",
+      state: buildClientState(user)
+    });
+  });
+  router.post("/finalist-limit", (req, res) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== "admin" && user.role !== "manager" && user.role !== "judge") {
+      res.status(403).json({
+        ok: false,
+        error: "\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A \u0E1C\u0E39\u0E49\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19 \u0E2B\u0E23\u0E37\u0E2D\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E17\u0E35\u0E48\u0E44\u0E14\u0E49\u0E23\u0E31\u0E1A\u0E21\u0E2D\u0E1A\u0E2B\u0E21\u0E32\u0E22\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19"
+      });
+      return;
+    }
+    let competitionId = String(req.body?.competitionId || "").trim();
+    let level = String(req.body?.level || "").trim();
+    if (user.role === "judge") {
+      const judge = appState.judges.find((j) => j.id === user.judgeId);
+      if (!judge) {
+        res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19" });
+        return;
+      }
+      const requestedComp = competitionId || judge.competitionId;
+      if (!isSameJudgePanelCompetition(judge.competitionId, requestedComp)) {
+        res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E08\u0E33\u0E19\u0E27\u0E19\u0E17\u0E35\u0E21\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E43\u0E19\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E19\u0E35\u0E49" });
+        return;
+      }
+      competitionId = requestedComp;
+      level = judge.level;
+    }
+    const comp = APP_COMPETITIONS.find((c) => c.id === competitionId);
+    if (!comp || !isTwoRoundCompetition(comp.id)) {
+      res.status(400).json({
+        ok: false,
+        error: "\u0E01\u0E32\u0E23\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E08\u0E33\u0E19\u0E27\u0E19\u0E17\u0E35\u0E21\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E23\u0E49\u0E2D\u0E07\u0E40\u0E1E\u0E25\u0E07\u0E44\u0E17\u0E22\u0E25\u0E39\u0E01\u0E17\u0E38\u0E48\u0E07\u0E2A\u0E48\u0E07\u0E40\u0E2A\u0E23\u0E34\u0E21\u0E04\u0E38\u0E13\u0E18\u0E23\u0E23\u0E21\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19"
+      });
+      return;
+    }
+    const levelTrim = String(level || "").trim();
+    if (!comp.levels.includes(levelTrim)) {
+      res.status(400).json({ ok: false, error: "\u0E23\u0E30\u0E14\u0E31\u0E1A\u0E0A\u0E31\u0E49\u0E19\u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07" });
+      return;
+    }
+    const rawLimit = Number(req.body?.finalistLimit);
+    if (rawLimit !== 5 && rawLimit !== 7 && rawLimit !== 10) {
+      res.status(400).json({
+        ok: false,
+        error: "\u0E01\u0E23\u0E38\u0E13\u0E32\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E08\u0E33\u0E19\u0E27\u0E19\u0E17\u0E35\u0E21\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E40\u0E1B\u0E47\u0E19 5 \u0E17\u0E35\u0E21, 7 \u0E17\u0E35\u0E21 \u0E2B\u0E23\u0E37\u0E2D 10 \u0E17\u0E35\u0E21\u0E40\u0E17\u0E48\u0E32\u0E19\u0E31\u0E49\u0E19"
+      });
+      return;
+    }
+    const finalistLimit = rawLimit;
+    const metaKey = `${comp.id}__${levelTrim}`;
+    const prevMeta = appState.evalMeta[metaKey];
+    if (prevMeta?.approved) {
+      res.status(403).json({
+        ok: false,
+        error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E1B\u0E23\u0E31\u0E1A\u0E08\u0E33\u0E19\u0E27\u0E19\u0E17\u0E35\u0E21\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E44\u0E14\u0E49"
+      });
+      return;
+    }
+    appState.evalMeta[metaKey] = {
+      ...prevMeta || {},
+      status: prevMeta?.status || "pending",
+      approved: Boolean(prevMeta?.approved),
+      finalistLimit
+    };
+    saveStore(appState);
+    res.json({
+      ok: true,
+      finalistLimit,
+      message: `\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E08\u0E33\u0E19\u0E27\u0E19\u0E1C\u0E39\u0E49\u0E1C\u0E48\u0E32\u0E19\u0E40\u0E02\u0E49\u0E32\u0E23\u0E2D\u0E1A\u0E04\u0E31\u0E14\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E2D\u0E1A\u0E15\u0E31\u0E14\u0E2A\u0E34\u0E19\u0E40\u0E1B\u0E47\u0E19 ${finalistLimit} \u0E17\u0E35\u0E21\u0E40\u0E23\u0E35\u0E22\u0E1A\u0E23\u0E49\u0E2D\u0E22\u0E41\u0E25\u0E49\u0E27`,
       state: buildClientState(user)
     });
   });
@@ -5344,15 +5658,15 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23" });
       return;
     }
-    const metaKey = `${judge.competitionId}__${judge.level}`;
-    if (appState.evalMeta[metaKey]?.approved) {
-      res.status(403).json({ ok: false, error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E44\u0E14\u0E49" });
-      return;
-    }
     const regId = String(req.body?.registrationId || "").trim();
     const reg = appState.registrations.find((r) => r.id === regId);
-    if (!reg || reg.competitionId !== judge.competitionId || reg.level !== judge.level) {
+    if (!reg || !isSameJudgePanelCompetition(judge.competitionId, reg.competitionId) || reg.level !== judge.level) {
       res.status(403).json({ ok: false, error: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E2A\u0E34\u0E17\u0E18\u0E34\u0E4C\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E19\u0E35\u0E49" });
+      return;
+    }
+    const metaKey = `${reg.competitionId}__${judge.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: "\u0E1C\u0E39\u0E49\u0E14\u0E39\u0E41\u0E25\u0E23\u0E30\u0E1A\u0E1A\u0E2D\u0E19\u0E38\u0E21\u0E31\u0E15\u0E34\u0E1C\u0E25\u0E01\u0E32\u0E23\u0E41\u0E02\u0E48\u0E07\u0E02\u0E31\u0E19\u0E41\u0E25\u0E49\u0E27 \u0E44\u0E21\u0E48\u0E2A\u0E32\u0E21\u0E32\u0E23\u0E16\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E44\u0E14\u0E49" });
       return;
     }
     const absent = Boolean(req.body?.absent);
@@ -5623,6 +5937,9 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
     appState.judges.forEach((j) => {
       if (typeof j.photoUrl === "string" && j.photoUrl.trim()) urls.add(j.photoUrl.trim());
     });
+    (appState.organizingCommittee || []).forEach((m) => {
+      if (typeof m.photoUrl === "string" && m.photoUrl.trim()) urls.add(m.photoUrl.trim());
+    });
     appState.registrations.forEach((r) => {
       r.students.forEach((st) => {
         if (typeof st.photoUrl === "string" && st.photoUrl.trim()) urls.add(st.photoUrl.trim());
@@ -5852,6 +6169,7 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       studentCardBgUrl: normalizeRestoredImageUrl(rawBg.studentCardBgUrl, "backgrounds", "bg"),
       coachCardBgUrl: normalizeRestoredImageUrl(rawBg.coachCardBgUrl, "backgrounds", "bg"),
       judgeCardBgUrl: normalizeRestoredImageUrl(rawBg.judgeCardBgUrl, "backgrounds", "bg"),
+      organizerCardBgUrl: normalizeRestoredImageUrl(rawBg.organizerCardBgUrl, "backgrounds", "bg"),
       certBgUrl: normalizeRestoredImageUrl(rawBg.certBgUrl, "backgrounds", "bg")
     };
     const asPlainObj = (v, fallback = {}) => v && typeof v === "object" && !Array.isArray(v) ? v : fallback;
@@ -5883,6 +6201,16 @@ data: ${JSON.stringify(buildDharmaLivePayload())}
       judges: nextJudges,
       managers: nextManagers,
       registrars: nextRegistrars,
+      organizingCommittee: Array.isArray(rawBackup.organizingCommittee) ? rawBackup.organizingCommittee.filter((m) => m && typeof m === "object" && String(m.name || "").trim() !== "").map((m) => ({
+        id: String(m.id || `org-${Date.now()}-${import_crypto2.default.randomBytes(2).toString("hex")}`).trim(),
+        name: String(m.name || "").trim().slice(0, 120),
+        position: String(m.position || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19").trim().slice(0, 120) || "\u0E01\u0E23\u0E23\u0E21\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E07\u0E32\u0E19",
+        duty: String(m.duty || "").trim().slice(0, 200),
+        organization: String(m.organization || "").trim().slice(0, 180),
+        phone: String(m.phone || "").trim().slice(0, 30),
+        photoUrl: normalizeRestoredImageUrl(m.photoUrl, "judges", "org"),
+        createdAt: String(m.createdAt || (/* @__PURE__ */ new Date()).toISOString())
+      })) : appState.organizingCommittee,
       schedules: { ...defaults.schedules, ...asPlainObj(rawBackup.schedules) },
       registrations: nextRegistrations,
       scores: asPlainObj(rawBackup.scores, {}),
@@ -6134,10 +6462,16 @@ function loadDb() {
     return initial;
   }
 }
+var PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 8e3;
+var publicBootstrapCache = null;
+function invalidatePublicBootstrapCache() {
+  publicBootstrapCache = null;
+}
 function saveDb(state) {
   const tmpFile = `${DB_FILE}.${import_crypto3.default.randomUUID()}.tmp`;
   import_fs3.default.writeFileSync(tmpFile, JSON.stringify(state, null, 2), "utf-8");
   import_fs3.default.renameSync(tmpFile, DB_FILE);
+  invalidatePublicBootstrapCache();
 }
 var db = loadDb();
 function hashPassword(password) {
@@ -6320,6 +6654,44 @@ function isAdminClaimed() {
 }
 function startServer() {
   const app = (0, import_express2.default)();
+  app.use((req, res, next) => {
+    const acceptEncoding = String(req.headers["accept-encoding"] || "");
+    const canGzip = /\bgzip\b/i.test(acceptEncoding) && req.method !== "HEAD";
+    if (!canGzip) {
+      next();
+      return;
+    }
+    const origSend = res.send.bind(res);
+    res.send = ((body) => {
+      if (res.headersSent || res.getHeader("Content-Encoding") || res.statusCode === 204 || res.statusCode === 304 || body === void 0 || body === null) {
+        return origSend(body);
+      }
+      const rawCt = String(res.getHeader("Content-Type") || "");
+      let buf = null;
+      let isCompressible = false;
+      if (Buffer.isBuffer(body)) {
+        isCompressible = /^(text\/|application\/(json|javascript|xml|svg\+xml))/i.test(rawCt);
+        buf = body;
+      } else if (typeof body === "string") {
+        isCompressible = rawCt === "" || /^(text\/|application\/(json|javascript|xml|svg\+xml))/i.test(rawCt);
+        buf = Buffer.from(body, "utf-8");
+      } else if (typeof body === "object") {
+        isCompressible = true;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        buf = Buffer.from(JSON.stringify(body), "utf-8");
+      }
+      if (!isCompressible || !buf || buf.length < 1024 || /text\/event-stream/i.test(rawCt)) {
+        return origSend(body);
+      }
+      res.vary("Accept-Encoding");
+      const compressed = import_zlib2.default.gzipSync(buf, { level: 6 });
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Content-Length", String(compressed.length));
+      res.end(compressed);
+      return res;
+    });
+    next();
+  });
   app.use(import_express2.default.json({ limit: "30mb" }));
   app.get("/uploads/:category/:filename", (req, res) => {
     const category = String(req.params.category || "").trim().toLowerCase();
@@ -6340,6 +6712,10 @@ function startServer() {
       return;
     }
     res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader(
+      "Cache-Control",
+      category === "documents" ? "public, max-age=3600, stale-while-revalidate=86400" : "public, max-age=604800"
+    );
     res.sendFile(resolved);
   });
   app.get("/uploads/:filename", (req, res) => {
@@ -6353,6 +6729,8 @@ function startServer() {
       res.status(404).end();
       return;
     }
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "public, max-age=604800");
     res.sendFile(resolved);
   });
   app.use(
@@ -6554,18 +6932,76 @@ function startServer() {
     res.json({ user });
   });
   app.get("/api/public/bootstrap", attachOptionalAuth, (req, res) => {
-    const summaries = buildSummaries();
     const isAdmin = req.user?.role === "admin";
+    if (!isAdmin) {
+      const now = Date.now();
+      if (!publicBootstrapCache || now >= publicBootstrapCache.expiresAt) {
+        const summaries2 = buildSummaries();
+        const approvedResults2 = {};
+        for (const sum of summaries2) {
+          if (sum.approved) {
+            approvedResults2[`${sum.competitionId}__${sum.level}`] = computeRankedResults(
+              sum.competitionId,
+              sum.level,
+              false
+            );
+          }
+        }
+        const jsonBuf = Buffer.from(
+          JSON.stringify({
+            competitions: COMPETITIONS,
+            settings: db.settings,
+            templates: db.templates,
+            schedules: db.schedules,
+            summaries: summaries2,
+            approvedResults: approvedResults2,
+            totals: {
+              totalSchools: db.schools.length,
+              totalRegistrations: db.registrations.length,
+              totalJudges: db.judges.length
+            }
+          }),
+          "utf-8"
+        );
+        const etag = `W/"${import_crypto3.default.createHash("sha1").update(jsonBuf).digest("hex").slice(0, 16)}"`;
+        publicBootstrapCache = {
+          json: jsonBuf,
+          gzip: import_zlib2.default.gzipSync(jsonBuf, { level: 6 }),
+          etag,
+          expiresAt: now + PUBLIC_BOOTSTRAP_CACHE_TTL_MS
+        };
+        res.setHeader("X-Cache", "MISS");
+      } else {
+        res.setHeader("X-Cache", "HIT");
+      }
+      res.setHeader("Cache-Control", "public, max-age=5, stale-while-revalidate=10");
+      res.setHeader("ETag", publicBootstrapCache.etag);
+      res.vary("Accept-Encoding");
+      if (String(req.headers["if-none-match"] || "").trim() === publicBootstrapCache.etag) {
+        res.status(304).end();
+        return;
+      }
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      if (/\bgzip\b/i.test(String(req.headers["accept-encoding"] || ""))) {
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Content-Length", String(publicBootstrapCache.gzip.length));
+        res.end(publicBootstrapCache.gzip);
+      } else {
+        res.setHeader("Content-Length", String(publicBootstrapCache.json.length));
+        res.end(publicBootstrapCache.json);
+      }
+      return;
+    }
+    const summaries = buildSummaries();
     const approvedResults = {};
     for (const sum of summaries) {
-      if (sum.approved || isAdmin) {
-        approvedResults[`${sum.competitionId}__${sum.level}`] = computeRankedResults(
-          sum.competitionId,
-          sum.level,
-          isAdmin
-        );
-      }
+      approvedResults[`${sum.competitionId}__${sum.level}`] = computeRankedResults(
+        sum.competitionId,
+        sum.level,
+        true
+      );
     }
+    res.setHeader("Cache-Control", "no-store");
     res.json({
       competitions: COMPETITIONS,
       settings: db.settings,
@@ -7271,6 +7707,14 @@ function startServer() {
           res.setHeader("Content-Type", "image/svg+xml");
         } else if (filePath.endsWith(".json")) {
           res.setHeader("Content-Type", "application/json; charset=utf-8");
+        }
+        const normalized = filePath.replace(/\\/g, "/");
+        if (normalized.endsWith("/index.html")) {
+          res.setHeader("Cache-Control", "no-cache");
+        } else if (normalized.includes("/assets/")) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        } else {
+          res.setHeader("Cache-Control", "public, max-age=3600");
         }
       }
     })

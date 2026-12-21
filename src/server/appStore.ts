@@ -4103,12 +4103,24 @@ export function createAppStoreRouter(options: {
     });
   });
 
-  // Flush pending debounced visitor stats cleanly on graceful process shutdown
-  if (!(globalThis as Record<string, unknown>).__mbVisitorFlushHooked) {
-    (globalThis as Record<string, unknown>).__mbVisitorFlushHooked = true;
-    process.once('SIGTERM', () => flushVisitorStatsSave());
-    process.once('SIGINT', () => flushVisitorStatsSave());
-  }
+  // Expose graceful shutdown hook (server.ts closes HTTP server and exits cleanly on SIGTERM/SIGINT)
+  const gState = globalThis as Record<string, unknown>;
+  gState.__mbShutdownHook = () => {
+    flushVisitorStatsSave();
+    for (const client of dharmaSseClients) {
+      try {
+        client.end();
+      } catch {
+        // ignore client close error
+      }
+    }
+    dharmaSseClients.clear();
+    try {
+      backendDriver.close?.();
+    } catch {
+      // ignore close error
+    }
+  };
 
   router.post('/schedules/save', (req: Request, res: Response) => {
     const user = getSessionFromReq(req, true);
@@ -5785,6 +5797,9 @@ export function createAppStoreRouter(options: {
         dharmaSseClients.delete(res);
       }
     }, 20000);
+    if (typeof keepaliveTimer.unref === 'function') {
+      keepaliveTimer.unref();
+    }
 
     req.on('close', () => {
       clearInterval(keepaliveTimer);

@@ -517,6 +517,11 @@ function startServer() {
     })
   );
 
+  // Lightweight health check for Cloud Run / load balancers
+  app.get('/healthz', (_req: Request, res: Response) => {
+    res.status(200).json({ ok: true });
+  });
+
   // Auth status
   app.get('/api/auth/status', (_req: Request, res: Response) => {
     res.json({
@@ -1624,10 +1629,41 @@ function startServer() {
         `Makha Bucha Competition Server running on ${typeof PORT === 'number' ? `http://localhost:${PORT}` : PORT}`
       );
     };
-    if (typeof PORT === 'number') {
-      return app.listen(PORT, '0.0.0.0', onListening);
+    const httpServer =
+      typeof PORT === 'number' ? app.listen(PORT, '0.0.0.0', onListening) : app.listen(PORT, onListening);
+
+    const gState = globalThis as Record<string, unknown>;
+    if (!gState.__mbSignalsInstalled) {
+      gState.__mbSignalsInstalled = true;
+      let shuttingDown = false;
+      const gracefulShutdown = () => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        try {
+          if (typeof gState.__mbShutdownHook === 'function') {
+            (gState.__mbShutdownHook as () => void)();
+          }
+        } catch {
+          // ignore shutdown hook errors
+        }
+        const forceTimer = setTimeout(() => process.exit(0), 2500);
+        if (typeof forceTimer.unref === 'function') {
+          forceTimer.unref();
+        }
+        try {
+          httpServer.close(() => {
+            clearTimeout(forceTimer);
+            process.exit(0);
+          });
+        } catch {
+          process.exit(0);
+        }
+      };
+      process.once('SIGTERM', gracefulShutdown);
+      process.once('SIGINT', gracefulShutdown);
     }
-    return app.listen(PORT, onListening);
+
+    return httpServer;
   };
 
   if (!isProductionMode) {

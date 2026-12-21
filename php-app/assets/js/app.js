@@ -414,7 +414,7 @@
     };
   }
 
-  function compressImageFile(file, maxDim, quality) {
+  function compressImageFile(file, maxDim, quality, preferWebp) {
     maxDim = maxDim || 640;
     quality = quality || 0.82;
     return new Promise(function (resolve, reject) {
@@ -438,9 +438,31 @@
             if (!ctx) { resolve(rawUrl); return; }
             ctx.drawImage(img, 0, 0, tw, th);
             const fType = file && file.type ? String(file.type).toLowerCase() : '';
+            if (preferWebp) {
+              const webpUrl = canvas.toDataURL('image/webp', quality);
+              if (webpUrl.indexOf('data:image/webp') === 0) {
+                if (fType === 'image/webp' && scale === 1 && webpUrl.length >= rawUrl.length) {
+                  resolve(rawUrl);
+                } else {
+                  resolve(webpUrl);
+                }
+                return;
+              }
+              const fbCanvas = document.createElement('canvas');
+              fbCanvas.width = tw;
+              fbCanvas.height = th;
+              const fbCtx = fbCanvas.getContext('2d');
+              if (fbCtx) {
+                fbCtx.fillStyle = '#ffffff';
+                fbCtx.fillRect(0, 0, tw, th);
+                fbCtx.drawImage(canvas, 0, 0);
+                resolve(fbCanvas.toDataURL('image/jpeg', quality));
+                return;
+              }
+            }
             if (fType === 'image/png') {
               const pngUrl = canvas.toDataURL('image/png');
-              if (pngUrl.length <= 800000) { resolve(pngUrl); return; }
+              if (pngUrl.length <= 550000) { resolve(pngUrl); return; }
             } else if (fType === 'image/webp') {
               const webpUrl = canvas.toDataURL('image/webp', quality);
               if (webpUrl.indexOf('data:image/webp') === 0) { resolve(webpUrl); return; }
@@ -471,8 +493,8 @@
     return new Blob([arr], { type: mime });
   }
 
-  async function uploadImageFile(file, category, maxDim, quality, replaceUrl) {
-    const dataUrl = await compressImageFile(file, maxDim || 640, quality || 0.85);
+  async function uploadImageFile(file, category, maxDim, quality, replaceUrl, preferWebp) {
+    const dataUrl = await compressImageFile(file, maxDim || 640, quality || 0.85, Boolean(preferWebp));
     if (!dataUrl) {
       throw new Error('ไม่สามารถประมวลผลไฟล์รูปภาพได้ กรุณาเลือกไฟล์ PNG, JPG หรือ WebP');
     }
@@ -5287,12 +5309,13 @@
           '<input type="text" class="input stu-name" data-idx="' + idx + '" value="' + esc(st.name) + '" placeholder="ชื่อ-นามสกุล ผู้เข้าแข่งขันคนที่ ' + (idx + 1) + '" required />' +
           (f.students.length > 1 ? '<button type="button" class="btn btn-rose btn-xs stu-del" data-idx="' + idx + '">ลบ</button>' : '') +
         '</div>' +
-        '<div class="row-between" style="font-size:12px;gap:8px;">' +
-          '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<div class="row-between" style="font-size:12px;gap:8px;flex-wrap:wrap;">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
             (thumb ? '<img src="' + thumb + '" alt="รูปนักเรียน" style="width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />' : '') +
             '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (thumb ? 'เปลี่ยนรูปถ่ายนักเรียน' : 'อัปโหลดรูปถ่ายนักเรียน') +
               '<input type="file" accept="image/*" class="hidden stu-photo" data-idx="' + idx + '" />' +
             '</label>' +
+            '<span style="font-size:10.5px;color:#94a3b8;">แนะนำ 400×500–600×750 px</span>' +
           '</div>' +
           (thumb ? '<button type="button" class="btn btn-rose btn-xs stu-photo-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
         '</div>' +
@@ -5306,12 +5329,13 @@
           '<input type="text" class="input coach-name" data-idx="' + idx + '" value="' + esc(c.name) + '" placeholder="ชื่อ-นามสกุล ครูผู้ฝึกสอนคนที่ ' + (idx + 1) + '" required />' +
           (f.coaches.length > 1 ? '<button type="button" class="btn btn-rose btn-xs coach-del" data-idx="' + idx + '">ลบ</button>' : '') +
         '</div>' +
-        '<div class="row-between" style="font-size:12px;gap:8px;">' +
-          '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<div class="row-between" style="font-size:12px;gap:8px;flex-wrap:wrap;">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
             (cThumb ? '<img src="' + cThumb + '" alt="รูปครู" style="width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />' : '') +
             '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (cThumb ? 'เปลี่ยนรูปถ่ายครู' : 'อัปโหลดรูปถ่ายครู') +
               '<input type="file" accept="image/*" class="hidden coach-photo" data-idx="' + idx + '" />' +
             '</label>' +
+            '<span style="font-size:10.5px;color:#94a3b8;">แนะนำ 400×500–600×750 px</span>' +
           '</div>' +
           (cThumb ? '<button type="button" class="btn btn-rose btn-xs coach-photo-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
         '</div>' +
@@ -7141,8 +7165,9 @@
             (draft.students.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-modal-stu-del" data-idx="' + idx + '">ลบ</button>' : '') +
           '</div>' +
           '<div class="row-between" style="font-size:12px;">' +
-            '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
               '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (thumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-modal-stu-photo" data-idx="' + idx + '" /></label>' +
+              '<span style="font-size:10.5px;color:#94a3b8;">แนะนำ 400×500–600×750 px</span>' +
               (thumb ? '<button type="button" class="btn btn-rose btn-xs cm-modal-stu-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
             '</div>' +
             (thumb ? '<img src="' + thumb + '" alt="" style="width:36px;height:36px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />' : '') +
@@ -7158,8 +7183,9 @@
             (draft.coaches.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-modal-coach-del" data-idx="' + idx + '">ลบ</button>' : '') +
           '</div>' +
           '<div class="row-between" style="font-size:12px;">' +
-            '<div style="display:flex;align-items:center;gap:8px;">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
               '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (cThumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-modal-coach-photo" data-idx="' + idx + '" /></label>' +
+              '<span style="font-size:10.5px;color:#94a3b8;">แนะนำ 400×500–600×750 px</span>' +
               (cThumb ? '<button type="button" class="btn btn-rose btn-xs cm-modal-coach-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
             '</div>' +
             (cThumb ? '<img src="' + cThumb + '" alt="" style="width:36px;height:36px;border-radius:8px;object-fit:cover;border:1px solid #cbd5e1;" />' : '') +
@@ -7514,6 +7540,7 @@
                   '<div class="row-wrap">' +
                     (safeImg(draft.photoUrl) ? '<img src="' + safeImg(draft.photoUrl) + '" style="width:44px;height:44px;border-radius:10px;object-fit:cover;border:1px solid #cbd5e1;" />' : '<span style="font-size:12px;color:#64748b;">ยังไม่มีรูปถ่ายกรรมการ</span>') +
                     '<label class="btn btn-outline btn-xs" style="cursor:pointer;">📷 ' + (draft.photoUrl ? 'เปลี่ยนรูปถ่าย' : 'อัปโหลดรูปถ่าย') + '<input type="file" accept="image/*" class="hidden" id="mJdgPhotoFile" /></label>' +
+                    '<span style="font-size:10.5px;color:#94a3b8;">แนะนำ 400×500–600×750 px</span>' +
                     (draft.photoUrl ? '<button type="button" class="btn btn-rose btn-xs" id="btnClearMJdgPhoto">ลบรูป</button>' : '') +
                   '</div>' +
                 '</div>' +
@@ -8927,8 +8954,9 @@
           (rf.students.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-stu-del" data-idx="' + idx + '">ลบ</button>' : '') +
         '</div>' +
         '<div class="row-between" style="font-size:12px;">' +
-          '<div style="display:flex;align-items:center;gap:8px;">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
             '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (thumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-stu-photo" data-idx="' + idx + '" /></label>' +
+            '<span style="font-size:10.5px;color:#94a3b8;">แนะนำ 400×500–600×750 px</span>' +
             (thumb ? '<button type="button" class="btn btn-rose btn-xs cm-stu-photo-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
           '</div>' +
           (thumb ? '<img src="' + thumb + '" alt="" style="width:32px;height:32px;border-radius:6px;object-fit:cover;" />' : '') +
@@ -8943,8 +8971,9 @@
           (rf.coaches.length > 1 ? '<button type="button" class="btn btn-rose btn-xs cm-coach-del" data-idx="' + idx + '">ลบ</button>' : '') +
         '</div>' +
         '<div class="row-between" style="font-size:12px;">' +
-          '<div style="display:flex;align-items:center;gap:8px;">' +
+          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
             '<label style="cursor:pointer;color:#047857;font-weight:700;">📷 ' + (cThumb ? 'เปลี่ยนรูป' : 'อัปโหลดรูป') + '<input type="file" accept="image/*" class="hidden cm-coach-photo" data-idx="' + idx + '" /></label>' +
+            '<span style="font-size:10.5px;color:#94a3b8;">แนะนำ 400×500–600×750 px</span>' +
             (cThumb ? '<button type="button" class="btn btn-rose btn-xs cm-coach-photo-clear" data-idx="' + idx + '">ลบรูป</button>' : '') +
           '</div>' +
           (cThumb ? '<img src="' + cThumb + '" alt="" style="width:32px;height:32px;border-radius:6px;object-fit:cover;" />' : '') +
@@ -10441,7 +10470,7 @@
                       '<label class="btn btn-sm" style="background:#f0fdfa;color:#115e59;border:1px solid #99f6e4;cursor:pointer;">อัปโหลดรูปภาพ<input type="file" accept="image/*" id="orgPhotoInp" style="display:none;" /></label>' +
                       (state.orgCommitteeForm.photoUrl ? '<button type="button" class="btn btn-sm" style="background:#fff1f2;color:#be123c;border:1px solid #fecdd3;" id="btnOrgRemovePhoto">ลบรูป</button>' : '') +
                     '</div>' +
-                    '<span style="font-size:11px;color:#64748b;">แนะนำภาพแนวตั้งหน้าตรง ระบบจะย่อขนาดอัตโนมัติ</span>' +
+                    '<span style="font-size:11px;color:#64748b;">แนะนำภาพแนวตั้งหน้าตรง 400×500–600×750 px (ย่อขนาดอัตโนมัติ)</span>' +
                   '</div>' +
                 '</div>' +
                 '<div><label class="field-label">ชื่อ-นามสกุล *</label><input type="text" class="input" id="orgNameInp" value="' + esc(state.orgCommitteeForm.name) + '" placeholder="เช่น นายสมชาย ใจดี" required /></div>' +
@@ -11524,13 +11553,13 @@
     };
 
     const bgLabels = [
-      { key: 'cardLogoUrl', label: 'ตราสัญลักษณ์หัวบัตรทุกชนิด (PNG โปร่งใส)', isLogo: true },
-      { key: 'bannerBgUrl', label: 'รูปแบนเนอร์หน้าแรก' },
-      { key: 'studentCardBgUrl', label: 'พื้นหลังบัตรผู้เข้าแข่งขัน' },
-      { key: 'coachCardBgUrl', label: 'พื้นหลังบัตรครูผู้ฝึกสอน' },
-      { key: 'judgeCardBgUrl', label: 'พื้นหลังบัตรกรรมการ' },
-      { key: 'organizerCardBgUrl', label: 'พื้นหลังบัตรกรรมการจัดงาน' },
-      { key: 'certBgUrl', label: 'พื้นหลังเกียรติบัตร (A4 แนวนอน)' },
+      { key: 'cardLogoUrl', label: 'ตราสัญลักษณ์หัวบัตรทุกชนิด (PNG โปร่งใส)', hint: 'แนะนำ 400×400 – 512×512 px (PNG/WebP โปร่งใส)', isLogo: true },
+      { key: 'bannerBgUrl', label: 'รูปแบนเนอร์หน้าแรก', hint: 'แนะนำแนวนอน 1600×500 px (แปลงเป็น WebP อัตโนมัติ)' },
+      { key: 'studentCardBgUrl', label: 'พื้นหลังบัตรผู้เข้าแข่งขัน', hint: 'แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)' },
+      { key: 'coachCardBgUrl', label: 'พื้นหลังบัตรครูผู้ฝึกสอน', hint: 'แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)' },
+      { key: 'judgeCardBgUrl', label: 'พื้นหลังบัตรกรรมการ', hint: 'แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)' },
+      { key: 'organizerCardBgUrl', label: 'พื้นหลังบัตรกรรมการจัดงาน', hint: 'แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)' },
+      { key: 'certBgUrl', label: 'พื้นหลังเกียรติบัตร (A4 แนวนอน)', hint: 'แนะนำ 1600×1130 px (แปลงเป็น WebP อัตโนมัติ)' },
     ];
 
     const editSch = state.editingSchoolId ? getSchool(state.editingSchoolId) : null;
@@ -11693,7 +11722,8 @@
               return '<div class="card-compact stack-sm"><strong style="font-size:13px;">' + esc(b.label) + '</strong>' +
                 (url ? '<img src="' + url + '" style="' + imgStyle + '" />' : '<div style="height:90px;background:#f1f5f9;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#94a3b8;">' + (b.isLogo ? 'ยังไม่ได้อัปโหลดตราสัญลักษณ์' : 'ใช้ค่าเริ่มต้น') + '</div>') +
                 '<div class="row-between"><label class="btn btn-outline btn-xs" style="cursor:pointer;">อัปโหลด<input type="file" accept="image/*" class="hidden bg-upload" data-key="' + esc(b.key) + '" /></label>' +
-                (url ? '<button type="button" class="btn btn-rose btn-xs bg-clear" data-key="' + esc(b.key) + '">ลบ</button>' : '') + '</div></div>';
+                (url ? '<button type="button" class="btn btn-rose btn-xs bg-clear" data-key="' + esc(b.key) + '">ลบ</button>' : '') + '</div>' +
+                (b.hint ? '<div style="font-size:10.5px;color:#64748b;line-height:1.35;">' + esc(b.hint) + '</div>' : '') + '</div>';
             }).join('') +
           '</div>' +
         '</div>';
@@ -11779,6 +11809,7 @@
                   ? '<img src="' + safeImg(state.editingJudgePhotoDraft) + '" style="width:44px;height:44px;border-radius:10px;object-fit:cover;border:1px solid #cbd5e1;" />'
                   : '<span style="font-size:12.5px;color:#64748b;">ยังไม่มีรูปถ่ายกรรมการ</span>') +
                 '<label class="btn btn-outline btn-xs" style="cursor:pointer;">📷 ' + (state.editingJudgePhotoDraft ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ') + '<input type="file" accept="image/*" class="hidden" id="admJdgPhotoFile" /></label>' +
+                '<span style="font-size:10.5px;color:#94a3b8;">แนะนำแนวตั้ง 400×500–600×750 px</span>' +
                 (state.editingJudgePhotoDraft ? '<button type="button" class="btn btn-rose btn-xs" id="btnClearJdgPhoto">ลบรูป</button>' : '') +
               '</div>' +
               '<div class="row-wrap"><button type="submit" class="btn btn-sky">' + (editJdg ? 'บันทึกแก้ไขกรรมการ' : '+ เพิ่มกรรมการ') + '</button>' + (editJdg ? '<button type="button" class="btn btn-outline" id="btnCancelJdgEdit">ยกเลิก</button>' : '') + '</div>' +
@@ -12175,10 +12206,19 @@
         const file = inp.files && inp.files[0];
         if (!file) return;
         const bgKey = inp.getAttribute('data-key');
-        const maxDim = bgKey === 'bannerBgUrl' ? 1920 : (bgKey === 'cardLogoUrl' ? 600 : 1600);
+        const bgCfgMap = {
+          cardLogoUrl: { maxDim: 512, quality: 0.9, preferWebp: false },
+          bannerBgUrl: { maxDim: 1600, quality: 0.82, preferWebp: true },
+          studentCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          coachCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          judgeCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          organizerCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          certBgUrl: { maxDim: 1600, quality: 0.82, preferWebp: true },
+        };
+        const bgCfg = bgCfgMap[bgKey] || { maxDim: 1000, quality: 0.8, preferWebp: true };
         try {
           const prevBgUrl = state.backgrounds[bgKey] || '';
-          const uploadedUrl = await uploadImageFile(file, 'backgrounds', maxDim, 0.85, prevBgUrl);
+          const uploadedUrl = await uploadImageFile(file, 'backgrounds', bgCfg.maxDim, bgCfg.quality, prevBgUrl, bgCfg.preferWebp);
           const res = await apiCall('save_background', { key: bgKey, dataUrl: uploadedUrl });
           showToast(res.message); renderAll();
         } catch (err) { showToast(err.message, 'error'); }

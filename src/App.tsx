@@ -570,7 +570,12 @@ const LEGACY_LOCAL_KEYS = [
   'makhapuja_2570_bg_cert'
 ];
 
-async function compressImageFile(file: File, maxDimension = 640, quality = 0.82): Promise<string> {
+async function compressImageFile(
+  file: File,
+  maxDimension = 640,
+  quality = 0.82,
+  preferWebp = false
+): Promise<string> {
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
@@ -598,7 +603,13 @@ async function compressImageFile(file: File, maxDimension = 640, quality = 0.82)
         const targetW = Math.max(1, Math.round(w * scale));
         const targetH = Math.max(1, Math.round(h * scale));
 
-        if (isStandardSafeRaw && scale === 1 && rawDataUrl.length <= 280_000) {
+        const canKeepRaw =
+          isStandardSafeRaw &&
+          scale === 1 &&
+          (preferWebp
+            ? file.type === 'image/webp' && rawDataUrl.length <= 220_000
+            : rawDataUrl.length <= 280_000);
+        if (canKeepRaw) {
           resolve(rawDataUrl);
           return;
         }
@@ -612,6 +623,30 @@ async function compressImageFile(file: File, maxDimension = 640, quality = 0.82)
           return;
         }
         ctx.drawImage(img, 0, 0, targetW, targetH);
+
+        if (preferWebp) {
+          const webpUrl = canvas.toDataURL('image/webp', quality);
+          if (webpUrl.startsWith('data:image/webp')) {
+            if (file.type === 'image/webp' && scale === 1 && webpUrl.length >= rawDataUrl.length) {
+              resolve(rawDataUrl);
+            } else {
+              resolve(webpUrl);
+            }
+            return;
+          }
+          // Fallback for browsers without WebP canvas encoding: keep transparent PNG clean on white JPEG
+          const fallbackCanvas = document.createElement('canvas');
+          fallbackCanvas.width = targetW;
+          fallbackCanvas.height = targetH;
+          const fCtx = fallbackCanvas.getContext('2d');
+          if (fCtx) {
+            fCtx.fillStyle = '#ffffff';
+            fCtx.fillRect(0, 0, targetW, targetH);
+            fCtx.drawImage(canvas, 0, 0);
+            resolve(fallbackCanvas.toDataURL('image/jpeg', quality));
+            return;
+          }
+        }
 
         if (file.type === 'image/png') {
           const pngUrl = canvas.toDataURL('image/png');
@@ -11098,22 +11133,25 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-amber-700 font-semibold cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{regForm.studentPhotos[idx] ? 'เปลี่ยนรูปถ่ายนักเรียน' : 'อัปโหลดรูปถ่ายนักเรียน'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        disabled={isUploadingImage}
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.currentTarget.value = '';
-                          void handleStudentPhotoUpload(idx, f);
-                        }}
-                      />
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-amber-700 font-semibold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{regForm.studentPhotos[idx] ? 'เปลี่ยนรูปถ่ายนักเรียน' : 'อัปโหลดรูปถ่ายนักเรียน'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={isUploadingImage}
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            void handleStudentPhotoUpload(idx, f);
+                          }}
+                        />
+                      </label>
+                      <span className="text-[10.5px] text-slate-400">แนะนำ 400×500–600×750 px</span>
+                    </div>
                     {regForm.studentPhotos[idx] && (
                       <div className="flex items-center gap-2">
                         <img
@@ -11203,22 +11241,25 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-emerald-700 font-semibold cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{regForm.coachPhotos[idx] ? 'เปลี่ยนรูปถ่ายครูผู้ฝึกสอน' : 'อัปโหลดรูปถ่ายครูผู้ฝึกสอน'}</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        disabled={isUploadingImage}
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          e.currentTarget.value = '';
-                          void handleCoachPhotoUpload(idx, f);
-                        }}
-                      />
-                    </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-emerald-700 font-semibold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{regForm.coachPhotos[idx] ? 'เปลี่ยนรูปถ่ายครูผู้ฝึกสอน' : 'อัปโหลดรูปถ่ายครูผู้ฝึกสอน'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          disabled={isUploadingImage}
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.currentTarget.value = '';
+                            void handleCoachPhotoUpload(idx, f);
+                          }}
+                        />
+                      </label>
+                      <span className="text-[10.5px] text-slate-400">แนะนำ 400×500–600×750 px</span>
+                    </div>
                     {regForm.coachPhotos[idx] && (
                       <div className="flex items-center gap-2">
                         <img
@@ -20854,7 +20895,7 @@ export default function App() {
                               </button>
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-500">แนะนำภาพแนวตั้งหน้าตรง ระบบจะย่อขนาดอัตโนมัติ</p>
+                          <p className="text-[11px] text-slate-500">แนะนำภาพแนวตั้งหน้าตรง 400×500–600×750 px (ย่อขนาดอัตโนมัติ)</p>
                         </div>
                       </div>
 
@@ -22061,8 +22102,17 @@ export default function App() {
       if (!file) return;
       setIsUploadingImage(true);
       try {
-        const maxDim = bgKey === 'bannerBgUrl' ? 1920 : bgKey === 'cardLogoUrl' ? 600 : 1600;
-        const compressed = await compressImageFile(file, maxDim, 0.85);
+        const bgUploadConfig: Record<BackgroundKey, { maxDim: number; quality: number; preferWebp: boolean }> = {
+          cardLogoUrl: { maxDim: 512, quality: 0.9, preferWebp: false },
+          bannerBgUrl: { maxDim: 1600, quality: 0.82, preferWebp: true },
+          studentCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          coachCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          judgeCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          organizerCardBgUrl: { maxDim: 1000, quality: 0.8, preferWebp: true },
+          certBgUrl: { maxDim: 1600, quality: 0.82, preferWebp: true },
+        };
+        const cfg = bgUploadConfig[bgKey] || { maxDim: 1000, quality: 0.8, preferWebp: true };
+        const compressed = await compressImageFile(file, cfg.maxDim, cfg.quality, cfg.preferWebp);
         if (!compressed || !compressed.startsWith('data:image/')) {
           showToast('ไม่สามารถใช้งานไฟล์รูปภาพนี้ได้ กรุณาเลือกไฟล์ PNG, JPG หรือ WebP', 'error');
           return;
@@ -22619,6 +22669,7 @@ export default function App() {
                           }}
                         />
                       </label>
+                      <p className="text-[11px] text-slate-500">แนะนำแนวนอนไม่เกิน 1400 px (PNG / JPG / WebP ย่อขนาดอัตโนมัติ)</p>
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-500 mb-1">หรือระบุลิงก์ URL รูปภาพ (HTTPS)</label>
                         <input
@@ -22892,7 +22943,7 @@ export default function App() {
                     }}
                   />
                 </label>
-                {cardLogoUrl ? (
+                {cardLogoUrl && (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-violet-200 bg-violet-50/40 px-3 py-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <img src={safeImageUrl(cardLogoUrl)} alt="ตัวอย่างตราสัญลักษณ์หัวบัตร" className="h-11 max-w-[84px] w-auto rounded object-contain bg-white border border-violet-200 p-0.5 shrink-0" />
@@ -22906,11 +22957,10 @@ export default function App() {
                       ลบตราสัญลักษณ์
                     </button>
                   </div>
-                ) : (
-                  <p className="text-[11px] text-slate-500">
-                    ใช้แสดงที่ส่วนหัวของบัตรผู้เข้าแข่งขัน บัตรครูผู้ฝึกสอน และบัตรกรรมการตัดสิน (แนะนำไฟล์ PNG พื้นหลังโปร่งใส)
-                  </p>
                 )}
+                <p className="text-[11px] text-slate-500">
+                  แนะนำ 400×400 – 512×512 px (PNG/WebP พื้นหลังโปร่งใส ย่อขนาดอัตโนมัติ)
+                </p>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -22929,7 +22979,7 @@ export default function App() {
                     }}
                   />
                 </label>
-                {bannerBgUrl ? (
+                {bannerBgUrl && (
                   <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/40 px-2.5 py-1.5">
                     <div className="flex items-center gap-2 min-w-0">
                       <img src={bannerBgUrl} alt="ตัวอย่างแบนเนอร์" className="w-20 h-9 rounded object-contain bg-white border border-sky-200 shrink-0" />
@@ -22943,11 +22993,10 @@ export default function App() {
                       ลบรูปแบนเนอร์
                     </button>
                   </div>
-                ) : (
-                  <p className="text-[11px] text-slate-500">
-                    ระบบจะแสดงแบนเนอร์ตามขนาดและสัดส่วนภาพจริงอัตโนมัติ (แนะนำแนวนอน เช่น 1600×500 px)
-                  </p>
                 )}
+                <p className="text-[11px] text-slate-500">
+                  แนะนำแนวนอน 1600×500 px (แปลงเป็น WebP อัตโนมัติ)
+                </p>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -22981,6 +23030,9 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                <p className="text-[11px] text-slate-500">
+                  แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)
+                </p>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -23014,6 +23066,9 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                <p className="text-[11px] text-slate-500">
+                  แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)
+                </p>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -23047,6 +23102,9 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                <p className="text-[11px] text-slate-500">
+                  แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)
+                </p>
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -23080,6 +23138,9 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                <p className="text-[11px] text-slate-500">
+                  แนะนำแนวตั้ง 650×1000 px (แปลงเป็น WebP อัตโนมัติ)
+                </p>
               </div>
 
               <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -23113,6 +23174,9 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                <p className="text-[11px] text-slate-500">
+                  แนะนำ A4 แนวนอน 1600×1130 px (แปลงเป็น WebP อัตโนมัติ)
+                </p>
               </div>
             </div>
           </div>
@@ -23545,21 +23609,24 @@ export default function App() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2">
               <div className="flex flex-wrap items-center gap-3">
-                <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer">
-                  <Upload className="w-4 h-4" />
-                  <span>{adminJudgeForm.photoUrl ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ (บันทึกลงเซิร์ฟเวอร์)'}</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled={isUploadingImage}
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      e.currentTarget.value = '';
-                      void handleJudgePhotoAdminUpload(f);
-                    }}
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer">
+                    <Upload className="w-4 h-4" />
+                    <span>{adminJudgeForm.photoUrl ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ (บันทึกลงเซิร์ฟเวอร์)'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={isUploadingImage}
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.currentTarget.value = '';
+                        void handleJudgePhotoAdminUpload(f);
+                      }}
+                    />
+                  </label>
+                  <span className="text-[11px] text-slate-400">แนะนำแนวตั้งหน้าตรง 400×500–600×750 px</span>
+                </div>
                 {adminJudgeForm.photoUrl && (
                   <div className="flex items-center gap-2">
                     <img
@@ -29139,26 +29206,29 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-amber-700 font-semibold cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>
-                              {bySchoolEditForm.studentPhotos[idx]
-                                ? 'เปลี่ยนรูปถ่ายนักเรียน'
-                                : 'อัปโหลดรูปถ่ายนักเรียน'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              disabled={isUploadingImage}
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                e.currentTarget.value = '';
-                                void handleBySchoolEditPhotoUpload('student', idx, f);
-                              }}
-                            />
-                          </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-amber-700 font-semibold cursor-pointer">
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>
+                                {bySchoolEditForm.studentPhotos[idx]
+                                  ? 'เปลี่ยนรูปถ่ายนักเรียน'
+                                  : 'อัปโหลดรูปถ่ายนักเรียน'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                disabled={isUploadingImage}
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.currentTarget.value = '';
+                                  void handleBySchoolEditPhotoUpload('student', idx, f);
+                                }}
+                              />
+                            </label>
+                            <span className="text-[10.5px] text-slate-400">แนะนำ 400×500–600×750 px</span>
+                          </div>
                           {bySchoolEditForm.studentPhotos[idx] && (
                             <div className="flex items-center gap-2">
                               <img
@@ -29288,26 +29358,29 @@ export default function App() {
                           )}
                         </div>
 
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-emerald-700 font-semibold cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>
-                              {bySchoolEditForm.coachPhotos[idx]
-                                ? 'เปลี่ยนรูปถ่ายครูผู้ฝึกสอน'
-                                : 'อัปโหลดรูปถ่ายครูผู้ฝึกสอน'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              disabled={isUploadingImage}
-                              className="hidden"
-                              onChange={(e) => {
-                                const f = e.target.files?.[0];
-                                e.currentTarget.value = '';
-                                void handleBySchoolEditPhotoUpload('coach', idx, f);
-                              }}
-                            />
-                          </label>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <label className="inline-flex items-center gap-1.5 text-slate-600 hover:text-emerald-700 font-semibold cursor-pointer">
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>
+                                {bySchoolEditForm.coachPhotos[idx]
+                                  ? 'เปลี่ยนรูปถ่ายครูผู้ฝึกสอน'
+                                  : 'อัปโหลดรูปถ่ายครูผู้ฝึกสอน'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                disabled={isUploadingImage}
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.currentTarget.value = '';
+                                  void handleBySchoolEditPhotoUpload('coach', idx, f);
+                                }}
+                              />
+                            </label>
+                            <span className="text-[10.5px] text-slate-400">แนะนำ 400×500–600×750 px</span>
+                          </div>
                           {bySchoolEditForm.coachPhotos[idx] && (
                             <div className="flex items-center gap-2">
                               <img
@@ -30308,14 +30381,15 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
-                  <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer">
-                    <Upload className="w-4 h-4" />
-                    <span>{adminJudgeEditModal.photoUrl ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      disabled={isUploadingImage}
-                      className="hidden"
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-sky-700 hover:text-sky-800 cursor-pointer">
+                      <Upload className="w-4 h-4" />
+                      <span>{adminJudgeEditModal.photoUrl ? 'เปลี่ยนรูปถ่ายกรรมการ' : 'อัปโหลดรูปถ่ายกรรมการ'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={isUploadingImage}
+                        className="hidden"
                       onChange={async (e) => {
                         const f = e.target.files?.[0];
                         e.currentTarget.value = '';
@@ -30334,7 +30408,9 @@ export default function App() {
                         }
                       }}
                     />
-                  </label>
+                    </label>
+                    <span className="text-[11px] text-slate-400">แนะนำแนวตั้งหน้าตรง 400×500–600×750 px</span>
+                  </div>
                   {adminJudgeEditModal.photoUrl && (
                     <div className="flex items-center gap-2">
                       <img
@@ -30767,6 +30843,7 @@ export default function App() {
                           }}
                         />
                       </label>
+                      <p className="text-[11px] text-slate-500">แนะนำแนวนอนไม่เกิน 1400 px (PNG / JPG / WebP ย่อขนาดอัตโนมัติ)</p>
                       <input
                         type="text"
                         value={adminAnnouncementEditModal.mediaUrl}

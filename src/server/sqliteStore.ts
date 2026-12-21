@@ -39,10 +39,12 @@ export interface StoreBackendDriver {
   deleteDharmaClaim(registrationId: string): void;
   deleteDharmaClaimsByActor(actorId: string): number;
   purgeExpiredDharmaClaims(nowMs?: number): void;
+  close?: () => void;
 }
 
 interface SqliteDatabaseLike {
   exec(sql: string): void;
+  close?: () => void;
   prepare(sql: string): {
     get(...params: unknown[]): Record<string, unknown> | undefined;
     all(...params: unknown[]): Array<Record<string, unknown>>;
@@ -52,8 +54,14 @@ interface SqliteDatabaseLike {
 
 function tryOpenNodeSqlite(dbFile: string): SqliteDatabaseLike | null {
   try {
-    const req = createRequire(import.meta.url);
-    const mod = req('node:sqlite') as { DatabaseSync?: new (p: string) => SqliteDatabaseLike };
+    let mod: { DatabaseSync?: new (p: string) => SqliteDatabaseLike } | null = null;
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url) {
+      const req = createRequire(import.meta.url);
+      mod = req('node:sqlite') as { DatabaseSync?: new (p: string) => SqliteDatabaseLike };
+    } else if (typeof process !== 'undefined' && typeof process.cwd === 'function') {
+      const req = createRequire(`${process.cwd()}/package.json`);
+      mod = req('node:sqlite') as { DatabaseSync?: new (p: string) => SqliteDatabaseLike };
+    }
     if (!mod || typeof mod.DatabaseSync !== 'function') {
       return null;
     }
@@ -233,6 +241,13 @@ export function createStoreBackendDriver(options: {
       },
       purgeExpiredDharmaClaims(nowMs = Date.now()): void {
         purgeExpiredStmt.run(nowMs);
+      },
+      close(): void {
+        try {
+          sqlite.close?.();
+        } catch {
+          // ignore close error on shutdown
+        }
       },
     };
   }
