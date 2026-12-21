@@ -5021,10 +5021,10 @@
     const heroHtml = bannerBg
       ? '<div class="hero-banner-custom">' +
           '<img src="' + bannerBg + '" alt="' + esc(state.eventMeta.titleTh) + '" />' +
-          '<div class="row-between" style="padding:16px 20px;background:linear-gradient(to right,#fffbeb,#fff,#fff7ed);border-top:1px solid #fde68a;">' +
-            '<div><div style="font-size:12px;font-weight:700;color:#b45309;">✨ ' + esc(state.eventMeta.dateTh) + '</div>' +
-            '<div style="font-size:13px;color:#475569;">สถานที่จัดการแข่งขัน: <strong>' + esc(state.eventMeta.venueTh) + '</strong></div></div>' +
-            '<div class="row-wrap">' +
+          '<div class="row-between" style="padding:16px 20px;background:linear-gradient(to right,#fffbeb,#fff,#fff7ed);border-top:1px solid #fde68a;gap:12px;">' +
+            '<div style="min-width:0;flex:1;"><div style="font-size:12px;font-weight:700;color:#b45309;">✨ ' + esc(state.eventMeta.dateTh) + '</div>' +
+            '<div style="font-size:11.5px;line-height:1.5;color:#475569;margin-top:2px;">สถานที่จัดการแข่งขัน: <strong style="color:#1e293b;">' + esc(state.eventMeta.venueTh) + '</strong></div></div>' +
+            '<div class="row-wrap" style="flex-shrink:0;">' +
               '<button type="button" class="btn btn-amber btn-sm" data-go="register">📝 ระบบสมัครแข่งขัน</button>' +
               '<button type="button" class="btn btn-outline btn-sm" data-go="competitions">📋 ดูรายการแข่งขัน (10 รายการ)</button>' +
               '<button type="button" class="btn btn-dark btn-sm" data-go="results">🏆 ประกาศผลคะแนน</button>' +
@@ -5034,7 +5034,7 @@
       : '<div class="hero-banner">' +
           '<div class="hero-pill">✨ ' + esc(state.eventMeta.dateTh) + '</div>' +
           '<h1 class="hero-title">' + esc(state.eventMeta.titleTh) + '</h1>' +
-          '<p style="color:#fffbeb;font-size:15px;margin:0 0 18px;">สถานที่จัดการแข่งขัน: <strong>' + esc(state.eventMeta.venueTh) + '</strong> • ดำเนินการโดยคณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ ภาค 11</p>' +
+          '<p style="color:#fffbeb;font-size:13px;line-height:1.55;margin:0 0 18px;">สถานที่จัดการแข่งขัน: <strong>' + esc(state.eventMeta.venueTh) + '</strong> • ดำเนินการโดยคณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ ภาค 11</p>' +
           '<div class="row-wrap">' +
             '<button type="button" class="btn btn-white" style="color:#ea580c;" data-go="register">📝 ระบบสมัครแข่งขัน</button>' +
             '<button type="button" class="btn" style="background:rgba(255,255,255,0.18);color:#fff;border-color:rgba(255,255,255,0.35);" data-go="competitions">📋 ดูรายการแข่งขัน (10 รายการ)</button>' +

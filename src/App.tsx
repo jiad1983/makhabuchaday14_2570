@@ -10233,16 +10233,16 @@ export default function App() {
               />
             </div>
             <div className="px-5 py-4 bg-gradient-to-r from-amber-50/90 via-white to-orange-50/90 border-t border-amber-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="space-y-0.5">
+              <div className="space-y-0.5 min-w-0 flex-1">
                 <div className="text-xs font-bold text-amber-700 flex items-center gap-1.5">
                   <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                   <span>{EVENT_DATE_TH}</span>
                 </div>
-                <div className="text-xs sm:text-sm text-slate-600">
+                <div className="text-[11px] sm:text-xs leading-relaxed text-slate-600">
                   สถานที่จัดการแข่งขัน: <strong className="text-slate-800">{EVENT_VENUE_TH}</strong>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2.5">
+              <div className="flex flex-wrap gap-2.5 shrink-0">
                 <button
                   onClick={() => handleSelectMenu('register')}
                   className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer"
@@ -10277,7 +10277,7 @@ export default function App() {
               <h1 className="text-2xl sm:text-3xl lg:text-4xl font-bold leading-tight">
                 {EVENT_TITLE_TH}
               </h1>
-              <p className="text-amber-50 text-sm sm:text-base leading-relaxed">
+              <p className="text-amber-50/95 text-xs sm:text-sm leading-relaxed">
                 สถานที่จัดการแข่งขัน: <strong>{EVENT_VENUE_TH}</strong> • ดำเนินการโดยคณะสงฆ์อำเภอศีขรภูมิ จังหวัดสุรินทร์ ภาค 11
               </p>
 
