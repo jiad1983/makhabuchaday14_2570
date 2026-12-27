@@ -1077,6 +1077,108 @@
     return state.authSession.role === 'judge' ? getJudge(state.authSession.judgeId) : null;
   }
 
+  const THAI_MONTH_MAP = {
+    'มกราคม': 1, 'ม.ค.': 1, 'ม.ค': 1,
+    'กุมภาพันธ์': 2, 'ก.พ.': 2, 'ก.พ': 2,
+    'มีนาคม': 3, 'มี.ค.': 3, 'มี.ค': 3,
+    'เมษายน': 4, 'เม.ย.': 4, 'เม.ย': 4,
+    'พฤษภาคม': 5, 'พ.ค.': 5, 'พ.ค': 5,
+    'มิถุนายน': 6, 'มิ.ย.': 6, 'มิ.ย': 6,
+    'กรกฎาคม': 7, 'ก.ค.': 7, 'ก.ค': 7,
+    'สิงหาคม': 8, 'ส.ค.': 8, 'ส.ค': 8,
+    'กันยายน': 9, 'ก.ย.': 9, 'ก.ย': 9,
+    'ตุลาคม': 10, 'ต.ค.': 10, 'ต.ค': 10,
+    'พฤศจิกายน': 11, 'พ.ย.': 11, 'พ.ย': 11,
+    'ธันวาคม': 12, 'ธ.ค.': 12, 'ธ.ค': 12
+  };
+
+  function toArabicDigits(input) {
+    return String(input || '').replace(/[๐-๙]/g, function (ch) {
+      return String(ch.charCodeAt(0) - 0x0e50);
+    });
+  }
+
+  function parseThaiScheduleStartMs(dateLabel, fallbackLabel) {
+    const fallback = fallbackLabel || (state.eventMeta && state.eventMeta.dateTh) || '';
+    const candidates = [dateLabel, fallback].filter(function (v) { return Boolean(v && String(v).trim()); });
+    const monthNames = Object.keys(THAI_MONTH_MAP).sort(function (a, b) { return b.length - a.length; });
+    const escapedMonths = monthNames.map(function (m) { return m.replace(/\./g, '\\.'); }).join('|');
+    const thaiRe = new RegExp('(\\d{1,2})\\s*(' + escapedMonths + ')\\s*(?:พ\\.ศ\\.?\\s*)?(\\d{4})');
+
+    for (let i = 0; i < candidates.length; i += 1) {
+      const text = toArabicDigits(candidates[i]).trim();
+      const isoMatch = text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+      if (isoMatch) {
+        let year = Number(isoMatch[1]);
+        if (year >= 2400) year -= 543;
+        const month = Number(isoMatch[2]);
+        const day = Number(isoMatch[3]);
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+          const ms = Date.parse(year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0') + 'T08:00:00+07:00');
+          if (!Number.isNaN(ms)) return ms;
+        }
+      }
+      const slashMatch = text.match(/(\d{1,2})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{4})/);
+      if (slashMatch) {
+        const day = Number(slashMatch[1]);
+        const month = Number(slashMatch[2]);
+        let year = Number(slashMatch[3]);
+        if (year >= 2400) year -= 543;
+        if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+          const ms = Date.parse(year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0') + 'T08:00:00+07:00');
+          if (!Number.isNaN(ms)) return ms;
+        }
+      }
+      const thaiMatch = text.match(thaiRe);
+      if (thaiMatch) {
+        const day = Number(thaiMatch[1]);
+        const month = THAI_MONTH_MAP[thaiMatch[2]];
+        let year = Number(thaiMatch[3]);
+        if (year >= 2400) year -= 543;
+        if (month && day >= 1 && day <= 31) {
+          const ms = Date.parse(year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0') + 'T08:00:00+07:00');
+          if (!Number.isNaN(ms)) return ms;
+        }
+      }
+    }
+    return null;
+  }
+
+  function getCompetitionResultStatus(isApproved, dateLabel, nowMs, judgeCompleted) {
+    if (isApproved) {
+      return {
+        key: 'announced',
+        label: 'ประกาศผลแล้ว',
+        order: 3,
+        badgeCls: 'badge-emerald'
+      };
+    }
+    if (judgeCompleted) {
+      return {
+        key: 'pending_approval',
+        label: 'รออนุมัติผล',
+        order: 2,
+        badgeCls: 'badge-sky'
+      };
+    }
+    const startMs = parseThaiScheduleStartMs(dateLabel);
+    const currentMs = typeof nowMs === 'number' ? nowMs : Date.now();
+    if (startMs !== null && currentMs < startMs) {
+      return {
+        key: 'upcoming',
+        label: 'ยังไม่ถึงกำหนดแข่งขัน',
+        order: 0,
+        badgeCls: 'badge-slate'
+      };
+    }
+    return {
+      key: 'in_progress',
+      label: 'กำลังดำเนินการแข่งขัน',
+      order: 1,
+      badgeCls: 'badge-amber'
+    };
+  }
+
   function getRankAwardLabel(rankNum, isAbsent, hasScore, otherPrefix) {
     if (isAbsent) return 'ไม่เข้าร่วมแข่งขัน';
     if (!hasScore || !rankNum || rankNum <= 0) return 'เข้าร่วมการแข่งขัน';
@@ -6805,8 +6907,10 @@
           ? ' <span class="badge badge-amber">' + esc(getRankAwardLabel(rankedEntry.rankNum, false, true, 'อันดับที่')) + '</span>' +
             (receiveOrder ? ' <span class="badge badge-amber" style="background:#fffbeb;border:1px solid #fcd34d;color:#92400e;">🏆 เข้ารับโล่ลำดับที่ ' + receiveOrder + '</span>' : '')
           : '';
+        const regSched = state.schedules[reg.competitionId + '__' + String(reg.level || '').trim()] || state.schedules[reg.competitionId + '__' + reg.level];
+        const regStatusInfo = getCompetitionResultStatus(Boolean(meta.approved), regSched && regSched.dateLabel, Date.now(), Boolean(meta.judgeCompleted));
         return '<div class="card-compact row-between">' +
-          '<div><span class="badge badge-slate">' + esc(reg.level) + '</span> ' + (isAbsent ? '<span class="badge badge-rose">ไม่เข้าร่วมแข่งขัน</span>' : (meta.approved ? '<span class="badge badge-emerald">อนุมัติผลแล้ว</span>' : '<span class="badge badge-amber">รออนุมัติผล</span>')) + rankStr +
+          '<div><span class="badge badge-slate">' + esc(reg.level) + '</span> ' + (isAbsent ? '<span class="badge badge-rose">ไม่เข้าร่วมแข่งขัน</span>' : '<span class="badge ' + regStatusInfo.badgeCls + '">' + esc(regStatusInfo.label) + '</span>') + rankStr +
           '<h3 style="margin:6px 0 4px;">' + esc(comp ? comp.name : '-') + '</h3>' +
           '<div style="font-size:13px;color:#475569;">ผู้เข้าแข่งขัน: ' + esc((reg.students || []).map(function (s) { return s.name; }).join(', ')) + '</div></div>' +
           '<div class="row-wrap"><div class="card-compact" style="min-width:110px;text-align:center;"><div style="font-size:11px;color:#64748b;">คะแนนรวม</div><strong style="font-size:18px;">' + (!isAbsent && meta.approved && hasScore ? effScore.toFixed(2) : '-') + '</strong></div><span class="badge ' + medal.badgeCls + '" style="padding:10px 16px;font-size:13px;">' + esc(medal.label) + '</span></div>' +
@@ -6846,19 +6950,28 @@
       state.competitions.forEach(function (c) {
         c.levels.forEach(function (lvl) {
           const key = c.id + '__' + lvl;
-          const meta = state.evalMeta[key] || { status: 'pending', approved: false };
+          const normKey = c.id + '__' + String(lvl || '').trim();
+          const meta = state.evalMeta[normKey] || state.evalMeta[key] || { status: 'pending', approved: false };
+          const sched = state.schedules[normKey] || state.schedules[key];
+          const rowDateLabel = (sched && sched.dateLabel) || (state.eventMeta && state.eventMeta.dateTh) || '';
+          const statusInfo = getCompetitionResultStatus(Boolean(meta.approved), rowDateLabel, Date.now(), Boolean(meta.judgeCompleted));
           const regs = state.registrations.filter(function (r) { return r.competitionId === c.id && r.level === lvl; });
           const ranked = buildCompetitionRankedList(c.id, lvl);
           const scored = ranked.filter(function (x) { return !x.isAbsent && x.hasScore; }).length;
           const tieCheck = detectTop5Ties(ranked);
           if (state.resultsSearch && (c.name + ' ' + lvl).toLowerCase().indexOf(state.resultsSearch.toLowerCase()) === -1) return;
-          if (state.resultsApprovalFilter === 'approved' && !meta.approved) return;
+          if ((state.resultsApprovalFilter === 'approved' || state.resultsApprovalFilter === 'announced') && statusInfo.key !== 'announced') return;
+          if (state.resultsApprovalFilter === 'pending_approval' && statusInfo.key !== 'pending_approval') return;
+          if (state.resultsApprovalFilter === 'in_progress' && statusInfo.key !== 'in_progress') return;
+          if (state.resultsApprovalFilter === 'upcoming' && statusInfo.key !== 'upcoming') return;
           if (state.resultsApprovalFilter === 'pending' && meta.approved) return;
           pairs.push({
             comp: c,
             level: lvl,
             key: key,
             meta: meta,
+            dateLabel: rowDateLabel,
+            statusInfo: statusInfo,
             teamsCount: regs.length,
             scoredCount: scored,
             hasTop5Tie: tieCheck.hasTop5Tie,
@@ -6867,11 +6980,15 @@
         });
       });
       return pairs.map(function (p) {
-        const statusBadge = p.meta.approved
-          ? '<span class="badge badge-emerald">อนุมัติแล้ว</span>'
-          : (p.meta.judgeCompleted
-            ? '<span class="badge badge-sky" title="' + esc(p.meta.judgeCompletedBy ? ('แจ้งโดย ' + p.meta.judgeCompletedBy) : '') + '">กรรมการตัดสินครบแล้ว รออนุมัติ</span>'
-            : '<span class="badge badge-amber">รอการอนุมัติ</span>');
+        const titleAttr = p.statusInfo.key === 'upcoming'
+          ? ' title="กำหนดแข่งขัน ' + esc(p.dateLabel) + ' เวลา 08.00 น. เป็นต้นไป"'
+          : (p.statusInfo.key === 'pending_approval' && p.meta.judgeCompletedBy
+            ? ' title="แจ้งโดย ' + esc(p.meta.judgeCompletedBy) + '"'
+            : '');
+        const statusBadge = '<span class="badge ' + p.statusInfo.badgeCls + '"' + titleAttr + '>' + esc(p.statusInfo.label) + '</span>' +
+          ((p.statusInfo.key === 'pending_approval' && p.meta.judgeCompletedBy)
+            ? '<div style="margin-top:3px;font-size:11px;color:#0369a1;">แจ้งเสร็จสมบูรณ์โดย ' + esc(p.meta.judgeCompletedBy) + '</div>'
+            : '');
         const tieBadge = (!p.meta.approved && p.hasTop5Tie && (isAdminOrManager || state.authSession.role === 'judge'))
           ? '<div style="margin-top:4px;"><span class="badge badge-rose">⚠️ คะแนน 1–5 เท่ากัน (' + esc(p.top5TieSummary) + ')</span></div>'
           : '';
@@ -6924,7 +7041,14 @@
             (isAdminOrManager ? '<button type="button" class="btn btn-outline btn-sm" id="btnViewTrophyOrderSchedule" style="background:#fffbeb;border-color:#fcd34d;color:#78350f;">🏆 แจ้งลำดับเข้ารับโล่รางวัล (ลำดับ 1–5)</button>' : '') +
             (isAdminOrManager ? '<button type="button" class="btn btn-amber btn-sm" id="btnPrintTop5Trophy">🏆 พิมพ์ใบประกาศผลลำดับ 1–5 (รับโล่รางวัล)</button>' : '') +
             '<input type="text" class="input" style="width:220px;" id="resSearchInp" value="' + esc(state.resultsSearch) + '" placeholder="ค้นหากิจกรรม..." />' +
-            '<select class="select" style="width:auto;" id="resFilterSel"><option value="all">ทั้งหมด</option><option value="approved"' + (state.resultsApprovalFilter === 'approved' ? ' selected' : '') + '>อนุมัติแล้ว</option><option value="pending"' + (state.resultsApprovalFilter === 'pending' ? ' selected' : '') + '>รออนุมัติ</option></select>' +
+            '<select class="select" style="width:auto;" id="resFilterSel">' +
+              '<option value="all"' + (state.resultsApprovalFilter === 'all' ? ' selected' : '') + '>ทั้งหมด</option>' +
+              '<option value="upcoming"' + (state.resultsApprovalFilter === 'upcoming' ? ' selected' : '') + '>ยังไม่ถึงกำหนดแข่งขัน</option>' +
+              '<option value="in_progress"' + (state.resultsApprovalFilter === 'in_progress' ? ' selected' : '') + '>กำลังดำเนินการแข่งขัน</option>' +
+              '<option value="pending_approval"' + (state.resultsApprovalFilter === 'pending_approval' ? ' selected' : '') + '>รออนุมัติผล</option>' +
+              '<option value="approved"' + (state.resultsApprovalFilter === 'approved' ? ' selected' : '') + '>ประกาศผลแล้ว</option>' +
+              (state.resultsApprovalFilter === 'pending' ? '<option value="pending" selected>ยังไม่ประกาศผลทั้งหมด</option>' : '') +
+            '</select>' +
           '</div>' +
         '</div>' +
         '<div class="table-wrap"><table class="data-table"><thead><tr><th>รายการแข่งขัน</th><th>ระดับชั้น</th><th style="text-align:center;">ทีมที่สมัคร</th><th style="text-align:center;">ตัดสินแล้ว</th><th>สถานะ</th><th>คำสั่ง</th></tr></thead><tbody id="resTableBody">' +
@@ -7129,19 +7253,41 @@
         '</div>'
       : '';
 
+    const detailSched = state.schedules[metaKey] || state.schedules[compId + '__' + level];
+    const detailDateLabel = (detailSched && detailSched.dateLabel) || (state.eventMeta && state.eventMeta.dateTh) || '';
+    const detailStatusInfo = getCompetitionResultStatus(Boolean(meta.approved), detailDateLabel, Date.now(), Boolean(meta.judgeCompleted));
+
     if (!meta.approved && !isAdminOrManager) {
+      const isUpcoming = detailStatusInfo.key === 'upcoming';
+      const isPendingApproval = detailStatusInfo.key === 'pending_approval';
+      const boxStyle = isUpcoming
+        ? 'text-align:center;padding:28px;background:#f8fafc;border-color:#cbd5e1;'
+        : isPendingApproval
+        ? 'text-align:center;padding:28px;background:#f0fdfa;border-color:#99f6e4;'
+        : 'text-align:center;padding:28px;background:#fffbeb;border-color:#fde68a;';
+      const boxTitle = isUpcoming
+        ? '📅 ยังไม่ถึงกำหนดแข่งขัน'
+        : isPendingApproval
+        ? '📋 รออนุมัติผล'
+        : '⏳ กำลังดำเนินการแข่งขัน';
+      const boxMsg = isUpcoming
+        ? ('กำหนดการแข่งขัน ' + esc(detailDateLabel) + ' เริ่มตั้งแต่เวลา 08.00 น. เป็นต้นไป ระบบจะเปิดแสดงอันดับ คะแนน และรายชื่อผู้ได้รับรางวัลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว')
+        : isPendingApproval
+        ? 'คณะกรรมการตัดสินครบทุกทีมและประธานกรรมการแจ้งเสร็จสมบูรณ์แล้ว ระบบจะเปิดแสดงอันดับ คะแนน และรายชื่อผู้ได้รับรางวัลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว'
+        : 'ระบบจะเปิดแสดงอันดับ คะแนน และรายชื่อผู้ได้รับรางวัลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว';
+      const titleColor = isUpcoming ? '#334155' : (isPendingApproval ? '#115e59' : '#78350f');
       mc.innerHTML =
         '<div class="modal-backdrop z-results" id="resDetailBackdrop">' +
           '<div class="modal-box">' +
             '<div class="modal-header">' +
-              '<div><strong>' + esc(comp ? comp.name : '') + '</strong><div style="font-size:12px;">' + esc(level) + '</div></div>' +
+              '<div><strong>' + esc(comp ? comp.name : '') + '</strong><div style="font-size:12px;">' + esc(level) + ' • <span class="badge ' + detailStatusInfo.badgeCls + '">' + esc(detailStatusInfo.label) + '</span></div></div>' +
               '<button type="button" class="btn btn-rose-solid btn-sm" id="btnCloseResModal">ปิด</button>' +
             '</div>' +
             '<div class="modal-body">' +
               trophyBannerHtml +
-              '<div class="card-compact" style="text-align:center;padding:28px;background:#fffbeb;border-color:#fde68a;">' +
-                '<div style="font-size:15px;font-weight:700;color:#78350f;">⏳ รายการนี้ยังอยู่ระหว่างรออนุมัติผลการแข่งขัน</div>' +
-                '<p style="font-size:13px;color:#475569;margin:8px 0 0;">ระบบจะเปิดแสดงอันดับ คะแนน และรายชื่อผู้ได้รับรางวัลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว</p>' +
+              '<div class="card-compact" style="' + boxStyle + '">' +
+                '<div style="font-size:15px;font-weight:700;color:' + titleColor + ';">' + boxTitle + '</div>' +
+                '<p style="font-size:13px;color:#475569;margin:8px 0 0;">' + boxMsg + '</p>' +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -7222,7 +7368,7 @@
       '<div class="modal-backdrop z-results" id="resDetailBackdrop">' +
         '<div class="modal-box">' +
           '<div class="modal-header">' +
-            '<div><strong>' + esc(comp ? comp.name : '') + '</strong><div style="font-size:12px;">' + esc(level) + (isTwoRound ? ' • ประกาศผลรวม 2 รอบ (รอบตัดสิน 1–' + finalistLimit + ' + รอบคัดเลือกต่อท้าย)' : '') + '</div></div>' +
+            '<div><strong>' + esc(comp ? comp.name : '') + '</strong><div style="font-size:12px;">' + esc(level) + ' • <span class="badge ' + detailStatusInfo.badgeCls + '">' + esc(detailStatusInfo.label) + '</span>' + (isTwoRound ? ' • ประกาศผลรวม 2 รอบ (รอบตัดสิน 1–' + finalistLimit + ' + รอบคัดเลือกต่อท้าย)' : '') + '</div></div>' +
             '<div class="row-wrap">' +
               '<button type="button" class="btn btn-amber btn-sm" id="btnPrintFromResModal">🖨 พิมพ์ผลการแข่งขัน</button>' +
               '<button type="button" class="btn btn-rose-solid btn-sm" id="btnCloseResModal">ปิด</button>' +

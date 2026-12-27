@@ -830,6 +830,132 @@ const EVENT_DATE_TH = 'วันพฤหัสบดีที่ 18 กุม�
 const EVENT_TITLE_TH = 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570';
 const EVENT_VENUE_TH = 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์';
 
+type ResultScheduleStatusKey = 'upcoming' | 'in_progress' | 'pending_approval' | 'announced';
+
+interface ResultScheduleStatusInfo {
+  key: ResultScheduleStatusKey;
+  label: string;
+  order: number;
+  badgeClass: string;
+  pillClass: string;
+}
+
+const THAI_MONTH_MAP: Record<string, number> = {
+  'มกราคม': 1, 'ม.ค.': 1, 'ม.ค': 1,
+  'กุมภาพันธ์': 2, 'ก.พ.': 2, 'ก.พ': 2,
+  'มีนาคม': 3, 'มี.ค.': 3, 'มี.ค': 3,
+  'เมษายน': 4, 'เม.ย.': 4, 'เม.ย': 4,
+  'พฤษภาคม': 5, 'พ.ค.': 5, 'พ.ค': 5,
+  'มิถุนายน': 6, 'มิ.ย.': 6, 'มิ.ย': 6,
+  'กรกฎาคม': 7, 'ก.ค.': 7, 'ก.ค': 7,
+  'สิงหาคม': 8, 'ส.ค.': 8, 'ส.ค': 8,
+  'กันยายน': 9, 'ก.ย.': 9, 'ก.ย': 9,
+  'ตุลาคม': 10, 'ต.ค.': 10, 'ต.ค': 10,
+  'พฤศจิกายน': 11, 'พ.ย.': 11, 'พ.ย': 11,
+  'ธันวาคม': 12, 'ธ.ค.': 12, 'ธ.ค': 12
+};
+
+function toArabicDigits(input: string): string {
+  return String(input || '').replace(/[๐-๙]/g, (ch) => String(ch.charCodeAt(0) - 0x0e50));
+}
+
+function parseThaiScheduleStartMs(
+  dateLabel?: string,
+  fallbackLabel: string = EVENT_DATE_TH
+): number | null {
+  const candidates = [dateLabel, fallbackLabel].filter((v): v is string => Boolean(v && v.trim()));
+  const monthNames = Object.keys(THAI_MONTH_MAP).sort((a, b) => b.length - a.length);
+  const escapedMonths = monthNames.map((m) => m.replace(/\./g, '\\.')).join('|');
+  const thaiRe = new RegExp(`(\\d{1,2})\\s*(${escapedMonths})\\s*(?:พ\\.ศ\\.?\\s*)?(\\d{4})`);
+
+  for (const raw of candidates) {
+    const text = toArabicDigits(raw).trim();
+    const isoMatch = text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (isoMatch) {
+      let year = Number(isoMatch[1]);
+      if (year >= 2400) year -= 543;
+      const month = Number(isoMatch[2]);
+      const day = Number(isoMatch[3]);
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        const ms = Date.parse(
+          `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T08:00:00+07:00`
+        );
+        if (!Number.isNaN(ms)) return ms;
+      }
+    }
+    const slashMatch = text.match(/(\d{1,2})\s*[/-]\s*(\d{1,2})\s*[/-]\s*(\d{4})/);
+    if (slashMatch) {
+      const day = Number(slashMatch[1]);
+      const month = Number(slashMatch[2]);
+      let year = Number(slashMatch[3]);
+      if (year >= 2400) year -= 543;
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        const ms = Date.parse(
+          `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T08:00:00+07:00`
+        );
+        if (!Number.isNaN(ms)) return ms;
+      }
+    }
+    const thaiMatch = text.match(thaiRe);
+    if (thaiMatch) {
+      const day = Number(thaiMatch[1]);
+      const month = THAI_MONTH_MAP[thaiMatch[2]];
+      let year = Number(thaiMatch[3]);
+      if (year >= 2400) year -= 543;
+      if (month && day >= 1 && day <= 31) {
+        const ms = Date.parse(
+          `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}T08:00:00+07:00`
+        );
+        if (!Number.isNaN(ms)) return ms;
+      }
+    }
+  }
+  return null;
+}
+
+function getCompetitionResultStatus(
+  isApproved: boolean,
+  dateLabel?: string,
+  nowMs: number = Date.now(),
+  judgeCompleted: boolean = false
+): ResultScheduleStatusInfo {
+  if (isApproved) {
+    return {
+      key: 'announced',
+      label: 'ประกาศผลแล้ว',
+      order: 3,
+      badgeClass: 'text-emerald-700 bg-emerald-50 border-emerald-200',
+      pillClass: 'border-emerald-200 bg-emerald-50 text-emerald-700'
+    };
+  }
+  if (judgeCompleted) {
+    return {
+      key: 'pending_approval',
+      label: 'รออนุมัติผล',
+      order: 2,
+      badgeClass: 'text-teal-800 bg-teal-50 border-teal-200',
+      pillClass: 'border-teal-200 bg-teal-50 text-teal-800'
+    };
+  }
+  const startMs = parseThaiScheduleStartMs(dateLabel);
+  if (startMs !== null && nowMs < startMs) {
+    return {
+      key: 'upcoming',
+      label: 'ยังไม่ถึงกำหนดแข่งขัน',
+      order: 0,
+      badgeClass: 'text-slate-700 bg-slate-100 border-slate-200',
+      pillClass: 'border-slate-200 bg-slate-100 text-slate-700'
+    };
+  }
+  return {
+    key: 'in_progress',
+    label: 'กำลังดำเนินการแข่งขัน',
+    order: 1,
+    badgeClass: 'text-amber-700 bg-amber-50 border-amber-200',
+    pillClass: 'border-amber-200 bg-amber-50 text-amber-700'
+  };
+}
+
 function getRankAwardLabel(
   rankNum: number | null,
   isAbsent = false,
@@ -14760,6 +14886,16 @@ export default function App() {
                     : { average100: myRankedEntry?.score || 0, judgeCount: myRankedEntry?.hasScore ? 1 : 0 };
                   const rankIndex = !isAbsent && myRankedEntry?.rankNum ? myRankedEntry.rankNum - 1 : -1;
                   const isApproved = Boolean(meta.approved);
+                  const regScheduleDate =
+                    schedules[`${reg.competitionId}__${reg.level.trim()}`]?.dateLabel ||
+                    schedules[metaKey]?.dateLabel ||
+                    EVENT_DATE_TH;
+                  const regStatusInfo = getCompetitionResultStatus(
+                    isApproved,
+                    regScheduleDate,
+                    Date.now(),
+                    Boolean(meta.judgeCompleted)
+                  );
                   const medal = isAbsent
                     ? {
                         label: 'ไม่เข้าร่วมแข่งขัน',
@@ -14788,15 +14924,18 @@ export default function App() {
                               <UserX className="w-3.5 h-3.5" />
                               <span>ไม่เข้าร่วมแข่งขัน (งดออกเกียรติบัตร)</span>
                             </span>
-                          ) : isApproved ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>อนุมัติผลแล้ว</span>
-                            </span>
                           ) : (
-                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200">
-                              <Clock className="w-3.5 h-3.5" />
-                              <span>รออนุมัติผล</span>
+                            <span
+                              className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-0.5 rounded-full border ${regStatusInfo.badgeClass}`}
+                            >
+                              {regStatusInfo.key === 'announced' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              ) : regStatusInfo.key === 'upcoming' ? (
+                                <Calendar className="w-3.5 h-3.5" />
+                              ) : (
+                                <Clock className="w-3.5 h-3.5" />
+                              )}
+                              <span>{regStatusInfo.label}</span>
                             </span>
                           )}
                           {receiveOrder && (
@@ -14967,6 +15106,16 @@ export default function App() {
               evalMeta[metaKey] ||
               evalMeta[`${reg.competitionId}__${reg.level}`] || { status: 'pending', approved: false };
             const isApproved = Boolean(meta.approved);
+            const detailScheduleDate =
+              schedules[metaKey]?.dateLabel ||
+              schedules[`${reg.competitionId}__${reg.level}`]?.dateLabel ||
+              EVENT_DATE_TH;
+            const detailStatusInfo = getCompetitionResultStatus(
+              isApproved,
+              detailScheduleDate,
+              Date.now(),
+              Boolean(meta.judgeCompleted)
+            );
             const isAbsent = Boolean(absentRegs[reg.id]);
             const rankedEntry = focusRankedLookup[reg.id];
             const effectiveScore = !isAbsent && rankedEntry?.hasScore ? rankedEntry.score : 0;
@@ -14987,12 +15136,12 @@ export default function App() {
               medalLabel: isAbsent
                 ? 'ไม่เข้าร่วมแข่งขัน'
                 : !isApproved
-                ? 'รออนุมัติผล'
+                ? detailStatusInfo.label
                 : medal.label,
               medalBadgeCls: isAbsent
                 ? 'bg-rose-50 text-rose-700 border-rose-200'
                 : !isApproved
-                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                ? detailStatusInfo.badgeClass
                 : medal.badgeCls,
               medalCategory: hasApprovedScore ? getMedalCategory(medal.label) : null
             };
@@ -15493,6 +15642,8 @@ export default function App() {
       comp: CompetitionItem;
       level: string;
       isApproved: boolean;
+      dateLabel: string;
+      statusInfo: ResultScheduleStatusInfo;
       judgeCompleted: boolean;
       judgeCompletedAt?: string;
       judgeCompletedBy?: string;
@@ -15556,6 +15707,17 @@ export default function App() {
         const totalRegisteredTeams = rankedItems.length;
         const scoredTeamsCount = rankedItems.filter((item) => item.hasScore).length;
 
+        const rowDateLabel =
+          schedules[metaKey]?.dateLabel ||
+          schedules[`${comp.id}__${lvl}`]?.dateLabel ||
+          EVENT_DATE_TH;
+        const statusInfo = getCompetitionResultStatus(
+          isApproved,
+          rowDateLabel,
+          Date.now(),
+          judgeCompleted
+        );
+
         allCategoryRows.push({
           metaKey,
           compIndex: compIdx,
@@ -15563,6 +15725,8 @@ export default function App() {
           comp,
           level: lvl,
           isApproved,
+          dateLabel: rowDateLabel,
+          statusInfo,
           judgeCompleted,
           judgeCompletedAt: meta.judgeCompletedAt,
           judgeCompletedBy: meta.judgeCompletedBy,
@@ -15575,8 +15739,18 @@ export default function App() {
       });
     });
 
-    const approvedCategoriesCount = allCategoryRows.filter((r) => r.isApproved).length;
-    const pendingCategoriesCount = allCategoryRows.length - approvedCategoriesCount;
+    const announcedCategoriesCount = allCategoryRows.filter(
+      (r) => r.statusInfo.key === 'announced'
+    ).length;
+    const pendingApprovalCategoriesCount = allCategoryRows.filter(
+      (r) => r.statusInfo.key === 'pending_approval'
+    ).length;
+    const inProgressCategoriesCount = allCategoryRows.filter(
+      (r) => r.statusInfo.key === 'in_progress'
+    ).length;
+    const upcomingCategoriesCount = allCategoryRows.filter(
+      (r) => r.statusInfo.key === 'upcoming'
+    ).length;
     const judgeCompletedPendingApprovalRows = allCategoryRows.filter(
       (r) => r.judgeCompleted && !r.isApproved
     );
@@ -15590,7 +15764,24 @@ export default function App() {
       ) {
         return false;
       }
-      if (resultsApprovalFilter === 'approved' && !row.isApproved) return false;
+      if (
+        (resultsApprovalFilter === 'approved' || resultsApprovalFilter === 'announced') &&
+        row.statusInfo.key !== 'announced'
+      ) {
+        return false;
+      }
+      if (
+        resultsApprovalFilter === 'pending_approval' &&
+        row.statusInfo.key !== 'pending_approval'
+      ) {
+        return false;
+      }
+      if (resultsApprovalFilter === 'in_progress' && row.statusInfo.key !== 'in_progress') {
+        return false;
+      }
+      if (resultsApprovalFilter === 'upcoming' && row.statusInfo.key !== 'upcoming') {
+        return false;
+      }
       if (resultsApprovalFilter === 'pending' && row.isApproved) return false;
       if (q) {
         const hay = `${row.comp.name} ${row.comp.type} ${row.level}`.toLowerCase();
@@ -15624,8 +15815,8 @@ export default function App() {
         return a.compIndex - b.compIndex;
       }
       if (resultsSort.key === 'approval') {
-        const av = a.isApproved ? 1 : 0;
-        const bv = b.isApproved ? 1 : 0;
+        const av = a.statusInfo.order;
+        const bv = b.statusInfo.order;
         if (av !== bv) return (av - bv) * mul;
         return a.compIndex - b.compIndex;
       }
@@ -15724,16 +15915,28 @@ export default function App() {
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-semibold text-slate-700">
               ทั้งหมด <span className="font-extrabold text-slate-900">{allCategoryRows.length}</span> รายการ
             </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-700 inline-flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5" />
+            <div className="rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 font-semibold text-slate-700 inline-flex items-center gap-1.5">
+              <Calendar className="w-3.5 h-3.5" />
               <span>
-                อนุมัติแล้ว <span className="font-extrabold">{approvedCategoriesCount}</span>
+                ยังไม่ถึงกำหนดแข่งขัน <span className="font-extrabold">{upcomingCategoriesCount}</span>
               </span>
             </div>
             <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 font-semibold text-amber-700 inline-flex items-center gap-1.5">
               <Clock className="w-3.5 h-3.5" />
               <span>
-                รออนุมัติ <span className="font-extrabold">{pendingCategoriesCount}</span>
+                กำลังดำเนินการแข่งขัน <span className="font-extrabold">{inProgressCategoriesCount}</span>
+              </span>
+            </div>
+            <div className="rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2 font-semibold text-teal-800 inline-flex items-center gap-1.5">
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              <span>
+                รออนุมัติผล <span className="font-extrabold">{pendingApprovalCategoriesCount}</span>
+              </span>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-700 inline-flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              <span>
+                ประกาศผลแล้ว <span className="font-extrabold">{announcedCategoriesCount}</span>
               </span>
             </div>
             {isAdminOrManager && (
@@ -15880,8 +16083,13 @@ export default function App() {
                 className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm outline-none focus:border-amber-500 cursor-pointer"
               >
                 <option value="all">สถานะการอนุมัติ: ทั้งหมด</option>
-                <option value="approved">อนุมัติประกาศผลแล้ว</option>
-                <option value="pending">รออนุมัติผล</option>
+                <option value="upcoming">ยังไม่ถึงกำหนดแข่งขัน</option>
+                <option value="in_progress">กำลังดำเนินการแข่งขัน</option>
+                <option value="pending_approval">รออนุมัติผล</option>
+                <option value="approved">ประกาศผลแล้ว</option>
+                {resultsApprovalFilter === 'pending' && (
+                  <option value="pending">ยังไม่ประกาศผลทั้งหมด</option>
+                )}
               </select>
 
               {/* Dropdown: Page Size */}
@@ -16016,23 +16224,30 @@ export default function App() {
                         </td>
                         <td className="py-3.5 px-4 text-center whitespace-nowrap">
                           <div className="inline-flex flex-col items-center gap-1">
-                            {row.isApproved ? (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
+                            <span
+                              className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1 rounded-full border ${row.statusInfo.badgeClass}`}
+                              title={
+                                row.statusInfo.key === 'upcoming'
+                                  ? `กำหนดแข่งขัน ${row.dateLabel} เวลา 08.00 น. เป็นต้นไป`
+                                  : row.statusInfo.key === 'pending_approval' && row.judgeCompletedBy
+                                  ? `แจ้งโดย ${row.judgeCompletedBy}`
+                                  : undefined
+                              }
+                            >
+                              {row.statusInfo.key === 'announced' ? (
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>อนุมัติประกาศผลแล้ว</span>
-                              </span>
-                            ) : row.judgeCompleted ? (
-                              <span
-                                className="inline-flex items-center gap-1.5 text-xs font-bold text-teal-800 bg-teal-50 px-3 py-1 rounded-full border border-teal-200"
-                                title={row.judgeCompletedBy ? `แจ้งโดย ${row.judgeCompletedBy}` : undefined}
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5 text-teal-600" />
-                                <span>ประธานกรรมการแจ้งเสร็จสมบูรณ์ — รออนุมัติ</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-700 bg-amber-50 px-3 py-1 rounded-full border border-amber-200">
+                              ) : row.statusInfo.key === 'pending_approval' ? (
+                                <ClipboardCheck className="w-3.5 h-3.5" />
+                              ) : row.statusInfo.key === 'upcoming' ? (
+                                <Calendar className="w-3.5 h-3.5" />
+                              ) : (
                                 <Clock className="w-3.5 h-3.5" />
-                                <span>รออนุมัติผล</span>
+                              )}
+                              <span>{row.statusInfo.label}</span>
+                            </span>
+                            {row.statusInfo.key === 'pending_approval' && row.judgeCompletedBy && (
+                              <span className="text-[11px] font-medium text-teal-700">
+                                แจ้งเสร็จสมบูรณ์โดย {row.judgeCompletedBy}
                               </span>
                             )}
                             {!row.isApproved && row.hasTop5Tie && (isAdminOrManager || authSession.role === 'judge') && (
@@ -16182,17 +16397,20 @@ export default function App() {
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                    {activeModalRow.isApproved ? (
-                      <span className="inline-flex items-center gap-1 font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
+                    <span
+                      className={`inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded-full border ${activeModalRow.statusInfo.badgeClass}`}
+                    >
+                      {activeModalRow.statusInfo.key === 'announced' ? (
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>อนุมัติประกาศผลแล้ว</span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 font-bold text-amber-700 bg-amber-50 px-2.5 py-0.5 rounded-full border border-amber-200">
+                      ) : activeModalRow.statusInfo.key === 'pending_approval' ? (
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                      ) : activeModalRow.statusInfo.key === 'upcoming' ? (
+                        <Calendar className="w-3.5 h-3.5" />
+                      ) : (
                         <Clock className="w-3.5 h-3.5" />
-                        <span>รออนุมัติผล</span>
-                      </span>
-                    )}
+                      )}
+                      <span>{activeModalRow.statusInfo.label}</span>
+                    </span>
                     <span>
                       สมัคร {activeModalRow.totalRegisteredTeams} ทีม • บันทึกคะแนนแล้ว{' '}
                       {activeModalRow.scoredTeamsCount}/{activeModalRow.totalRegisteredTeams} ทีม
@@ -16270,16 +16488,42 @@ export default function App() {
                   </div>
                 )}
                 {!activeModalRow.isApproved && !isAdminOrManager ? (
-                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-8 text-center space-y-2.5">
-                    <Clock className="w-10 h-10 text-amber-500 mx-auto" />
+                  <div
+                    className={`rounded-2xl border p-8 text-center space-y-2.5 ${
+                      activeModalRow.statusInfo.key === 'upcoming'
+                        ? 'border-slate-200 bg-slate-50/80'
+                        : activeModalRow.statusInfo.key === 'pending_approval'
+                        ? 'border-teal-200 bg-teal-50/70'
+                        : 'border-amber-200 bg-amber-50/70'
+                    }`}
+                  >
+                    {activeModalRow.statusInfo.key === 'upcoming' ? (
+                      <Calendar className="w-10 h-10 text-slate-500 mx-auto" />
+                    ) : activeModalRow.statusInfo.key === 'pending_approval' ? (
+                      <ClipboardCheck className="w-10 h-10 text-teal-600 mx-auto" />
+                    ) : (
+                      <Clock className="w-10 h-10 text-amber-500 mx-auto" />
+                    )}
                     <div className="text-base font-bold text-slate-800">
-                      รายการนี้ยังอยู่ระหว่างรออนุมัติผลการแข่งขัน
+                      {activeModalRow.statusInfo.label}
                     </div>
-                    <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
-                      ขณะนี้คณะกรรมการบันทึกคะแนนแล้ว {activeModalRow.scoredTeamsCount} จาก{' '}
-                      {activeModalRow.totalRegisteredTeams} ทีม ระบบจะเปิดแสดงอันดับ คะแนน
-                      และพิมพ์ใบประกาศผลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว
-                    </p>
+                    {activeModalRow.statusInfo.key === 'upcoming' ? (
+                      <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+                        กำหนดการแข่งขัน {activeModalRow.dateLabel} เริ่มตั้งแต่เวลา 08.00 น. เป็นต้นไป
+                        ระบบจะเปิดแสดงอันดับ คะแนน และพิมพ์ใบประกาศผลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว
+                      </p>
+                    ) : activeModalRow.statusInfo.key === 'pending_approval' ? (
+                      <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+                        คณะกรรมการตัดสินครบทุกทีมและประธานกรรมการแจ้งเสร็จสมบูรณ์แล้ว ({activeModalRow.scoredTeamsCount}/{activeModalRow.totalRegisteredTeams} ทีม)
+                        ระบบจะเปิดแสดงอันดับ คะแนน และพิมพ์ใบประกาศผลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว
+                      </p>
+                    ) : (
+                      <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
+                        ขณะนี้คณะกรรมการบันทึกคะแนนแล้ว {activeModalRow.scoredTeamsCount} จาก{' '}
+                        {activeModalRow.totalRegisteredTeams} ทีม ระบบจะเปิดแสดงอันดับ คะแนน
+                        และพิมพ์ใบประกาศผลเมื่อผู้ดูแลระบบอนุมัติผลอย่างเป็นทางการแล้ว
+                      </p>
+                    )}
                   </div>
                 ) : (
                   <>
