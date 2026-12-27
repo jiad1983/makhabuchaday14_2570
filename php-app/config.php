@@ -1974,6 +1974,16 @@ function sanitizeJudgeForClient(array $judge, string $role, ?string $currentJudg
     if ($canViewOwnQr) {
         $out['canPrintCard'] = true;
     }
+    $canViewActivity = ($role === 'admin' || $role === 'manager' || ($role === 'judge' && $currentJudgeId === $id));
+    if ($canViewActivity) {
+        $lastSeen = (string)($judge['lastSeenAt'] ?? ($judge['lastLoginAt'] ?? ''));
+        $seenTs = $lastSeen !== '' ? @strtotime($lastSeen) : false;
+        $out['lastLoginAt'] = (string)($judge['lastLoginAt'] ?? '');
+        $out['lastLoginMethod'] = (string)($judge['lastLoginMethod'] ?? '');
+        $out['loginCount'] = (int)($judge['loginCount'] ?? 0);
+        $out['lastSeenAt'] = $lastSeen;
+        $out['isOnline'] = ($seenTs !== false && (time() - $seenTs) <= 300);
+    }
     return $out;
 }
 

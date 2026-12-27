@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback, lazy, Suspense } from 'react';
 import {
   Home,
   UserPlus,
@@ -75,29 +75,38 @@ import {
   MessageSquare,
   Send
 } from 'lucide-react';
-import { jsPDF } from 'jspdf';
-import { toCanvas } from 'html-to-image';
-import { PdfCanvasViewer } from './components/PdfCanvasViewer';
 import {
   buildJudgeQrLoginUrl,
   getJudgeQrDataUrl,
   getTeamQrDataUrl,
   normalizeAsciiDigits,
 } from './utils/qrCheckin';
-import { QrCheckinScannerModal } from './components/QrCheckinScannerModal';
-import { JudgeQrLoginModal, type JudgeQrLookupProfile } from './components/JudgeQrLoginModal';
+import type { JudgeQrLookupProfile } from './components/JudgeQrLoginModal';
 import { buildDharmaOmrPrintableHtml } from './utils/dharmaOmr';
-import { DharmaOmrScannerModal, type DharmaOmrLiveClaimInfo } from './components/DharmaOmrScannerModal';
+import type { DharmaOmrLiveClaimInfo } from './components/DharmaOmrScannerModal';
 import { HomeNewsTicker } from './components/HomeNewsTicker';
 import type { User as FirebaseUser } from 'firebase/auth';
-import {
-  subscribeFirebaseAuth,
-  signInWithGooglePopup,
-  signOutFirebase,
-  ensureSignedInUserProfile,
-  syncStateToFirestore,
-  pullCloudRestoreBundleFromFirestore,
-} from './services/firestoreSync';
+
+const PdfCanvasViewer = lazy(() =>
+  import('./components/PdfCanvasViewer').then((m) => ({ default: m.PdfCanvasViewer }))
+);
+const QrCheckinScannerModal = lazy(() =>
+  import('./components/QrCheckinScannerModal').then((m) => ({ default: m.QrCheckinScannerModal }))
+);
+const JudgeQrLoginModal = lazy(() =>
+  import('./components/JudgeQrLoginModal').then((m) => ({ default: m.JudgeQrLoginModal }))
+);
+const DharmaOmrScannerModal = lazy(() =>
+  import('./components/DharmaOmrScannerModal').then((m) => ({ default: m.DharmaOmrScannerModal }))
+);
+
+let cachedFirestoreSyncPromise: Promise<typeof import('./services/firestoreSync')> | null = null;
+function loadFirestoreSync(): Promise<typeof import('./services/firestoreSync')> {
+  if (!cachedFirestoreSyncPromise) {
+    cachedFirestoreSyncPromise = import('./services/firestoreSync');
+  }
+  return cachedFirestoreSyncPromise;
+}
 
 // ============================================================================
 // 1. MASTER DATA, TYPES & CONSTANTS (รายการแข่งขัน 10 รายการ & ระดับชั้น)
@@ -142,6 +151,11 @@ interface JudgeItem {
   photoUrl: string;
   qrToken?: string;
   hasPin?: boolean;
+  lastLoginAt?: string;
+  lastLoginMethod?: 'password' | 'qr';
+  loginCount?: number;
+  lastSeenAt?: string;
+  isOnline?: boolean;
 }
 
 interface ManagerItem {
@@ -285,6 +299,15 @@ function getFinalistLimitForLevel(
   return normalizeFinalistLimit(meta?.finalistLimit);
 }
 
+interface JudgeScoreConfirmationItem {
+  confirmedAt: string;
+  confirmedBy: string;
+  scoredCount: number;
+  expectedCount: number;
+  finalScoredCount?: number;
+  finalExpectedCount?: number;
+}
+
 interface EvalMetaItem {
   status: string;
   approved: boolean;
@@ -294,6 +317,7 @@ interface EvalMetaItem {
   judgeCompletedAt?: string;
   judgeCompletedBy?: string;
   finalistLimit?: FinalistLimit;
+  judgeConfirmations?: Record<string, JudgeScoreConfirmationItem>;
 }
 
 type EvalMetaMap = Record<string, EvalMetaItem>;
@@ -2761,7 +2785,7 @@ export default function App() {
     () => readStoredActiveMenu() === 'admin-manage'
   );
   const COMP_MANAGE_SUBMENUS: {
-    id: 'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr' | 'organizing-committee';
+    id: 'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr' | 'organizing-committee' | 'judge-monitor';
     label: string;
     subtitle?: string;
     icon: typeof FileText;
@@ -2769,6 +2793,7 @@ export default function App() {
     { id: 'sheets', label: 'จัดเอกสารการแข่งขัน', subtitle: 'ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม', icon: FileText },
     { id: 'dharma-omr', label: 'กระดาษคำตอบและเฉลยข้อสอบ', subtitle: 'ตอบปัญหาธรรมะ • ตั้งค่า เฉลย & พิมพ์ทุกชนิด', icon: ClipboardCheck },
     { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: ListChecks },
+    { id: 'judge-monitor', label: 'ติดตามการทำงานกรรมการ', subtitle: 'สถานะเข้าระบบ • ความคืบหน้า • ยืนยันคะแนน', icon: UserCheck },
     { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: SlidersHorizontal },
     { id: 'cert-registry', label: 'ทะเบียนเลขที่เกียรติบัตร', subtitle: 'รันเลขแยกตามประเภท & ส่งออกรายงาน', icon: Award },
     { id: 'organizing-committee', label: 'บัตร & เกียรติบัตรกรรมการจัดงาน', subtitle: 'รายชื่อ พิมพ์บัตรประจำตัว & เกียรติบัตร', icon: IdCard }
@@ -3175,6 +3200,11 @@ export default function App() {
       );
       const targets: HTMLElement[] = rawChildren.length > 0 ? rawChildren : [wrap];
 
+      const [{ jsPDF }, { toCanvas }] = await Promise.all([
+        import('jspdf'),
+        import('html-to-image'),
+      ]);
+
       const pdf = new jsPDF({
         orientation,
         unit: 'mm',
@@ -3341,6 +3371,62 @@ export default function App() {
   const [isSavingAnnouncement, setIsSavingAnnouncement] = useState<boolean>(false);
   const [announcementLightboxItem, setAnnouncementLightboxItem] = useState<AnnouncementItem | null>(null);
   const [announcementSlideIdx, setAnnouncementSlideIdx] = useState<number>(0);
+  const [announcementAutoPaused, setAnnouncementAutoPaused] = useState<boolean>(false);
+
+  useEffect(() => {
+    const visibleAnnouncements = announcementBoard.items.filter((it) => it.visible !== false);
+    const totalAnn = visibleAnnouncements.length;
+    if (
+      activeMenu !== 'home' ||
+      !announcementBoard.enabled ||
+      totalAnn <= 1 ||
+      announcementAutoPaused ||
+      Boolean(announcementLightboxItem)
+    ) {
+      return;
+    }
+    const safeAnnIdx = ((announcementSlideIdx % totalAnn) + totalAnn) % totalAnn;
+    if (visibleAnnouncements[safeAnnIdx]?.mediaType === 'video') {
+      return;
+    }
+
+    let timerId: number | null = null;
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+    const scheduleNext = () => {
+      clearTimer();
+      if (document.hidden) return;
+      timerId = window.setTimeout(() => {
+        if (document.hidden) return;
+        setAnnouncementSlideIdx((safeAnnIdx + 1) % totalAnn);
+      }, 20000);
+    };
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        clearTimer();
+      } else {
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      clearTimer();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [
+    activeMenu,
+    announcementBoard.enabled,
+    announcementBoard.items,
+    announcementSlideIdx,
+    announcementAutoPaused,
+    announcementLightboxItem
+  ]);
   const [menuPermissions, setMenuPermissions] = useState<Record<string, boolean>>({
     'student-card': true,
     'coach-card': true,
@@ -3516,8 +3602,23 @@ export default function App() {
   const [adminCompManageId, setAdminCompManageId] = useState<string>(COMPETITIONS[0].id);
   const [adminCompManageLevel, setAdminCompManageLevel] = useState<string>('ทั้งหมด');
   const [adminCompManageTab, setAdminCompManageTab] = useState<
-    'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr' | 'organizing-committee'
+    'sheets' | 'summary' | 'criteria' | 'cert-registry' | 'dharma-omr' | 'organizing-committee' | 'judge-monitor'
   >('sheets');
+  const [judgeMonitorCompFilter, setJudgeMonitorCompFilter] = useState<string>('all');
+  const [judgeMonitorLevelFilter, setJudgeMonitorLevelFilter] = useState<string>('ทั้งหมด');
+  const [judgeMonitorStatusFilter, setJudgeMonitorStatusFilter] = useState<
+    'all' | 'not-logged-in' | 'in-progress' | 'ready' | 'confirmed'
+  >('all');
+  const [judgeMonitorSearch, setJudgeMonitorSearch] = useState<string>('');
+  const [judgeMonitorRefreshing, setJudgeMonitorRefreshing] = useState<boolean>(false);
+  const [judgeUnlockTarget, setJudgeUnlockTarget] = useState<{
+    competitionId: string;
+    competitionName: string;
+    level: string;
+    judgeId: string;
+    judgeName: string;
+  } | null>(null);
+  const [judgeUnlockSubmitting, setJudgeUnlockSubmitting] = useState<boolean>(false);
   const [orgCommitteeSearch, setOrgCommitteeSearch] = useState<string>('');
   const [orgCommitteeModalOpen, setOrgCommitteeModalOpen] = useState<boolean>(false);
   const [orgCommitteeSaving, setOrgCommitteeSaving] = useState<boolean>(false);
@@ -3577,6 +3678,8 @@ export default function App() {
   const [judgeScoringSchoolFilter, setJudgeScoringSchoolFilter] = useState<string>('all');
   const [chairmanCompleteReviewOpen, setChairmanCompleteReviewOpen] = useState<boolean>(false);
   const [chairmanCompleteSubmitting, setChairmanCompleteSubmitting] = useState<boolean>(false);
+  const [judgeSelfConfirmOpen, setJudgeSelfConfirmOpen] = useState<boolean>(false);
+  const [judgeSelfConfirmSubmitting, setJudgeSelfConfirmSubmitting] = useState<boolean>(false);
   const [cardPrintLayout, setCardPrintLayout] = useState<'4-up' | '1-up'>('4-up');
   const [certRecipientType, setCertRecipientType] = useState<'student' | 'coach' | 'director' | 'school'>('student');
   const [expandedScheduleKey, setExpandedScheduleKey] = useState<string | null>(null);
@@ -4811,17 +4914,28 @@ export default function App() {
   };
 
   useEffect(() => {
-    const unsubscribe = subscribeFirebaseAuth(({ ready, user }) => {
-      setFirebaseAuthReady(ready);
-      setFirebaseUser(user);
-      if (user && user.emailVerified) {
-        void ensureSignedInUserProfile(user).catch((err) => {
-          console.error('Firebase profile init error:', err);
-        });
-      }
+    if (authSession.role !== 'admin') {
+      return;
+    }
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
+    void loadFirestoreSync().then((mod) => {
+      if (!active) return;
+      unsubscribe = mod.subscribeFirebaseAuth(({ ready, user }) => {
+        setFirebaseAuthReady(ready);
+        setFirebaseUser(user);
+        if (user && user.emailVerified) {
+          void mod.ensureSignedInUserProfile(user).catch((err) => {
+            console.error('Firebase profile init error:', err);
+          });
+        }
+      });
     });
-    return unsubscribe;
-  }, []);
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+    };
+  }, [authSession.role]);
 
   const buildCurrentCloudSnapshot = useCallback(() => ({
     registrationOpen,
@@ -4902,7 +5016,8 @@ export default function App() {
 
   const handleGoogleCloudSignIn = async () => {
     try {
-      const user = await signInWithGooglePopup();
+      const mod = await loadFirestoreSync();
+      const user = await mod.signInWithGooglePopup();
       showToast(`เชื่อมต่อบัญชี Google (${user.email || user.displayName || 'สำเร็จ'}) แล้ว`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'ไม่สามารถเข้าสู่ระบบด้วย Google ได้';
@@ -4911,7 +5026,8 @@ export default function App() {
   };
 
   const handlePushToFirestoreCloud = async (silent = false) => {
-    const activeUser = firebaseUser || (await signInWithGooglePopup().catch(() => null));
+    const mod = await loadFirestoreSync();
+    const activeUser = firebaseUser || (await mod.signInWithGooglePopup().catch(() => null));
     if (!activeUser) {
       if (!silent) showToast('กรุณาเข้าสู่ระบบ Google ก่อนซิงค์ข้อมูลขึ้น Cloud', 'error');
       return;
@@ -4919,7 +5035,7 @@ export default function App() {
     setIsCloudSyncing(true);
     try {
       const snap = buildCurrentCloudSnapshot();
-      const { syncedDocs } = await syncStateToFirestore(activeUser, snap);
+      const { syncedDocs } = await mod.syncStateToFirestore(activeUser, snap);
       lastCloudSyncSignatureRef.current = JSON.stringify({
         s: snap.schools.length,
         r: snap.registrations.length,
@@ -4940,14 +5056,15 @@ export default function App() {
   };
 
   const handlePullFromFirestoreCloud = async () => {
-    const activeUser = firebaseUser || (await signInWithGooglePopup().catch(() => null));
+    const mod = await loadFirestoreSync();
+    const activeUser = firebaseUser || (await mod.signInWithGooglePopup().catch(() => null));
     if (!activeUser) {
       showToast('กรุณาเข้าสู่ระบบ Google ก่อนดึงข้อมูลจาก Cloud', 'error');
       return;
     }
     setIsCloudRestoring(true);
     try {
-      const cloudBundle = await pullCloudRestoreBundleFromFirestore(activeUser);
+      const cloudBundle = await mod.pullCloudRestoreBundleFromFirestore(activeUser);
       const res = await appApiCall<{ message?: string }>('/admin/restore', {
         backup: cloudBundle,
       });
@@ -4978,9 +5095,11 @@ export default function App() {
     }
     const timer = window.setTimeout(() => {
       lastCloudSyncSignatureRef.current = sig;
-      void syncStateToFirestore(firebaseUser, snap).catch((err) => {
-        console.error('Background Firestore cloud sync skipped:', err);
-      });
+      void loadFirestoreSync()
+        .then((mod) => mod.syncStateToFirestore(firebaseUser, snap))
+        .catch((err) => {
+          console.error('Background Firestore cloud sync skipped:', err);
+        });
     }, 2500);
     return () => window.clearTimeout(timer);
   }, [firebaseAuthReady, firebaseUser, authSession.role, buildCurrentCloudSnapshot]);
@@ -6566,7 +6685,9 @@ export default function App() {
     } catch {
       // clear local state even if request fails
     }
-    void signOutFirebase().catch(() => {});
+    if (cachedFirestoreSyncPromise) {
+      void cachedFirestoreSyncPromise.then((mod) => mod.signOutFirebase()).catch(() => {});
+    }
     apiTokenRef.current = '';
     clearStoredSessionToken();
     setStorageStats(null);
@@ -10553,10 +10674,46 @@ export default function App() {
             );
           };
 
+          const currentAnnItem = totalAnn > 0 ? visibleAnnouncements[safeAnnIdx] : null;
+          const isCurrentVideo = currentAnnItem?.mediaType === 'video';
+          const autoSlideStatusText = isCurrentVideo
+            ? 'หยุดเลื่อนอัตโนมัติระหว่างแสดงวีดีโอ'
+            : announcementAutoPaused || Boolean(announcementLightboxItem)
+              ? 'หยุดเลื่อนชั่วคราว'
+              : 'เลื่อนอัตโนมัติทุก 20 วินาที';
+
           return (
             <section
               className="rounded-2xl bg-white p-5 sm:p-6 shadow-sm border border-slate-200/80 space-y-4"
               tabIndex={hasMultipleAnn ? 0 : undefined}
+              onMouseEnter={hasMultipleAnn ? () => setAnnouncementAutoPaused(true) : undefined}
+              onMouseLeave={hasMultipleAnn ? () => setAnnouncementAutoPaused(false) : undefined}
+              onFocusCapture={
+                hasMultipleAnn
+                  ? (e) => {
+                      const target = e.target as HTMLElement | null;
+                      if (!target) return;
+                      let isKeyboardFocus = false;
+                      try {
+                        isKeyboardFocus = target.matches(':focus-visible');
+                      } catch (_err) {
+                        isKeyboardFocus = false;
+                      }
+                      if (isKeyboardFocus || target.tagName === 'IFRAME' || target.tagName === 'VIDEO') {
+                        setAnnouncementAutoPaused(true);
+                      }
+                    }
+                  : undefined
+              }
+              onBlurCapture={
+                hasMultipleAnn
+                  ? (e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                        setAnnouncementAutoPaused(false);
+                      }
+                    }
+                  : undefined
+              }
               onKeyDown={
                 hasMultipleAnn
                   ? (e) => {
@@ -10611,6 +10768,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => {
+                        setAnnouncementAutoPaused(false);
                         setActiveAdminSubmenu('announcements');
                         setAdminMenuExpanded(true);
                         handleSelectMenu('admin-manage');
@@ -10678,6 +10836,9 @@ export default function App() {
                       );
                     })}
                   </div>
+                  <p className="text-center text-[11px] text-slate-400 select-none">
+                    {autoSlideStatusText}
+                  </p>
                 </div>
               )}
             </section>
@@ -21013,6 +21174,559 @@ export default function App() {
             </div>
           );
         })()}
+
+        {/* Sub-menu: ติดตามการทำงานของกรรมการตัดสิน */}
+        {adminCompManageTab === 'judge-monitor' && (() => {
+          const formatMonitorThaiDateTime = (iso?: string) => {
+            if (!iso) return '-';
+            const d = new Date(iso);
+            if (Number.isNaN(d.getTime())) return '-';
+            return d.toLocaleString('th-TH', {
+              day: 'numeric',
+              month: 'short',
+              year: '2-digit',
+              hour: '2-digit',
+              minute: '2-digit'
+            });
+          };
+
+          const monitorRows = judges.flatMap((j) => {
+            const targetComps = isTwoRoundCompetition(j.competitionId)
+              ? ['comp-3', 'comp-4']
+              : [j.competitionId];
+            return targetComps.map((compId) => {
+              const comp = COMPETITIONS.find((c) => c.id === compId);
+              const normalizedLevel = String(j.level || '').trim();
+              const levelRegs = registrations.filter(
+                (r) => r.competitionId === compId && String(r.level || '').trim() === normalizedLevel
+              );
+              const isTwoRound = isTwoRoundCompetition(compId);
+              const isDharmaQuiz = compId === 'comp-7';
+              const absentCount = levelRegs.filter((r) => Boolean(absentRegs[r.id])).length;
+              const excludedCount = levelRegs.filter(
+                (r) => !absentRegs[r.id] && (Boolean(recusedJudges[r.id]?.[j.id]) || isJudgeOwnSchoolRestricted(j, r))
+              ).length;
+              const activeRegs = levelRegs.filter(
+                (r) => !absentRegs[r.id] && !recusedJudges[r.id]?.[j.id] && !isJudgeOwnSchoolRestricted(j, r)
+              );
+
+              let expectedCount = activeRegs.length;
+              let scoredCount = 0;
+              let finalExpectedCount = 0;
+              let finalScoredCount = 0;
+
+              if (isDharmaQuiz) {
+                scoredCount = activeRegs.filter((r) =>
+                  Object.values(scores[r.id] || {}).some((v) => typeof v === 'number' && !Number.isNaN(v))
+                ).length;
+              } else if (isTwoRound) {
+                scoredCount = activeRegs.filter((r) => {
+                  const rs = roundScores[r.id];
+                  const hasRS = Boolean(rs && (rs.qualifying || rs.final));
+                  const qVal = rs?.qualifying?.[j.id] ?? (!hasRS ? scores[r.id]?.[j.id] : undefined);
+                  return typeof qVal === 'number' && !Number.isNaN(qVal);
+                }).length;
+                const finalistLimit = getFinalistLimitForLevel(evalMeta, compId, normalizedLevel);
+                const anyFinalStarted = levelRegs.some(
+                  (r) => Object.keys(roundScores[r.id]?.final || {}).length > 0
+                );
+                if (anyFinalStarted) {
+                  const rankedList = buildCompetitionRankedList(
+                    compId,
+                    normalizedLevel,
+                    registrations,
+                    scores,
+                    roundScores,
+                    absentRegs,
+                    recusedJudges,
+                    judges,
+                    evalMeta
+                  );
+                  const finalistIds = new Set(
+                    rankedList.filter((e) => e.roundGroup === 'final_top10').map((e) => e.reg.id)
+                  );
+                  const finalistRegs = activeRegs.filter((r) => finalistIds.has(r.id)).slice(0, finalistLimit);
+                  finalExpectedCount = finalistRegs.length;
+                  finalScoredCount = finalistRegs.filter((r) => {
+                    const fVal = roundScores[r.id]?.final?.[j.id];
+                    return typeof fVal === 'number' && !Number.isNaN(fVal);
+                  }).length;
+                }
+              } else {
+                scoredCount = activeRegs.filter((r) => {
+                  const val = scores[r.id]?.[j.id];
+                  return typeof val === 'number' && !Number.isNaN(val);
+                }).length;
+              }
+
+              const metaKey = `${compId}__${j.level}`;
+              const meta = evalMeta[metaKey];
+              const isApproved = Boolean(meta?.approved);
+              const confirmation = meta?.judgeConfirmations?.[j.id] || null;
+              const isConfirmed = Boolean(confirmation?.confirmedAt);
+              const hasLoggedIn = Boolean(j.lastLoginAt) || (Number(j.loginCount) || 0) > 0;
+              const pendingCount = Math.max(0, expectedCount - scoredCount);
+              const finalPendingCount = Math.max(0, finalExpectedCount - finalScoredCount);
+              const isScoringComplete = expectedCount > 0 && pendingCount === 0 && finalPendingCount === 0;
+              const pct =
+                expectedCount + finalExpectedCount > 0
+                  ? Math.round(((scoredCount + finalScoredCount) / (expectedCount + finalExpectedCount)) * 100)
+                  : 0;
+              const schoolName = j.schoolId ? schools.find((s) => s.id === j.schoolId)?.name || '' : '';
+
+              let statusKey: 'not-logged-in' | 'in-progress' | 'ready' | 'confirmed' = 'in-progress';
+              if (isConfirmed) statusKey = 'confirmed';
+              else if (isScoringComplete) statusKey = 'ready';
+              else if (!hasLoggedIn && scoredCount === 0) statusKey = 'not-logged-in';
+              else statusKey = 'in-progress';
+
+              return {
+                rowKey: `${j.id}__${compId}`,
+                judge: j,
+                schoolName,
+                compId,
+                compName: comp?.name || compId,
+                isDharmaQuiz,
+                isTwoRound,
+                level: j.level,
+                expectedCount,
+                scoredCount,
+                pendingCount,
+                finalExpectedCount,
+                finalScoredCount,
+                finalPendingCount,
+                absentCount,
+                excludedCount,
+                pct,
+                hasLoggedIn,
+                isOnline: Boolean(j.isOnline),
+                isScoringComplete,
+                isConfirmed,
+                confirmation,
+                isApproved,
+                statusKey
+              };
+            });
+          });
+
+          const q = judgeMonitorSearch.trim().toLowerCase();
+          const filteredRows = monitorRows.filter((row) => {
+            if (judgeMonitorCompFilter !== 'all' && row.compId !== judgeMonitorCompFilter) return false;
+            if (judgeMonitorLevelFilter !== 'ทั้งหมด' && row.level !== judgeMonitorLevelFilter) return false;
+            if (judgeMonitorStatusFilter !== 'all' && row.statusKey !== judgeMonitorStatusFilter) return false;
+            if (q) {
+              const hay = `${row.judge.name} ${row.judge.username} ${row.judge.position} ${row.compName} ${row.level} ${row.schoolName}`.toLowerCase();
+              if (!hay.includes(q)) return false;
+            }
+            return true;
+          });
+
+          const uniqueJudgeIds = new Set(filteredRows.map((r) => r.judge.id));
+          const loggedInJudgeIds = new Set(filteredRows.filter((r) => r.hasLoggedIn).map((r) => r.judge.id));
+          const onlineJudgeIds = new Set(filteredRows.filter((r) => r.isOnline).map((r) => r.judge.id));
+          const completeRowsCount = filteredRows.filter((r) => r.isScoringComplete || r.isConfirmed).length;
+          const confirmedRowsCount = filteredRows.filter((r) => r.isConfirmed).length;
+          const allLevels = Array.from(new Set(judges.map((j) => j.level).filter(Boolean)));
+
+          const handleRefreshMonitor = async () => {
+            setJudgeMonitorRefreshing(true);
+            try {
+              const res = await appApiCall('/bootstrap', undefined, 'GET');
+              if (res?.state) {
+                applyAppServerState(res.state, { silentSync: true });
+              }
+              showToast('อัปเดตสถานะกรรมการล่าสุดแล้ว');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'ไม่สามารถรีเฟรชข้อมูลได้', 'error');
+            } finally {
+              setJudgeMonitorRefreshing(false);
+            }
+          };
+
+          const handleConfirmUnlockJudge = async () => {
+            if (!judgeUnlockTarget || judgeUnlockSubmitting) return;
+            setJudgeUnlockSubmitting(true);
+            try {
+              const res = await appApiCall('/admin/judge-confirmation/unlock', {
+                competitionId: judgeUnlockTarget.competitionId,
+                level: judgeUnlockTarget.level,
+                judgeId: judgeUnlockTarget.judgeId
+              });
+              showToast(res.message || 'ปลดล็อกการลงคะแนนเรียบร้อยแล้ว');
+              setJudgeUnlockTarget(null);
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'ไม่สามารถปลดล็อกกรรมการได้', 'error');
+            } finally {
+              setJudgeUnlockSubmitting(false);
+            }
+          };
+
+          return (
+            <div className="space-y-4">
+              {/* Summary KPI Cards */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="rounded-2xl bg-white border border-slate-200/80 p-4 shadow-xs">
+                  <div className="text-xs font-semibold text-slate-500">กรรมการตัดสิน</div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className="text-2xl font-extrabold text-slate-900 tabular-nums">{uniqueJudgeIds.size}</span>
+                    <span className="text-xs font-semibold text-slate-500">ท่าน</span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    รวม {filteredRows.length} ชุดคะแนน (แยกชาย/หญิงสำหรับลูกทุ่ง)
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-white border border-sky-200/80 p-4 shadow-xs">
+                  <div className="text-xs font-semibold text-sky-700">เข้าสู่ระบบแล้ว</div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className="text-2xl font-extrabold text-sky-700 tabular-nums">{loggedInJudgeIds.size}</span>
+                    <span className="text-xs font-semibold text-slate-500">/ {uniqueJudgeIds.size} ท่าน</span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-emerald-600 font-semibold">
+                    กำลังออนไลน์ขณะนี้ {onlineJudgeIds.size} ท่าน
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-white border border-amber-200/80 p-4 shadow-xs">
+                  <div className="text-xs font-semibold text-amber-700">ลงคะแนนครบทุกทีม</div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className="text-2xl font-extrabold text-amber-700 tabular-nums">{completeRowsCount}</span>
+                    <span className="text-xs font-semibold text-slate-500">/ {filteredRows.length} ชุด</span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    หักทีมขาดสอบและงดให้คะแนนออกให้แล้ว
+                  </div>
+                </div>
+                <div className="rounded-2xl bg-white border border-emerald-200/80 p-4 shadow-xs">
+                  <div className="text-xs font-semibold text-emerald-700">ยืนยันการลงคะแนนแล้ว</div>
+                  <div className="mt-1 flex items-baseline gap-1.5">
+                    <span className="text-2xl font-extrabold text-emerald-700 tabular-nums">{confirmedRowsCount}</span>
+                    <span className="text-xs font-semibold text-slate-500">/ {filteredRows.length} ชุด</span>
+                  </div>
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    ล็อกคะแนนอัตโนมัติ (ปลดล็อกได้หากต้องแก้ไข)
+                  </div>
+                </div>
+              </div>
+
+              {/* Filters */}
+              <div className="rounded-2xl bg-white border border-slate-200/80 p-4 shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                    <UserCheck className="w-4 h-4 text-sky-600" />
+                    <span>ตัวกรองติดตามการทำงานกรรมการ</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={judgeMonitorRefreshing}
+                    onClick={() => void handleRefreshMonitor()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${judgeMonitorRefreshing ? 'animate-spin' : ''}`} />
+                    <span>รีเฟรชสถานะล่าสุด</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={judgeMonitorSearch}
+                      onChange={(e) => setJudgeMonitorSearch(e.target.value)}
+                      placeholder="ค้นหาชื่อกรรมการ / Username..."
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-sky-500 pl-9 pr-3 py-2 text-xs sm:text-sm outline-none"
+                    />
+                  </div>
+                  <select
+                    value={judgeMonitorCompFilter}
+                    onChange={(e) => setJudgeMonitorCompFilter(e.target.value)}
+                    aria-label="กรองตามรายการแข่งขัน"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-sky-500 px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 outline-none"
+                  >
+                    <option value="all">ทุกรายการแข่งขัน</option>
+                    {COMPETITIONS.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={judgeMonitorLevelFilter}
+                    onChange={(e) => setJudgeMonitorLevelFilter(e.target.value)}
+                    aria-label="กรองตามระดับชั้น"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-sky-500 px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 outline-none"
+                  >
+                    <option value="ทั้งหมด">ทุกระดับชั้น</option>
+                    {allLevels.map((lv) => (
+                      <option key={lv} value={lv}>
+                        {lv}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={judgeMonitorStatusFilter}
+                    onChange={(e) =>
+                      setJudgeMonitorStatusFilter(
+                        e.target.value as 'all' | 'not-logged-in' | 'in-progress' | 'ready' | 'confirmed'
+                      )
+                    }
+                    aria-label="กรองตามสถานะการทำงาน"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-sky-500 px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 outline-none"
+                  >
+                    <option value="all">ทุกสถานะ</option>
+                    <option value="not-logged-in">ยังไม่เข้าระบบ</option>
+                    <option value="in-progress">กำลังลงคะแนน (ยังไม่ครบ)</option>
+                    <option value="ready">ลงคะแนนครบแล้ว (รอยืนยัน)</option>
+                    <option value="confirmed">ยืนยันคะแนนแล้ว</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Monitor Table */}
+              <div className="rounded-2xl bg-white border border-slate-200/80 shadow-xs overflow-hidden">
+                {filteredRows.length === 0 ? (
+                  <div className="p-10 text-center space-y-2">
+                    <UserCheck className="w-9 h-9 text-slate-300 mx-auto" />
+                    <div className="text-sm font-bold text-slate-600">ไม่พบข้อมูลกรรมการตามเงื่อนไขที่เลือก</div>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse min-w-[820px]">
+                      <thead>
+                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wide">
+                          <th className="px-4 py-3">กรรมการตัดสิน</th>
+                          <th className="px-4 py-3">รายการ / ระดับชั้น</th>
+                          <th className="px-4 py-3">สถานะเข้าระบบ</th>
+                          <th className="px-4 py-3">ความคืบหน้าการลงคะแนน</th>
+                          <th className="px-4 py-3">ยืนยันการลงคะแนน</th>
+                          <th className="px-4 py-3 text-right">จัดการ</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 text-xs sm:text-sm">
+                        {filteredRows.map((row) => (
+                          <tr key={row.rowKey} className="hover:bg-slate-50/70 transition">
+                            <td className="px-4 py-3 align-top">
+                              <div className="flex items-start gap-2.5">
+                                <div className="w-9 h-9 rounded-xl bg-sky-100 text-sky-700 font-bold text-xs flex items-center justify-center shrink-0 overflow-hidden">
+                                  {row.judge.photoUrl ? (
+                                    <img
+                                      src={safeImageUrl(row.judge.photoUrl)}
+                                      alt={row.judge.name}
+                                      className="w-full h-full object-cover object-top"
+                                    />
+                                  ) : (
+                                    row.judge.name.slice(0, 2)
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="font-bold text-slate-900 leading-snug">{row.judge.name}</div>
+                                  <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                                    <span
+                                      className={`font-semibold ${
+                                        isChairmanJudgePosition(row.judge.position)
+                                          ? 'text-amber-700'
+                                          : 'text-slate-600'
+                                      }`}
+                                    >
+                                      {row.judge.position}
+                                    </span>
+                                    <span className="text-slate-300">•</span>
+                                    <span className="font-mono text-[10px] text-slate-500">{row.judge.username}</span>
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-4 py-3 align-top">
+                              <div className="font-semibold text-slate-800 leading-snug">{row.compName}</div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">{row.level}</div>
+                            </td>
+                            <td className="px-4 py-3 align-top">
+                              {row.isOnline ? (
+                                <div className="space-y-0.5">
+                                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-700">
+                                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                                    กำลังออนไลน์
+                                  </span>
+                                  {row.judge.lastLoginAt && (
+                                    <div className="text-[11px] text-slate-500">
+                                      เข้าล่าสุด {formatMonitorThaiDateTime(row.judge.lastLoginAt)}
+                                      {row.judge.lastLoginMethod
+                                        ? ` (${row.judge.lastLoginMethod === 'qr' ? 'QR' : 'รหัสผ่าน'})`
+                                        : ''}
+                                    </div>
+                                  )}
+                                  <div className="text-[11px] text-slate-400">
+                                    เข้าสะสม {Number(row.judge.loginCount) || 0} ครั้ง
+                                  </div>
+                                </div>
+                              ) : row.hasLoggedIn ? (
+                                <div className="space-y-0.5">
+                                  <span className="inline-flex items-center gap-1 text-xs font-bold text-sky-700">
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    เข้าสู่ระบบแล้ว
+                                  </span>
+                                  <div className="text-[11px] text-slate-500">
+                                    {formatMonitorThaiDateTime(row.judge.lastLoginAt)}
+                                    {row.judge.lastLoginMethod
+                                      ? ` (${row.judge.lastLoginMethod === 'qr' ? 'QR' : 'รหัสผ่าน'})`
+                                      : ''}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">
+                                    เข้าสะสม {Number(row.judge.loginCount) || 0} ครั้ง
+                                  </div>
+                                </div>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-400">
+                                  <Clock className="w-3.5 h-3.5" />
+                                  ยังไม่เคยเข้าระบบ
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 align-top">
+                              {row.expectedCount === 0 ? (
+                                <span className="text-xs text-slate-400">ยังไม่มีทีมที่ต้องลงคะแนน</span>
+                              ) : (
+                                <div className="space-y-1.5 min-w-[175px]">
+                                  <div className="flex items-center justify-between gap-2 text-xs">
+                                    <span className="font-bold text-slate-800 tabular-nums">
+                                      {row.isTwoRound ? 'คัดเลือก ' : ''}
+                                      {row.scoredCount} / {row.expectedCount} ทีม
+                                    </span>
+                                    <span
+                                      className={`text-[11px] font-bold tabular-nums ${
+                                        row.isScoringComplete ? 'text-emerald-700' : 'text-amber-700'
+                                      }`}
+                                    >
+                                      {row.pct}%
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                                    <div
+                                      className={`h-full rounded-full transition-all ${
+                                        row.isScoringComplete ? 'bg-emerald-500' : 'bg-amber-500'
+                                      }`}
+                                      style={{ width: `${Math.min(100, Math.max(0, row.pct))}%` }}
+                                    />
+                                  </div>
+                                  {row.finalExpectedCount > 0 && (
+                                    <div className="text-[11px] font-semibold text-violet-700 tabular-nums">
+                                      รอบตัดสิน {row.finalScoredCount} / {row.finalExpectedCount} ทีม
+                                    </div>
+                                  )}
+                                  <div className="text-[11px] text-slate-400 leading-tight">
+                                    {row.pendingCount > 0 && `เหลืออีก ${row.pendingCount} ทีม`}
+                                    {row.pendingCount === 0 && row.finalPendingCount > 0 && `เหลือรอบตัดสิน ${row.finalPendingCount} ทีม`}
+                                    {row.isScoringComplete && 'ลงคะแนนครบแล้ว'}
+                                    {row.isDharmaQuiz && ' • นับผลตรวจทั้งกลุ่ม'}
+                                    {(row.absentCount > 0 || row.excludedCount > 0) &&
+                                      ` • หักขาด ${row.absentCount}/งด ${row.excludedCount}`}
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 align-top">
+                              {row.isApproved ? (
+                                <div className="space-y-0.5">
+                                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 px-2 py-0.5 text-[11px] font-bold">
+                                    <Lock className="w-3 h-3" />
+                                    อนุมัติผลแล้ว
+                                  </span>
+                                  {row.isConfirmed && row.confirmation?.confirmedAt && (
+                                    <div className="text-[11px] text-slate-500">
+                                      ยืนยันเมื่อ {formatMonitorThaiDateTime(row.confirmation.confirmedAt)}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : row.isConfirmed ? (
+                                <div className="space-y-0.5">
+                                  <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 px-2 py-0.5 text-[11px] font-bold">
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    ยืนยันแล้ว (ล็อก)
+                                  </span>
+                                  <div className="text-[11px] text-slate-500">
+                                    {formatMonitorThaiDateTime(row.confirmation?.confirmedAt)}
+                                  </div>
+                                </div>
+                              ) : row.isScoringComplete ? (
+                                <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-700 px-2 py-0.5 text-[11px] font-bold">
+                                  <Clock className="w-3 h-3" />
+                                  ครบแล้ว รอยืนยัน
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 px-2 py-0.5 text-[11px] font-semibold">
+                                  ยังไม่ยืนยัน
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-4 py-3 align-top text-right">
+                              {row.isConfirmed && !row.isApproved ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setJudgeUnlockTarget({
+                                      competitionId: row.compId,
+                                      competitionName: row.compName,
+                                      level: row.level,
+                                      judgeId: row.judge.id,
+                                      judgeName: row.judge.name
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-800 px-2.5 py-1.5 text-xs font-bold cursor-pointer whitespace-nowrap"
+                                >
+                                  <Unlock className="w-3.5 h-3.5" />
+                                  <span>ปลดล็อก</span>
+                                </button>
+                              ) : (
+                                <span className="text-xs text-slate-300">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* Unlock Confirmation Modal */}
+              {judgeUnlockTarget && (
+                <div className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+                  <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 p-5 space-y-4">
+                    <div className="flex items-start gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                        <Unlock className="w-5 h-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <h4 className="font-bold text-slate-900 text-base">ปลดล็อกการลงคะแนนกรรมการ</h4>
+                        <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                          ต้องการปลดล็อกการลงคะแนนของ <strong>{judgeUnlockTarget.judgeName}</strong> ในรายการ{' '}
+                          <strong>{judgeUnlockTarget.competitionName}</strong> ({judgeUnlockTarget.level}) เพื่อให้สามารถแก้ไขคะแนนและยืนยันใหม่ได้ใช่หรือไม่?
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex justify-end gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={judgeUnlockSubmitting}
+                        onClick={() => setJudgeUnlockTarget(null)}
+                        className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                      <button
+                        type="button"
+                        disabled={judgeUnlockSubmitting}
+                        onClick={() => void handleConfirmUnlockJudge()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-4 py-2 text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        <Unlock className="w-4 h-4" />
+                        <span>{judgeUnlockSubmitting ? 'กำลังปลดล็อก...' : 'ยืนยันปลดล็อก'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
     );
   };
@@ -24454,6 +25168,9 @@ export default function App() {
     const assignedComp = COMPETITIONS.find((c) => c.id === activeJudgeCompId);
     const metaKey = `${activeJudgeCompId}__${currentJudge.level}`;
     const isApprovedByAdmin = Boolean(evalMeta[metaKey]?.approved);
+    const ownConfirmation = evalMeta[metaKey]?.judgeConfirmations?.[currentJudge.id] || null;
+    const isJudgeScoreLocked = Boolean(ownConfirmation?.confirmedAt);
+    const isPageLocked = isApprovedByAdmin || isJudgeScoreLocked;
     const isJudgeCompleted = Boolean(evalMeta[metaKey]?.judgeCompleted);
     const isChairman = isChairmanJudgePosition(currentJudge.position);
     const isDharmaLockedNonChairman = false;
@@ -24594,6 +25311,10 @@ export default function App() {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้', 'error');
         return;
       }
+      if (isJudgeScoreLocked) {
+        showToast('ท่านได้ยืนยันการลงคะแนนแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก', 'error');
+        return;
+      }
       const entries: Array<{ registrationId: string; criteria: Record<string, number | ''> }> = [];
       const newlySavedIds: string[] = [];
       let firstUncheckedActive: RegistrationItem | null = null;
@@ -24705,6 +25426,10 @@ export default function App() {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้', 'error');
         return;
       }
+      if (isJudgeScoreLocked) {
+        showToast('ท่านได้ยืนยันการลงคะแนนแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก', 'error');
+        return;
+      }
       if (isTeamExcludedForJudge(regItem)) {
         showToast(
           'กรรมการที่สังกัดโรงเรียนเดียวกับผู้เข้าแข่งขันไม่มีสิทธิ์ลงคะแนนให้ทีมโรงเรียนของตนเอง (ยกเว้นกิจกรรมตอบปัญหาธรรมะ)',
@@ -24782,6 +25507,10 @@ export default function App() {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้', 'error');
         return;
       }
+      if (isJudgeScoreLocked) {
+        showToast('ท่านได้ยืนยันการลงคะแนนแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก', 'error');
+        return;
+      }
       if (!isDharmaQuiz) {
         setUnlockedScoreCards((prev) => ({
           ...prev,
@@ -24853,6 +25582,10 @@ export default function App() {
     const handleToggleAbsentTeam = async (regItem: RegistrationItem) => {
       if (isApprovedByAdmin) {
         showToast('ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถเปลี่ยนสถานะเข้าร่วมแข่งขันได้', 'error');
+        return;
+      }
+      if (isJudgeScoreLocked) {
+        showToast('ท่านได้ยืนยันการลงคะแนนแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก', 'error');
         return;
       }
       const currentlyAbsent = Boolean(absentRegs[regItem.id]);
@@ -25014,6 +25747,65 @@ export default function App() {
       const sv = scores[e.reg.id]?.[currentJudge.id];
       return sv === undefined || sv === null;
     }).length;
+    const ownEligibleRegs = assignedRegs.filter((r) => !absentRegs[r.id] && !isTeamExcludedForJudge(r));
+    const ownExpectedCount = ownEligibleRegs.length;
+    const ownScoredCount = isDharmaQuiz
+      ? ownEligibleRegs.filter((r) =>
+          Object.values(scores[r.id] || {}).some((v) => typeof v === 'number' && !Number.isNaN(v))
+        ).length
+      : isTwoRound
+      ? ownEligibleRegs.filter((r) => {
+          const rs = roundScores[r.id];
+          const hasRS = Boolean(rs && (rs.qualifying || rs.final));
+          const qVal = rs?.qualifying?.[currentJudge.id] ?? (!hasRS ? scores[r.id]?.[currentJudge.id] : undefined);
+          return typeof qVal === 'number' && !Number.isNaN(qVal);
+        }).length
+      : ownEligibleRegs.filter((r) => {
+          const sv = scores[r.id]?.[currentJudge.id];
+          return typeof sv === 'number' && !Number.isNaN(sv);
+        }).length;
+    const ownPendingCount = Math.max(0, ownExpectedCount - ownScoredCount);
+    const anyFinalStartedOwn =
+      isTwoRound && assignedRegs.some((r) => Object.keys(roundScores[r.id]?.final || {}).length > 0);
+    const ownFinalEligibleRegs = anyFinalStartedOwn
+      ? ownEligibleRegs.filter((r) =>
+          allRankedForLevel.some((e) => e.reg.id === r.id && e.roundGroup === 'final_top10')
+        )
+      : [];
+    const ownFinalExpectedCount = ownFinalEligibleRegs.length;
+    const ownFinalScoredCount = ownFinalEligibleRegs.filter((r) => {
+      const fv = roundScores[r.id]?.final?.[currentJudge.id];
+      return typeof fv === 'number' && !Number.isNaN(fv);
+    }).length;
+    const ownFinalPendingCount = Math.max(0, ownFinalExpectedCount - ownFinalScoredCount);
+    const canSelfConfirmScores =
+      !isPageLocked && ownExpectedCount > 0 && ownPendingCount === 0 && ownFinalPendingCount === 0;
+
+    const handleConfirmOwnJudgeScores = async () => {
+      if (isPageLocked || judgeSelfConfirmSubmitting) return;
+      if (!canSelfConfirmScores) {
+        showToast(
+          ownExpectedCount === 0
+            ? 'ยังไม่มีทีมผู้เข้าแข่งขันที่ต้องลงคะแนนในรายการและระดับชั้นนี้'
+            : ownPendingCount > 0
+            ? `ท่านยังลงคะแนนไม่ครบ เหลืออีก ${ownPendingCount} ทีม (${ownScoredCount}/${ownExpectedCount} ทีม)`
+            : `ท่านยังลงคะแนนรอบตัดสินไม่ครบ เหลืออีก ${ownFinalPendingCount} ทีม`,
+          'error'
+        );
+        return;
+      }
+      setJudgeSelfConfirmSubmitting(true);
+      try {
+        const res = await appApiCall('/judge/confirm-scores', { competitionId: activeJudgeCompId });
+        setJudgeSelfConfirmOpen(false);
+        showToast(res.message || 'ยืนยันการลงคะแนนเรียบร้อยแล้ว ระบบล็อกคะแนนของท่านไว้แล้ว');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'ไม่สามารถยืนยันการลงคะแนนได้', 'error');
+      } finally {
+        setJudgeSelfConfirmSubmitting(false);
+      }
+    };
+
     const reviewMedalCounts = scoredReviewTeams.reduce(
       (acc, e) => {
         const lbl = getMedalTier(e.score, true).label;
@@ -25225,6 +26017,8 @@ export default function App() {
             <p className="text-xs text-sky-200 mt-2">
               {isApprovedByAdmin
                 ? 'ผลการแข่งขันนี้ได้รับการอนุมัติจากผู้ดูแลระบบแล้ว ระบบล็อกการกรอกและแก้ไขคะแนน'
+                : isJudgeScoreLocked
+                ? 'ท่านยืนยันการลงคะแนนเรียบร้อยแล้ว ระบบล็อกคะแนนของท่านไว้แล้ว (หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก)'
                 : isDharmaQuiz
                 ? 'กรรมการทุกคนในระดับชั้นนี้ช่วยกันคีย์คำตอบจากกระดาษคำตอบเพื่อเทียบเฉลยอัตโนมัติ หรือกรอกคะแนนจากการตรวจปกติได้ (ประธานกรรมการตรวจสอบรวมและแจ้งเสร็จสมบูรณ์)'
                 : isTwoRound
@@ -25233,13 +26027,40 @@ export default function App() {
             </p>
           </div>
           <div className="flex flex-col sm:items-end gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isPageLocked}
+              onClick={() => {
+                if (canSelfConfirmScores) {
+                  setJudgeSelfConfirmOpen(true);
+                } else {
+                  void handleConfirmOwnJudgeScores();
+                }
+              }}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-bold shadow-sm transition ${
+                isJudgeScoreLocked
+                  ? 'bg-emerald-500 text-white border border-emerald-300 cursor-default'
+                  : isApprovedByAdmin
+                  ? 'bg-white/10 text-white/60 border border-white/20 cursor-not-allowed'
+                  : canSelfConfirmScores
+                  ? 'bg-emerald-500 hover:bg-emerald-400 text-white border border-emerald-300 cursor-pointer'
+                  : 'bg-white/15 hover:bg-white/25 text-white border border-white/30 cursor-pointer'
+              }`}
+            >
+              {isJudgeScoreLocked ? <Lock className="w-4 h-4" /> : <CheckCircle2 className="w-4 h-4" />}
+              <span>
+                {isJudgeScoreLocked
+                  ? 'ยืนยันการลงคะแนนแล้ว (ล็อก)'
+                  : `ยืนยันการลงคะแนน (${ownScoredCount}/${ownExpectedCount})`}
+              </span>
+            </button>
             {isDharmaQuiz && isChairman && (
               <button
                 type="button"
-                disabled={isApprovedByAdmin}
+                disabled={isPageLocked}
                 onClick={() => openDharmaConfigModal(currentJudge.level)}
                 className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold shadow-sm transition ${
-                  isApprovedByAdmin
+                  isPageLocked
                     ? 'bg-white/10 text-white/60 border border-white/20 cursor-not-allowed'
                     : 'bg-white text-sky-800 hover:bg-sky-50 cursor-pointer'
                 }`}
@@ -25300,7 +26121,7 @@ export default function App() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {!isApprovedByAdmin && (
+              {!isPageLocked && (
                 <button
                   type="button"
                   onClick={() => setDharmaOmrScannerOpen({ level: currentJudge.level, targetRegId: null })}
@@ -25313,10 +26134,10 @@ export default function App() {
               {isChairman && (
                 <button
                   type="button"
-                  disabled={isApprovedByAdmin}
+                  disabled={isPageLocked}
                   onClick={() => openDharmaConfigModal(currentJudge.level)}
                   className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
-                    isApprovedByAdmin
+                    isPageLocked
                       ? 'bg-slate-200 text-slate-400 cursor-not-allowed'
                       : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
                   }`}
@@ -25333,6 +26154,78 @@ export default function App() {
                 <Printer className="w-3.5 h-3.5" />
                 <span>พิมพ์กระดาษคำตอบเปล่า</span>
               </button>
+            </div>
+          </div>
+        )}
+
+        {isJudgeScoreLocked && !isApprovedByAdmin && (
+          <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 flex flex-wrap items-center justify-between gap-3 text-emerald-900 text-xs sm:text-sm font-semibold">
+            <div className="flex items-start gap-2.5">
+              <Lock className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">ท่านยืนยันการลงคะแนนเรียบร้อยแล้ว (ระบบล็อกคะแนนไว้แล้ว)</div>
+                <div className="text-xs text-emerald-800/80 mt-0.5">
+                  ยืนยันเมื่อ{' '}
+                  {ownConfirmation?.confirmedAt
+                    ? new Date(ownConfirmation.confirmedAt).toLocaleString('th-TH', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: '2-digit',
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })
+                    : '-'}{' '}
+                  • จำนวน {ownConfirmation?.scoredCount ?? ownScoredCount}/{ownConfirmation?.expectedCount ?? ownExpectedCount} ทีม
+                  {ownConfirmation?.finalExpectedCount
+                    ? ` (รอบตัดสิน ${ownConfirmation.finalScoredCount ?? 0}/${ownConfirmation.finalExpectedCount} ทีม)`
+                    : ''}{' '}
+                  — หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {judgeSelfConfirmOpen && (
+          <div className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl border border-slate-200 p-5 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="font-bold text-slate-900 text-base">ยืนยันการลงคะแนนตัดสิน</h4>
+                  <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
+                    รายการ: <strong>{assignedComp?.name}</strong> ({currentJudge.level})<br />
+                    ลงคะแนนแล้ว <strong>{ownScoredCount} / {ownExpectedCount} ทีม</strong>
+                    {ownFinalExpectedCount > 0 && (
+                      <> (รอบตัดสิน <strong>{ownFinalScoredCount} / {ownFinalExpectedCount} ทีม</strong>)</>
+                    )}
+                  </p>
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5 mt-2">
+                    เมื่อกดยืนยันแล้ว ระบบจะล็อกคะแนนของท่านไว้ หากต้องการแก้ไขภายหลังต้องแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก
+                  </p>
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={judgeSelfConfirmSubmitting}
+                  onClick={() => setJudgeSelfConfirmOpen(false)}
+                  className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 cursor-pointer"
+                >
+                  ยกเลิก
+                </button>
+                <button
+                  type="button"
+                  disabled={judgeSelfConfirmSubmitting}
+                  onClick={() => void handleConfirmOwnJudgeScores()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>{judgeSelfConfirmSubmitting ? 'กำลังยืนยัน...' : 'ยืนยันและล็อกคะแนน'}</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -25961,9 +26854,9 @@ export default function App() {
                     : dharmaActiveClaim?.mode === 'manual'
                     ? 'กรอกคะแนน'
                     : 'คีย์กระดาษคำตอบ';
-                const isEditingRow = Boolean(unlockedScoreCards[r.id]) && !isApprovedByAdmin;
+                const isEditingRow = Boolean(unlockedScoreCards[r.id]) && !isPageLocked;
                 const isInputDisabled =
-                  isApprovedByAdmin ||
+                  isPageLocked ||
                   isAbsent ||
                   isRecused ||
                   isClaimedByOther ||
@@ -26539,10 +27432,10 @@ export default function App() {
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
-                          disabled={isApprovedByAdmin}
+                          disabled={isPageLocked}
                           onClick={() => handleToggleAbsentTeam(r)}
                           className={`inline-flex items-center gap-1.5 rounded-xl font-bold px-3.5 py-2 text-xs sm:text-sm border transition ${
-                            isApprovedByAdmin
+                            isPageLocked
                               ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                               : isAbsent
                               ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-300 cursor-pointer'
@@ -26577,10 +27470,10 @@ export default function App() {
                           ) : isDharmaQuiz && activeDharmaMode === 'sheet' ? (
                             <button
                               type="button"
-                              disabled={isApprovedByAdmin || dharmaLevelKeyCount === 0 || isSavingDharmaGradeId === r.id}
+                              disabled={isPageLocked || dharmaLevelKeyCount === 0 || isSavingDharmaGradeId === r.id}
                               onClick={() => void handleSubmitDharmaSheetGrade(r, currentDharmaAnswers)}
                               className={`inline-flex items-center gap-1.5 rounded-xl font-bold px-4 py-2 text-xs sm:text-sm shadow-sm ${
-                                isApprovedByAdmin || dharmaLevelKeyCount === 0 || isSavingDharmaGradeId === r.id
+                                isPageLocked || dharmaLevelKeyCount === 0 || isSavingDharmaGradeId === r.id
                                   ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
                                   : 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
                               }`}
@@ -26597,10 +27490,10 @@ export default function App() {
                           ) : (
                             <button
                               type="button"
-                              disabled={isApprovedByAdmin}
+                              disabled={isPageLocked}
                               onClick={() => handleSaveSingleTeamScore(r)}
                               className={`inline-flex items-center gap-1.5 rounded-xl font-bold px-4 py-2 text-xs sm:text-sm shadow-sm ${
-                                isApprovedByAdmin
+                                isPageLocked
                                   ? 'bg-slate-300 text-slate-500 cursor-not-allowed'
                                   : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
                               }`}
@@ -26612,10 +27505,10 @@ export default function App() {
 
                           <button
                             type="button"
-                            disabled={isApprovedByAdmin || !hasSavedScore}
+                            disabled={isPageLocked || !hasSavedScore}
                             onClick={() => handleEnableEditTeamScore(r.id)}
                             className={`inline-flex items-center gap-1.5 rounded-xl font-bold px-4 py-2 text-xs sm:text-sm border shadow-sm ${
-                              isApprovedByAdmin || !hasSavedScore
+                              isPageLocked || !hasSavedScore
                                 ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
                                 : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 cursor-pointer'
                             }`}
@@ -29608,60 +30501,68 @@ export default function App() {
         </div>
       )}
 
-      {/* QR Code Check-in Scanner Modal */}
-      <QrCheckinScannerModal
-        isOpen={showQrCheckinModal}
-        onClose={() => setShowQrCheckinModal(false)}
-        mode={qrScannerMode}
-        registrations={registrations}
-        schools={schools}
-        competitions={COMPETITIONS}
-        schedules={schedules}
-        checkIns={checkIns}
-        absentRegs={absentRegs}
-        evalMeta={evalMeta}
-        trophyCheckIns={trophyCheckIns}
-        trophyScheduleLookup={globalTrophySchedule.lookupByKey}
-        rankedEntryByRegId={rankedEntryByRegId}
-        onCheckinAction={async (reg, status) => {
-          try {
-            const res = await appApiCall('/competition/checkin', {
-              registrationId: reg.id,
-              status
-            });
-            showToast(res.message || 'บันทึกสถานะรายงานตัวเข้าร่วมแข่งขันเรียบร้อยแล้ว');
-            return true;
-          } catch (err) {
-            showToast(
-              err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะรายงานตัวได้',
-              'error'
-            );
-            return false;
-          }
-        }}
-        onTrophyAction={(reg, status, recipientName) =>
-          handleTrophyAction(reg.id, status, recipientName)
-        }
-        onEditRegistration={(reg) => {
-          const fullReg = registrations.find((item) => item.id === reg.id);
-          if (fullReg) {
-            openBySchoolEditModal(fullReg);
-          }
-        }}
-      />
+      {/* QR Code Check-in Scanner Modal (lazy-loaded on open) */}
+      {showQrCheckinModal && (
+        <Suspense fallback={null}>
+          <QrCheckinScannerModal
+            isOpen={showQrCheckinModal}
+            onClose={() => setShowQrCheckinModal(false)}
+            mode={qrScannerMode}
+            registrations={registrations}
+            schools={schools}
+            competitions={COMPETITIONS}
+            schedules={schedules}
+            checkIns={checkIns}
+            absentRegs={absentRegs}
+            evalMeta={evalMeta}
+            trophyCheckIns={trophyCheckIns}
+            trophyScheduleLookup={globalTrophySchedule.lookupByKey}
+            rankedEntryByRegId={rankedEntryByRegId}
+            onCheckinAction={async (reg, status) => {
+              try {
+                const res = await appApiCall('/competition/checkin', {
+                  registrationId: reg.id,
+                  status
+                });
+                showToast(res.message || 'บันทึกสถานะรายงานตัวเข้าร่วมแข่งขันเรียบร้อยแล้ว');
+                return true;
+              } catch (err) {
+                showToast(
+                  err instanceof Error ? err.message : 'ไม่สามารถบันทึกสถานะรายงานตัวได้',
+                  'error'
+                );
+                return false;
+              }
+            }}
+            onTrophyAction={(reg, status, recipientName) =>
+              handleTrophyAction(reg.id, status, recipientName)
+            }
+            onEditRegistration={(reg) => {
+              const fullReg = registrations.find((item) => item.id === reg.id);
+              if (fullReg) {
+                openBySchoolEditModal(fullReg);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* Judge QR + PIN Verification Login Modal */}
-      <JudgeQrLoginModal
-        isOpen={showJudgeQrLoginModal}
-        initialToken={pendingJudgeQrToken}
-        competitions={COMPETITIONS}
-        onClose={() => {
-          setShowJudgeQrLoginModal(false);
-          setPendingJudgeQrToken(null);
-        }}
-        onLookupToken={handleLookupJudgeQr}
-        onLoginWithPin={handleLoginJudgeWithQrPin}
-      />
+      {/* Judge QR + PIN Verification Login Modal (lazy-loaded on open) */}
+      {showJudgeQrLoginModal && (
+        <Suspense fallback={null}>
+          <JudgeQrLoginModal
+            isOpen={showJudgeQrLoginModal}
+            initialToken={pendingJudgeQrToken}
+            competitions={COMPETITIONS}
+            onClose={() => {
+              setShowJudgeQrLoginModal(false);
+              setPendingJudgeQrToken(null);
+            }}
+            onLookupToken={handleLookupJudgeQr}
+            onLoginWithPin={handleLoginJudgeWithQrPin}
+          />
+        </Suspense>
+      )}
 
       {/* Admin: Judge Personal QR Modal (View / Copy / Regenerate) */}
       {authSession.role === 'admin' &&
@@ -31414,7 +32315,8 @@ export default function App() {
           (r) => r.level === dharmaOmrScannerOpen.level
         );
         return (
-          <DharmaOmrScannerModal
+          <Suspense fallback={null}>
+            <DharmaOmrScannerModal
             isOpen
             onClose={() => {
               const targetId = dharmaOmrScannerOpen.targetRegId;
@@ -31475,7 +32377,8 @@ export default function App() {
                 showToast('นำเข้าคำตอบจากการสแกน OMR ลงตารางเรียบร้อยแล้ว กรุณาตรวจสอบและกดบันทึกคะแนน');
               }
             }}
-          />
+            />
+          </Suspense>
         );
       })()}
 
@@ -31787,18 +32690,26 @@ export default function App() {
 
               <div className="flex-1 min-h-0 bg-slate-200 overflow-hidden flex flex-col">
                 {previewIsPdf ? (
-                  <PdfCanvasViewer
-                    key={inlineUrl}
-                    url={inlineUrl}
-                    downloadUrl={downloadUrl}
-                    fileName={previewDoc.fileName || previewDoc.title}
-                    zoom={docPreviewZoom}
-                    workerSrc={resolvedPdfWorkerSrc}
-                    libSrc={resolvedPdfLibSrc}
-                    authToken={apiTokenRef.current || readStoredSessionToken()}
-                    onPagesLoaded={setDocPreviewPageCount}
-                    onDownloadClick={() => handleTrackDocumentDownloadLocal(previewDoc.key)}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="flex-1 flex items-center justify-center p-8 text-sm font-semibold text-slate-600">
+                        กำลังโหลดตัวอ่านเอกสาร PDF...
+                      </div>
+                    }
+                  >
+                    <PdfCanvasViewer
+                      key={inlineUrl}
+                      url={inlineUrl}
+                      downloadUrl={downloadUrl}
+                      fileName={previewDoc.fileName || previewDoc.title}
+                      zoom={docPreviewZoom}
+                      workerSrc={resolvedPdfWorkerSrc}
+                      libSrc={resolvedPdfLibSrc}
+                      authToken={apiTokenRef.current || readStoredSessionToken()}
+                      onPagesLoaded={setDocPreviewPageCount}
+                      onDownloadClick={() => handleTrackDocumentDownloadLocal(previewDoc.key)}
+                    />
+                  </Suspense>
                 ) : (
                   <div className="flex-1 overflow-auto p-4 sm:p-6 flex items-start justify-center">
                     <img

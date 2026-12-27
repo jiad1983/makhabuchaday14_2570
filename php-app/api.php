@@ -1903,13 +1903,25 @@ switch ($action) {
                 }
             }
             if ($matched) {
+                $nowIso = gmdate('c');
+                $matchedId = (string)$matched['id'];
+                foreach ($db['judges'] as $jIdx => $jRow) {
+                    if ((string)($jRow['id'] ?? '') === $matchedId) {
+                        $db['judges'][$jIdx]['lastLoginAt'] = $nowIso;
+                        $db['judges'][$jIdx]['lastLoginMethod'] = 'password';
+                        $db['judges'][$jIdx]['loginCount'] = ((int)($jRow['loginCount'] ?? 0)) + 1;
+                        $db['judges'][$jIdx]['lastSeenAt'] = $nowIso;
+                        break;
+                    }
+                }
+                persistDbOrFail($db);
                 session_regenerate_id(true);
                 $_SESSION['auth'] = [
                     'role' => 'judge',
-                    'userId' => (string)$matched['id'],
+                    'userId' => $matchedId,
                     'displayName' => (string)$matched['name'],
                     'schoolId' => null,
-                    'judgeId' => (string)$matched['id'],
+                    'judgeId' => $matchedId,
                 ];
                 jsonResponse(200, [
                     'ok' => true,
@@ -2038,6 +2050,17 @@ switch ($action) {
         }
 
         clearPhpJudgePinFailures($jId);
+        $nowIso = gmdate('c');
+        foreach ($db['judges'] as $jIdx => $jRow) {
+            if ((string)($jRow['id'] ?? '') === $jId) {
+                $db['judges'][$jIdx]['lastLoginAt'] = $nowIso;
+                $db['judges'][$jIdx]['lastLoginMethod'] = 'qr';
+                $db['judges'][$jIdx]['loginCount'] = ((int)($jRow['loginCount'] ?? 0)) + 1;
+                $db['judges'][$jIdx]['lastSeenAt'] = $nowIso;
+                break;
+            }
+        }
+        persistDbOrFail($db);
         session_regenerate_id(true);
         $_SESSION['auth'] = [
             'role' => 'judge',
@@ -3592,6 +3615,13 @@ switch ($action) {
         if (!empty($db['evalMeta'][$metaKey]['approved'])) {
             jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้']);
         }
+        $judgeConfirmations = $db['evalMeta'][$metaKey]['judgeConfirmations'] ?? [];
+        if (is_array($judgeConfirmations) && !empty($judgeConfirmations[(string)$judge['id']]['confirmedAt'])) {
+            jsonResponse(403, [
+                'ok' => false,
+                'error' => 'ท่านได้ยืนยันการลงคะแนนเรียบร้อยแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก',
+            ]);
+        }
         $isTwoRound = isTwoRoundCompetition($compId);
         $reqRound = (($body['round'] ?? 'qualifying') === 'final') ? 'final' : 'qualifying';
         $criteriaList = ($compId === 'comp-7')
@@ -4073,6 +4103,15 @@ switch ($action) {
         if (!empty($db['evalMeta'][$metaKey]['approved'])) {
             jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขผลตรวจได้']);
         }
+        if ($role === 'judge' && $judge) {
+            $jcMap = $db['evalMeta'][$metaKey]['judgeConfirmations'] ?? [];
+            if (is_array($jcMap) && !empty($jcMap[(string)$judge['id']]['confirmedAt'])) {
+                jsonResponse(403, [
+                    'ok' => false,
+                    'error' => 'ท่านได้ยืนยันการลงคะแนนเรียบร้อยแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก',
+                ]);
+            }
+        }
         if (!empty($db['absentRegs'][$regId])) {
             jsonResponse(400, ['ok' => false, 'error' => 'ทีมนี้ถูกแจ้งไม่เข้าร่วมแข่งขันแล้ว']);
         }
@@ -4447,6 +4486,194 @@ switch ($action) {
         }
         persistDbOrFail($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+    }
+
+    case 'confirm_judge_scores': {
+        requireRoles(['judge']);
+        $judgeId = (string)($_SESSION['auth']['judgeId'] ?? '');
+        $judge = null;
+        foreach ($db['judges'] as $jdg) {
+            if (($jdg['id'] ?? '') === $judgeId) {
+                $judge = $jdg;
+                break;
+            }
+        }
+        if (!$judge) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ไม่พบข้อมูลกรรมการ']);
+        }
+        $reqCompId = isset($body['competitionId']) && is_string($body['competitionId']) && trim($body['competitionId']) !== ''
+            ? trim($body['competitionId'])
+            : (string)$judge['competitionId'];
+        if (!isSameJudgePanelCompetition((string)$judge['competitionId'], $reqCompId)) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ไม่มีสิทธิ์ยืนยันคะแนนในรายการแข่งขันนี้']);
+        }
+        $targetCompId = $reqCompId;
+        $level = (string)$judge['level'];
+        $normLevel = trim($level);
+        $metaKey = $targetCompId . '__' . $level;
+        if (!empty($db['evalMeta'][$metaKey]['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว']);
+        }
+
+        $isTwoRound = isTwoRoundCompetition($targetCompId);
+        $isDharmaQuiz = ($targetCompId === 'comp-7');
+        $finalistLimit = $isTwoRound ? getPhpFinalistLimit($db, $targetCompId, $level) : 10;
+
+        $levelRegs = [];
+        $activeRegs = [];
+        foreach (($db['registrations'] ?? []) as $r) {
+            if (($r['competitionId'] ?? '') !== $targetCompId || trim((string)($r['level'] ?? '')) !== $normLevel) {
+                continue;
+            }
+            $levelRegs[] = $r;
+            $rId = (string)$r['id'];
+            if (!empty($db['absentRegs'][$rId])) continue;
+            if (!empty($db['recusedJudges'][$rId][$judgeId])) continue;
+            if (isPhpJudgeOwnSchoolRestricted($judge, $r)) continue;
+            $activeRegs[] = $r;
+        }
+
+        $expectedCount = count($activeRegs);
+        $scoredCount = 0;
+        $finalExpectedCount = 0;
+        $finalScoredCount = 0;
+
+        if ($isDharmaQuiz) {
+            foreach ($activeRegs as $r) {
+                $scMap = $db['scores'][(string)$r['id']] ?? [];
+                if (is_array($scMap)) {
+                    foreach ($scMap as $v) {
+                        if (is_numeric($v)) {
+                            $scoredCount++;
+                            break;
+                        }
+                    }
+                }
+            }
+        } elseif ($isTwoRound) {
+            $anyFinalStarted = false;
+            foreach ($levelRegs as $r) {
+                $fMap = $db['roundScores'][(string)$r['id']]['final'] ?? [];
+                if (is_array($fMap) && count($fMap) > 0) {
+                    $anyFinalStarted = true;
+                    break;
+                }
+            }
+            $qualAvgRows = [];
+            foreach ($activeRegs as $idx => $r) {
+                $rId = (string)$r['id'];
+                $rs = $db['roundScores'][$rId] ?? null;
+                $hasRS = is_array($rs) && (isset($rs['qualifying']) || isset($rs['final']));
+                $qVal = ($hasRS && isset($rs['qualifying'][$judgeId]))
+                    ? $rs['qualifying'][$judgeId]
+                    : (!$hasRS ? ($db['scores'][$rId][$judgeId] ?? null) : null);
+                if (is_numeric($qVal)) {
+                    $scoredCount++;
+                }
+                if ($anyFinalStarted) {
+                    $qMap = ($hasRS && is_array($rs['qualifying'] ?? null)) ? $rs['qualifying'] : ($db['scores'][$rId] ?? []);
+                    $excluded = buildPhpExcludedJudgesForReg($db, $r);
+                    $vals = [];
+                    if (is_array($qMap)) {
+                        foreach ($qMap as $jid => $val) {
+                            if (empty($excluded[$jid]) && is_numeric($val)) $vals[] = (float)$val;
+                        }
+                    }
+                    if (count($vals) > 0) {
+                        $qualAvgRows[] = ['regId' => $rId, 'avg' => array_sum($vals) / count($vals), 'idx' => $idx];
+                    }
+                }
+            }
+            if ($anyFinalStarted) {
+                usort($qualAvgRows, static function ($a, $b) {
+                    if ($b['avg'] != $a['avg']) return $b['avg'] <=> $a['avg'];
+                    return $a['idx'] <=> $b['idx'];
+                });
+                $finalistIds = array_slice(array_column($qualAvgRows, 'regId'), 0, $finalistLimit);
+                $finalExpectedCount = count($finalistIds);
+                foreach ($finalistIds as $fid) {
+                    $fVal = $db['roundScores'][$fid]['final'][$judgeId] ?? null;
+                    if (is_numeric($fVal)) $finalScoredCount++;
+                }
+            }
+        } else {
+            foreach ($activeRegs as $r) {
+                $val = $db['scores'][(string)$r['id']][$judgeId] ?? null;
+                if (is_numeric($val)) $scoredCount++;
+            }
+        }
+
+        if ($expectedCount === 0) {
+            jsonResponse(400, ['ok' => false, 'error' => 'ยังไม่มีทีมผู้เข้าแข่งขันที่ต้องลงคะแนนในรายการและระดับชั้นนี้']);
+        }
+        if ($scoredCount < $expectedCount) {
+            $left = $expectedCount - $scoredCount;
+            jsonResponse(400, ['ok' => false, 'error' => 'ท่านยังลงคะแนนไม่ครบ เหลืออีก ' . $left . ' ทีม (' . $scoredCount . '/' . $expectedCount . ' ทีม) กรุณาลงคะแนนให้ครบก่อนยืนยัน']);
+        }
+        if ($finalExpectedCount > 0 && $finalScoredCount < $finalExpectedCount) {
+            $fLeft = $finalExpectedCount - $finalScoredCount;
+            jsonResponse(400, ['ok' => false, 'error' => 'ท่านยังลงคะแนนรอบตัดสินไม่ครบ เหลืออีก ' . $fLeft . ' ทีม (' . $finalScoredCount . '/' . $finalExpectedCount . ' ทีม) กรุณาลงคะแนนให้ครบก่อนยืนยัน']);
+        }
+
+        $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
+        $prevConfs = is_array($prevMeta['judgeConfirmations'] ?? null) ? $prevMeta['judgeConfirmations'] : [];
+        $confEntry = [
+            'confirmedAt' => gmdate('c'),
+            'confirmedBy' => (string)($judge['name'] ?? ''),
+            'scoredCount' => $scoredCount,
+            'expectedCount' => $expectedCount,
+        ];
+        if ($finalExpectedCount > 0) {
+            $confEntry['finalScoredCount'] = $finalScoredCount;
+            $confEntry['finalExpectedCount'] = $finalExpectedCount;
+        }
+        $prevConfs[$judgeId] = $confEntry;
+        $db['evalMeta'][$metaKey] = array_merge($prevMeta, [
+            'status' => !empty($prevMeta['status']) ? $prevMeta['status'] : 'judging',
+            'approved' => !empty($prevMeta['approved']),
+            'judgeConfirmations' => $prevConfs,
+        ]);
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'ยืนยันการลงคะแนนเรียบร้อยแล้ว ระบบล็อกคะแนนของท่านไว้แล้ว',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'unlock_judge_confirmation': {
+        requireRoles(['admin', 'manager']);
+        $competitionId = trim((string)($body['competitionId'] ?? ''));
+        $level = trim((string)($body['level'] ?? ''));
+        $judgeId = trim((string)($body['judgeId'] ?? ''));
+        if ($competitionId === '' || $level === '' || $judgeId === '') {
+            jsonResponse(400, ['ok' => false, 'error' => 'ข้อมูลสำหรับปลดล็อกไม่ครบถ้วน']);
+        }
+        $metaKey = $competitionId . '__' . $level;
+        $prevMeta = is_array($db['evalMeta'][$metaKey] ?? null) ? $db['evalMeta'][$metaKey] : [];
+        if (!empty($prevMeta['approved'])) {
+            jsonResponse(403, ['ok' => false, 'error' => 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว กรุณายกเลิกการอนุมัติก่อนปลดล็อกกรรมการ']);
+        }
+        $prevConfs = is_array($prevMeta['judgeConfirmations'] ?? null) ? $prevMeta['judgeConfirmations'] : [];
+        if (!isset($prevConfs[$judgeId])) {
+            jsonResponse(200, ['ok' => true, 'message' => 'กรรมการท่านนี้ไม่ได้อยู่ในสถานะล็อก', 'state' => buildClientPayload($db, $_SESSION['auth'])]);
+        }
+        unset($prevConfs[$judgeId]);
+        $prevMeta['judgeConfirmations'] = $prevConfs;
+        $db['evalMeta'][$metaKey] = $prevMeta;
+        persistDbOrFail($db);
+        $jdgName = 'กรรมการ';
+        foreach (($db['judges'] ?? []) as $jRow) {
+            if ((string)($jRow['id'] ?? '') === $judgeId) {
+                $jdgName = (string)($jRow['name'] ?? 'กรรมการ');
+                break;
+            }
+        }
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'ปลดล็อกการลงคะแนนของ ' . $jdgName . ' เรียบร้อยแล้ว สามารถแก้ไขและยืนยันใหม่ได้',
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
     }
 
     case 'save_tie_note': {

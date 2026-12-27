@@ -89,6 +89,9 @@ export interface StoredAppJudge {
   schoolId?: string;
   qrToken?: string;
   pinHash?: string;
+  lastLoginAt?: string;
+  lastLoginMethod?: 'password' | 'qr';
+  loginCount?: number;
 }
 
 export interface StoredAppManager {
@@ -245,6 +248,15 @@ export function normalizeFinalistLimit(raw: unknown): FinalistLimit {
   return 10;
 }
 
+export interface JudgeScoreConfirmationRecord {
+  confirmedAt: string;
+  confirmedBy: string;
+  scoredCount: number;
+  expectedCount: number;
+  finalScoredCount?: number;
+  finalExpectedCount?: number;
+}
+
 export interface EvalMetaRecord {
   status: string;
   approved: boolean;
@@ -254,6 +266,7 @@ export interface EvalMetaRecord {
   judgeCompletedAt?: string;
   judgeCompletedBy?: string;
   finalistLimit?: FinalistLimit;
+  judgeConfirmations?: Record<string, JudgeScoreConfirmationRecord>;
 }
 
 export interface AppNewsTicker {
@@ -1646,6 +1659,12 @@ export function createAppStoreRouter(options: {
       expiresAt: c.expiresAt,
     });
   }
+  const judgeLastSeenAt = new Map<string, number>();
+  const JUDGE_ONLINE_TTL_MS = 5 * 60 * 1000;
+  function touchJudgePresence(judgeId: string | null | undefined): void {
+    if (!judgeId) return;
+    judgeLastSeenAt.set(judgeId, Date.now());
+  }
   const dharmaQuizClaims = {
     get(regId: string): DharmaQuizClaimRecord | undefined {
       return dharmaClaimsCache.get(regId);
@@ -2027,6 +2046,7 @@ export function createAppStoreRouter(options: {
     if (verified.role === 'judge') {
       const found = appState.judges.find((j) => j.id === verified.judgeId);
       if (!found) return guest;
+      touchJudgePresence(found.id);
       return { ...verified, displayName: found.name };
     }
     if (verified.role === 'manager') {
@@ -2448,6 +2468,10 @@ export function createAppStoreRouter(options: {
       })),
       judges: appState.judges.map((j) => {
         const canViewOwnQr = isAdmin || (sessionUser.role === 'judge' && sessionUser.judgeId === j.id);
+        const canViewActivity =
+          isAdmin || sessionUser.role === 'manager' || (sessionUser.role === 'judge' && sessionUser.judgeId === j.id);
+        const seenMs = canViewActivity ? judgeLastSeenAt.get(j.id) : undefined;
+        const isOnline = typeof seenMs === 'number' && Date.now() - seenMs <= JUDGE_ONLINE_TTL_MS;
         return {
           id: j.id,
           username: j.username,
@@ -2461,6 +2485,15 @@ export function createAppStoreRouter(options: {
           schoolId: j.schoolId || '',
           qrToken: canViewOwnQr ? (j.qrToken || '') : '',
           hasPin: Boolean(j.pinHash),
+          ...(canViewActivity
+            ? {
+                lastLoginAt: j.lastLoginAt || '',
+                lastLoginMethod: j.lastLoginMethod || undefined,
+                loginCount: typeof j.loginCount === 'number' ? j.loginCount : 0,
+                lastSeenAt: typeof seenMs === 'number' ? new Date(seenMs).toISOString() : '',
+                isOnline,
+              }
+            : {}),
         };
       }),
       managers: isAdmin
@@ -3056,6 +3089,12 @@ export function createAppStoreRouter(options: {
         (j) => j.username.trim() === username && verifySecret(password, j.passwordHash)
       );
       if (foundJudge) {
+        const nowIso = new Date().toISOString();
+        foundJudge.lastLoginAt = nowIso;
+        foundJudge.lastLoginMethod = 'password';
+        foundJudge.loginCount = (Number(foundJudge.loginCount) || 0) + 1;
+        touchJudgePresence(foundJudge.id);
+        saveStore(appState);
         const user: AppSessionUser = {
           role: 'judge',
           userId: foundJudge.id,
@@ -3203,6 +3242,12 @@ export function createAppStoreRouter(options: {
     }
 
     clearJudgePinFailures(foundJudge.id);
+    const nowIso = new Date().toISOString();
+    foundJudge.lastLoginAt = nowIso;
+    foundJudge.lastLoginMethod = 'qr';
+    foundJudge.loginCount = (Number(foundJudge.loginCount) || 0) + 1;
+    touchJudgePresence(foundJudge.id);
+    saveStore(appState);
     const user: AppSessionUser = {
       role: 'judge',
       userId: foundJudge.id,
@@ -5341,6 +5386,13 @@ export function createAppStoreRouter(options: {
       res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขคะแนนได้' });
       return;
     }
+    if (appState.evalMeta[metaKey]?.judgeConfirmations?.[judge.id]?.confirmedAt) {
+      res.status(403).json({
+        ok: false,
+        error: 'ท่านได้ยืนยันการลงคะแนนเรียบร้อยแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก',
+      });
+      return;
+    }
 
     const isTwoRound = isTwoRoundCompetition(targetCompId);
     const reqRound: SingingRound = req.body?.round === 'final' ? 'final' : 'qualifying';
@@ -5617,6 +5669,13 @@ export function createAppStoreRouter(options: {
     const metaKey = `comp-7__${reg.level}`;
     if (appState.evalMeta[metaKey]?.approved) {
       res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว ไม่สามารถแก้ไขผลตรวจได้' });
+      return;
+    }
+    if (user.role === 'judge' && judge && appState.evalMeta[metaKey]?.judgeConfirmations?.[judge.id]?.confirmedAt) {
+      res.status(403).json({
+        ok: false,
+        error: 'ท่านได้ยืนยันการลงคะแนนเรียบร้อยแล้ว หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก',
+      });
       return;
     }
     if (appState.absentRegs[reg.id]) {
@@ -6032,6 +6091,198 @@ export function createAppStoreRouter(options: {
       message: completed
         ? 'แจ้งการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบเรียบร้อยแล้ว'
         : 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  function computeSingleJudgeProgress(judge: StoredAppJudge, targetCompId: string) {
+    const normalizedLevel = String(judge.level || '').trim();
+    const levelRegs = appState.registrations.filter(
+      (r) => r.competitionId === targetCompId && String(r.level || '').trim() === normalizedLevel
+    );
+    const isTwoRound = isTwoRoundCompetition(targetCompId);
+    const isDharmaQuiz = targetCompId === 'comp-7';
+    const finalistLimit = isTwoRound ? getAppFinalistLimit(targetCompId, normalizedLevel) : 10;
+
+    const activeRegs = levelRegs.filter(
+      (r) =>
+        !appState.absentRegs[r.id] &&
+        !appState.recusedJudges[r.id]?.[judge.id] &&
+        !isJudgeOwnSchoolRestricted(judge, r)
+    );
+
+    if (isDharmaQuiz) {
+      const scoredCount = activeRegs.filter((r) => {
+        const scoreMap = appState.scores[r.id] || {};
+        return Object.values(scoreMap).some((v) => typeof v === 'number' && !Number.isNaN(v));
+      }).length;
+      const expectedCount = activeRegs.length;
+      return {
+        expectedCount,
+        scoredCount,
+        pendingCount: Math.max(0, expectedCount - scoredCount),
+        finalExpectedCount: 0,
+        finalScoredCount: 0,
+        finalPendingCount: 0,
+      };
+    }
+
+    if (isTwoRound) {
+      const scoredCount = activeRegs.filter((r) => {
+        const rs = appState.roundScores[r.id];
+        const hasRS = Boolean(rs && (rs.qualifying || rs.final));
+        const qVal = rs?.qualifying?.[judge.id] ?? (!hasRS ? appState.scores[r.id]?.[judge.id] : undefined);
+        return typeof qVal === 'number' && !Number.isNaN(qVal);
+      }).length;
+      const expectedCount = activeRegs.length;
+
+      const qRankMap = computeAppQualifyingRankLookup(targetCompId, normalizedLevel);
+      const finalistRegs = activeRegs.filter((r) => {
+        const qRank = qRankMap[r.id];
+        return typeof qRank === 'number' && qRank <= finalistLimit;
+      });
+      const anyFinalStarted = levelRegs.some((r) => Object.keys(appState.roundScores[r.id]?.final || {}).length > 0);
+      const finalExpectedCount = anyFinalStarted ? finalistRegs.length : 0;
+      const finalScoredCount = anyFinalStarted
+        ? finalistRegs.filter((r) => {
+            const fVal = appState.roundScores[r.id]?.final?.[judge.id];
+            return typeof fVal === 'number' && !Number.isNaN(fVal);
+          }).length
+        : 0;
+      return {
+        expectedCount,
+        scoredCount,
+        pendingCount: Math.max(0, expectedCount - scoredCount),
+        finalExpectedCount,
+        finalScoredCount,
+        finalPendingCount: Math.max(0, finalExpectedCount - finalScoredCount),
+      };
+    }
+
+    const scoredCount = activeRegs.filter((r) => {
+      const val = appState.scores[r.id]?.[judge.id];
+      return typeof val === 'number' && !Number.isNaN(val);
+    }).length;
+    const expectedCount = activeRegs.length;
+    return {
+      expectedCount,
+      scoredCount,
+      pendingCount: Math.max(0, expectedCount - scoredCount),
+      finalExpectedCount: 0,
+      finalScoredCount: 0,
+      finalPendingCount: 0,
+    };
+  }
+
+  router.post('/judge/confirm-scores', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'judge' || !user.judgeId) {
+      res.status(403).json({ ok: false, error: 'สำหรับกรรมการตัดสินที่เข้าสู่ระบบแล้วเท่านั้น' });
+      return;
+    }
+    const judge = appState.judges.find((j) => j.id === user.judgeId);
+    if (!judge) {
+      res.status(403).json({ ok: false, error: 'ไม่พบข้อมูลกรรมการ' });
+      return;
+    }
+    const reqCompId =
+      typeof req.body?.competitionId === 'string' && req.body.competitionId.trim()
+        ? req.body.competitionId.trim()
+        : judge.competitionId;
+    if (!isSameJudgePanelCompetition(judge.competitionId, reqCompId)) {
+      res.status(403).json({ ok: false, error: 'ไม่มีสิทธิ์ยืนยันคะแนนในรายการแข่งขันนี้' });
+      return;
+    }
+    const targetCompId = reqCompId;
+    const metaKey = `${targetCompId}__${judge.level}`;
+    if (appState.evalMeta[metaKey]?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว' });
+      return;
+    }
+    const progress = computeSingleJudgeProgress(judge, targetCompId);
+    if (progress.expectedCount === 0) {
+      res.status(400).json({ ok: false, error: 'ยังไม่มีทีมผู้เข้าแข่งขันที่ต้องลงคะแนนในรายการและระดับชั้นนี้' });
+      return;
+    }
+    if (progress.pendingCount > 0) {
+      res.status(400).json({
+        ok: false,
+        error: `ท่านยังลงคะแนนไม่ครบ เหลืออีก ${progress.pendingCount} ทีม (${progress.scoredCount}/${progress.expectedCount} ทีม) กรุณาลงคะแนนให้ครบก่อนยืนยัน`,
+      });
+      return;
+    }
+    if (progress.finalPendingCount > 0) {
+      res.status(400).json({
+        ok: false,
+        error: `ท่านยังลงคะแนนรอบตัดสินไม่ครบ เหลืออีก ${progress.finalPendingCount} ทีม (${progress.finalScoredCount}/${progress.finalExpectedCount} ทีม) กรุณาลงคะแนนให้ครบก่อนยืนยัน`,
+      });
+      return;
+    }
+
+    const prevMeta = appState.evalMeta[metaKey];
+    const prevConfirmations = prevMeta?.judgeConfirmations || {};
+    appState.evalMeta[metaKey] = {
+      ...(prevMeta || {}),
+      status: prevMeta?.status || 'judging',
+      approved: Boolean(prevMeta?.approved),
+      judgeConfirmations: {
+        ...prevConfirmations,
+        [judge.id]: {
+          confirmedAt: new Date().toISOString(),
+          confirmedBy: judge.name,
+          scoredCount: progress.scoredCount,
+          expectedCount: progress.expectedCount,
+          ...(progress.finalExpectedCount > 0
+            ? {
+                finalScoredCount: progress.finalScoredCount,
+                finalExpectedCount: progress.finalExpectedCount,
+              }
+            : {}),
+        },
+      },
+    };
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: 'ยืนยันการลงคะแนนเรียบร้อยแล้ว ระบบล็อกคะแนนของท่านไว้แล้ว',
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/judge-confirmation/unlock', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบหรือผู้จัดการแข่งขันเท่านั้น' });
+      return;
+    }
+    const competitionId = String(req.body?.competitionId || '').trim();
+    const level = String(req.body?.level || '').trim();
+    const judgeId = String(req.body?.judgeId || '').trim();
+    if (!competitionId || !level || !judgeId) {
+      res.status(400).json({ ok: false, error: 'ข้อมูลสำหรับปลดล็อกไม่ครบถ้วน' });
+      return;
+    }
+    const metaKey = `${competitionId}__${level}`;
+    const prevMeta = appState.evalMeta[metaKey];
+    if (prevMeta?.approved) {
+      res.status(403).json({ ok: false, error: 'ผู้ดูแลระบบอนุมัติผลการแข่งขันแล้ว กรุณายกเลิกการอนุมัติก่อนปลดล็อกกรรมการ' });
+      return;
+    }
+    if (!prevMeta?.judgeConfirmations?.[judgeId]) {
+      res.json({ ok: true, message: 'กรรมการท่านนี้ไม่ได้อยู่ในสถานะล็อก', state: buildClientState(user) });
+      return;
+    }
+    const nextConfirmations = { ...(prevMeta.judgeConfirmations || {}) };
+    delete nextConfirmations[judgeId];
+    appState.evalMeta[metaKey] = {
+      ...prevMeta,
+      judgeConfirmations: nextConfirmations,
+    };
+    saveStore(appState);
+    const jdgName = appState.judges.find((j) => j.id === judgeId)?.name || 'กรรมการ';
+    res.json({
+      ok: true,
+      message: `ปลดล็อกการลงคะแนนของ ${jdgName} เรียบร้อยแล้ว สามารถแก้ไขและยืนยันใหม่ได้`,
       state: buildClientState(user),
     });
   });

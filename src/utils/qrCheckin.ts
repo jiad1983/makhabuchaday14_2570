@@ -1,5 +1,12 @@
 import QRCode from 'qrcode';
-import jsQR from 'jsqr';
+
+let cachedJsQrPromise: Promise<(typeof import('jsqr'))['default']> | null = null;
+function loadJsQr(): Promise<(typeof import('jsqr'))['default']> {
+  if (!cachedJsQrPromise) {
+    cachedJsQrPromise = import('jsqr').then((m) => m.default);
+  }
+  return cachedJsQrPromise;
+}
 
 export const TEAM_QR_PREFIX = 'MAKHA70:REG:';
 export const JUDGE_QR_PREFIX = 'MAKHA70:JDG:';
@@ -205,6 +212,7 @@ export async function decodeQrFromCanvasSource(
 
   ctx.drawImage(source, 0, 0, targetW, targetH);
   const imageData = ctx.getImageData(0, 0, targetW, targetH);
+  const jsQR = await loadJsQr();
   const decoded = jsQR(imageData.data, targetW, targetH, {
     inversionAttempts: 'attemptBoth'
   });

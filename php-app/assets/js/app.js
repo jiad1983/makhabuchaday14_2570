@@ -128,6 +128,10 @@
     adminCompManageId: 'comp-1',
     adminCompManageLevel: 'ทั้งหมด',
     adminCompManageTab: 'sheets',
+    judgeMonitorCompFilter: 'all',
+    judgeMonitorLevelFilter: 'ทั้งหมด',
+    judgeMonitorStatusFilter: 'all',
+    judgeMonitorSearch: '',
     orgCommitteeSearch: '',
     orgCommitteeModalOpen: false,
     orgCommitteeSaving: false,
@@ -573,12 +577,100 @@
     return '<img src="' + esc(url) + '" alt="' + esc(item.title) + '" loading="lazy" />';
   }
 
+  let homeAnnAutoTimer = null;
+  let homeAnnAutoPaused = false;
+  let homeAnnVisibilityBound = false;
+  const HOME_ANN_AUTO_MS = 20000;
+
+  function clearHomeAnnAutoTimer() {
+    if (homeAnnAutoTimer !== null) {
+      clearTimeout(homeAnnAutoTimer);
+      homeAnnAutoTimer = null;
+    }
+  }
+
+  function getHomeAnnAutoStatusText(isCurrentVideo, isModalOpen) {
+    if (isCurrentVideo) return 'หยุดเลื่อนอัตโนมัติระหว่างแสดงวีดีโอ';
+    if (homeAnnAutoPaused || isModalOpen) return 'หยุดเลื่อนชั่วคราว';
+    return 'เลื่อนอัตโนมัติทุก 20 วินาที';
+  }
+
+  function updateHomeAnnStatusLabel() {
+    const labelEl = document.getElementById('annAutoStatusText');
+    if (!labelEl) return;
+    const board = state.announcementBoard || { enabled: true, items: [] };
+    const visibleAnnouncements = (board.items || []).filter(function (it) { return it && it.visible !== false; });
+    const totalAnn = visibleAnnouncements.length;
+    if (totalAnn <= 1) return;
+    const safeAnnIdx = ((Number(state.announcementSlideIdx || 0) % totalAnn) + totalAnn) % totalAnn;
+    const isCurrentVideo = Boolean(visibleAnnouncements[safeAnnIdx] && visibleAnnouncements[safeAnnIdx].mediaType === 'video');
+    const mc = document.getElementById('modalContainer');
+    const isModalOpen = Boolean(mc && mc.children.length > 0);
+    labelEl.textContent = getHomeAnnAutoStatusText(isCurrentVideo, isModalOpen);
+  }
+
+  function scheduleHomeAnnAutoSlide(mainEl) {
+    clearHomeAnnAutoTimer();
+    const board = state.announcementBoard || { enabled: true, items: [] };
+    const visibleAnnouncements = (board.items || []).filter(function (it) { return it && it.visible !== false; });
+    const totalAnn = visibleAnnouncements.length;
+    const hasMultipleAnn = board.enabled !== false && totalAnn > 1;
+    if (!hasMultipleAnn || state.activeMenu !== 'home') return;
+
+    const safeAnnIdx = ((Number(state.announcementSlideIdx || 0) % totalAnn) + totalAnn) % totalAnn;
+    const isCurrentVideo = Boolean(visibleAnnouncements[safeAnnIdx] && visibleAnnouncements[safeAnnIdx].mediaType === 'video');
+    const mc = document.getElementById('modalContainer');
+    const isModalOpen = Boolean(mc && mc.children.length > 0);
+    const labelEl = document.getElementById('annAutoStatusText');
+    if (labelEl) {
+      labelEl.textContent = getHomeAnnAutoStatusText(isCurrentVideo, isModalOpen);
+    }
+
+    if (homeAnnAutoPaused || isCurrentVideo || isModalOpen || document.hidden) return;
+    if (!document.getElementById('annBoardSection')) return;
+
+    homeAnnAutoTimer = setTimeout(function () {
+      homeAnnAutoTimer = null;
+      if (state.activeMenu !== 'home') return;
+      const targetMain = mainEl && document.body.contains(mainEl) ? mainEl : document.getElementById('appMain');
+      if (!targetMain || !document.getElementById('annBoardSection')) return;
+      const latestMc = document.getElementById('modalContainer');
+      if (document.hidden || homeAnnAutoPaused || (latestMc && latestMc.children.length > 0)) {
+        updateHomeAnnStatusLabel();
+        return;
+      }
+      const curBoard = state.announcementBoard || { enabled: true, items: [] };
+      const curVisible = (curBoard.items || []).filter(function (it) { return it && it.visible !== false; });
+      if (curBoard.enabled === false || curVisible.length <= 1) return;
+      const curIdx = ((Number(state.announcementSlideIdx || 0) % curVisible.length) + curVisible.length) % curVisible.length;
+      if (curVisible[curIdx] && curVisible[curIdx].mediaType === 'video') {
+        updateHomeAnnStatusLabel();
+        return;
+      }
+      state.announcementSlideIdx = (curIdx + 1) % curVisible.length;
+      renderHome(targetMain);
+    }, HOME_ANN_AUTO_MS);
+  }
+
+  function ensureHomeAnnVisibilityListener() {
+    if (homeAnnVisibilityBound) return;
+    homeAnnVisibilityBound = true;
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) {
+        clearHomeAnnAutoTimer();
+      } else if (state.activeMenu === 'home' && document.getElementById('annBoardSection')) {
+        scheduleHomeAnnAutoSlide(document.getElementById('appMain'));
+      }
+    });
+  }
+
   function openAnnouncementLightbox(item) {
     if (!item || item.mediaType !== 'image') return;
     const container = document.getElementById('modalContainer');
     if (!container) return;
     const imgUrl = safeMedia(item.mediaUrl);
     if (!imgUrl) return;
+    clearHomeAnnAutoTimer();
     container.innerHTML =
       '<div class="modal-backdrop" id="annLightboxBackdrop">' +
         '<div class="modal-box" style="max-width:900px;max-height:92vh;display:flex;flex-direction:column;">' +
@@ -595,12 +687,17 @@
           (item.description ? '<div style="padding:14px 20px;background:#fff;border-top:1px solid #e2e8f0;font-size:13.5px;color:#334155;white-space:pre-line;">' + esc(item.description) + '</div>' : '') +
         '</div>' +
       '</div>';
-    document.getElementById('annLightboxBackdrop').onclick = function (e) {
-      if (e.target.id === 'annLightboxBackdrop') container.innerHTML = '';
-    };
-    document.getElementById('btnCloseAnnLightbox').onclick = function () {
+    updateHomeAnnStatusLabel();
+    function closeLightbox() {
       container.innerHTML = '';
+      if (state.activeMenu === 'home' && document.getElementById('annBoardSection')) {
+        scheduleHomeAnnAutoSlide(document.getElementById('appMain'));
+      }
+    }
+    document.getElementById('annLightboxBackdrop').onclick = function (e) {
+      if (e.target.id === 'annLightboxBackdrop') closeLightbox();
     };
+    document.getElementById('btnCloseAnnLightbox').onclick = closeLightbox;
   }
 
   const ADMIN_SUBMENUS = [
@@ -619,6 +716,7 @@
     { id: 'sheets', label: 'จัดเอกสารการแข่งขัน', subtitle: 'ใบลงทะเบียน & ใบลงคะแนนรายกิจกรรม', icon: '📄' },
     { id: 'dharma-omr', label: 'กระดาษคำตอบและเฉลยข้อสอบ', subtitle: 'ตอบปัญหาธรรมะ • ตั้งค่า เฉลย & พิมพ์ทุกชนิด', icon: '📋' },
     { id: 'summary', label: 'สรุปการลงทะเบียนทั้งหมด', icon: '📊' },
+    { id: 'judge-monitor', label: 'ติดตามการทำงานกรรมการ', subtitle: 'สถานะเข้าระบบ • ความคืบหน้า • ยืนยันคะแนน', icon: '✅' },
     { id: 'criteria', label: 'กำหนดเกณฑ์การตัดสิน', icon: '⚖' },
     { id: 'cert-registry', label: 'ทะเบียนเลขที่เกียรติบัตร', subtitle: 'รันเลขแยกตามประเภท & ส่งออกรายงาน', icon: '🏅' },
     { id: 'organizing-committee', label: 'บัตร & เกียรติบัตรกรรมการจัดงาน', subtitle: 'รายชื่อ พิมพ์บัตรประจำตัว & เกียรติบัตร', icon: '🪪' },
@@ -2694,6 +2792,10 @@
   }
 
   function selectMenu(menuId) {
+    if (menuId !== 'home') {
+      homeAnnAutoPaused = false;
+      clearHomeAnnAutoTimer();
+    }
     const isLoginRoute = menuId === 'login' || menuId === 'login-admin' || menuId === 'login-manager' || menuId === 'login-registrar' || menuId === 'login-school' || menuId === 'login-judge';
     if (state.authSession.role === 'manager' && MANAGER_ALLOWED_MENUS.indexOf(menuId) === -1 && !isLoginRoute) {
       state.topLoginMenuOpen = false;
@@ -4722,11 +4824,13 @@
             ? 'criteria'
             : (state.adminCompManageTab === 'summary'
               ? 'summary'
-              : (state.adminCompManageTab === 'dharma-omr'
-                ? 'dharma-omr'
-                : (state.adminCompManageTab === 'organizing-committee'
-                  ? 'organizing-committee'
-                  : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets'))));
+              : (state.adminCompManageTab === 'judge-monitor'
+                ? 'judge-monitor'
+                : (state.adminCompManageTab === 'dharma-omr'
+                  ? 'dharma-omr'
+                  : (state.adminCompManageTab === 'organizing-committee'
+                    ? 'organizing-committee'
+                    : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets')))));
           subHtml = '<div class="nav-sublist">' +
             COMP_MANAGE_SUBMENUS.map(function (sub) {
               const subAct = state.activeMenu === 'admin-competition-manage' && activeCompSub === sub.id ? ' active' : '';
@@ -5075,12 +5179,17 @@
       '</button>';
     }).join('');
 
+    clearHomeAnnAutoTimer();
     const board = state.announcementBoard || { enabled: true, items: [] };
     const visibleAnnouncements = (board.items || []).filter(function (it) { return it && it.visible !== false; });
     const showBoard = board.enabled !== false && (visibleAnnouncements.length > 0 || state.authSession.role === 'admin');
     const totalAnn = visibleAnnouncements.length;
     const safeAnnIdx = totalAnn > 0 ? ((Number(state.announcementSlideIdx || 0) % totalAnn) + totalAnn) % totalAnn : 0;
     const hasMultipleAnn = totalAnn > 1;
+    const isCurrentAnnVideo = Boolean(totalAnn > 0 && visibleAnnouncements[safeAnnIdx] && visibleAnnouncements[safeAnnIdx].mediaType === 'video');
+    const annModalEl = document.getElementById('modalContainer');
+    const isAnnModalOpen = Boolean(annModalEl && annModalEl.children.length > 0);
+    const annAutoStatusText = getHomeAnnAutoStatusText(isCurrentAnnVideo, isAnnModalOpen);
 
     function buildAnnouncementCardHtml(it) {
       let dateLabel = '';
@@ -5132,6 +5241,7 @@
                 return '<button type="button" role="tab" aria-selected="' + (isActive ? 'true' : 'false') + '" aria-label="ประกาศที่ ' + (idx + 1) + ': ' + esc(it.title) + '" class="ann-dot-btn' + (isActive ? ' active' : '') + '" data-ann-dot="' + idx + '"></button>';
               }).join('') +
             '</div>' +
+            '<div id="annAutoStatusText" style="text-align:center;font-size:11px;color:#94a3b8;margin-top:4px;user-select:none;">' + esc(annAutoStatusText) + '</div>' +
           '</div>';
 
     const boardHtml = !showBoard
@@ -5277,7 +5387,39 @@
             goAnnNext();
           }
         };
+        boardSec.onmouseenter = function () {
+          homeAnnAutoPaused = true;
+          clearHomeAnnAutoTimer();
+          updateHomeAnnStatusLabel();
+        };
+        boardSec.onmouseleave = function () {
+          homeAnnAutoPaused = false;
+          scheduleHomeAnnAutoSlide(main);
+        };
+        boardSec.addEventListener('focusin', function (e) {
+          const target = e.target;
+          if (!target || typeof target.matches !== 'function') return;
+          let isKeyboardFocus = false;
+          try {
+            isKeyboardFocus = target.matches(':focus-visible');
+          } catch (_err) {
+            isKeyboardFocus = false;
+          }
+          if (isKeyboardFocus || target.tagName === 'IFRAME' || target.tagName === 'VIDEO') {
+            homeAnnAutoPaused = true;
+            clearHomeAnnAutoTimer();
+            updateHomeAnnStatusLabel();
+          }
+        });
+        boardSec.addEventListener('focusout', function (e) {
+          if (!boardSec.contains(e.relatedTarget)) {
+            homeAnnAutoPaused = false;
+            scheduleHomeAnnAutoSlide(main);
+          }
+        });
       }
+      ensureHomeAnnVisibilityListener();
+      scheduleHomeAnnAutoSlide(main);
     }
     main.querySelectorAll('.ann-img-trigger').forEach(function (btn) {
       btn.onclick = function () {
@@ -9643,11 +9785,13 @@
       ? 'criteria'
       : (state.adminCompManageTab === 'summary'
         ? 'summary'
-        : (state.adminCompManageTab === 'dharma-omr'
-          ? 'dharma-omr'
-          : (state.adminCompManageTab === 'organizing-committee'
-            ? 'organizing-committee'
-            : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets'))));
+        : (state.adminCompManageTab === 'judge-monitor'
+          ? 'judge-monitor'
+          : (state.adminCompManageTab === 'dharma-omr'
+            ? 'dharma-omr'
+            : (state.adminCompManageTab === 'organizing-committee'
+              ? 'organizing-committee'
+              : (state.adminCompManageTab === 'cert-registry' ? 'cert-registry' : 'sheets')))));
     const rawCompRegs = state.registrations.filter(function (r) {
       return r.competitionId === comp.id && (state.adminCompManageLevel === 'ทั้งหมด' || r.level === state.adminCompManageLevel);
     });
@@ -10531,6 +10675,220 @@
             (orgRows || '<tr><td colspan="9" style="text-align:center;padding:24px;color:#64748b;">' + (allOrg.length === 0 ? 'ยังไม่มีรายชื่อกรรมการจัดงาน กดปุ่ม "+ เพิ่มกรรมการจัดงาน" เพื่อเริ่มต้น' : 'ไม่พบรายชื่อที่ตรงกับคำค้นหา') + '</td></tr>') +
           '</tbody></table></div>' +
         '</div>' + modalForm + delModal;
+    } else if (activeTab === 'judge-monitor') {
+      function fmtMonTime(iso) {
+        if (!iso) return '-';
+        try {
+          const d = new Date(iso);
+          if (isNaN(d.getTime())) return '-';
+          return d.toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+        } catch (_e) { return '-'; }
+      }
+      const monRows = [];
+      (state.judges || []).forEach(function (j) {
+        const targetComps = isTwoRoundComp(j.competitionId) ? ['comp-3', 'comp-4'] : [j.competitionId];
+        targetComps.forEach(function (cId) {
+          const cObj = getComp(cId);
+          const normLv = String(j.level || '').trim();
+          const lvRegs = (state.registrations || []).filter(function (r) {
+            return r.competitionId === cId && String(r.level || '').trim() === normLv;
+          });
+          const isTwoR = isTwoRoundComp(cId);
+          const isDharma = cId === 'comp-7';
+          const absentCnt = lvRegs.filter(function (r) { return Boolean(state.absentRegs && state.absentRegs[r.id]); }).length;
+          const exclCnt = lvRegs.filter(function (r) {
+            if (state.absentRegs && state.absentRegs[r.id]) return false;
+            const rec = state.recusedJudges && state.recusedJudges[r.id] && state.recusedJudges[r.id][j.id];
+            const own = !isDharma && j.schoolId && r.schoolId && j.schoolId === r.schoolId;
+            return Boolean(rec || own);
+          }).length;
+          const actRegs = lvRegs.filter(function (r) {
+            if (state.absentRegs && state.absentRegs[r.id]) return false;
+            if (state.recusedJudges && state.recusedJudges[r.id] && state.recusedJudges[r.id][j.id]) return false;
+            if (!isDharma && j.schoolId && r.schoolId && j.schoolId === r.schoolId) return false;
+            return true;
+          });
+          const expCnt = actRegs.length;
+          let scCnt = 0;
+          let finExpCnt = 0;
+          let finScCnt = 0;
+          if (isDharma) {
+            scCnt = actRegs.filter(function (r) {
+              const sm = (state.scores && state.scores[r.id]) || {};
+              return Object.keys(sm).some(function (k) { return sm[k] !== undefined && sm[k] !== null && !isNaN(Number(sm[k])); });
+            }).length;
+          } else if (isTwoR) {
+            scCnt = actRegs.filter(function (r) {
+              const rs = state.roundScores && state.roundScores[r.id];
+              const hasRS = Boolean(rs && (rs.qualifying || rs.final));
+              const qv = (hasRS && rs.qualifying && rs.qualifying[j.id] !== undefined)
+                ? rs.qualifying[j.id]
+                : (!hasRS && state.scores && state.scores[r.id] ? state.scores[r.id][j.id] : undefined);
+              return qv !== undefined && qv !== null && !isNaN(Number(qv));
+            }).length;
+            const anyFin = lvRegs.some(function (r) {
+              const fm = state.roundScores && state.roundScores[r.id] && state.roundScores[r.id].final;
+              return fm && Object.keys(fm).length > 0;
+            });
+            if (anyFin) {
+              const ranked = buildCompetitionRankedList(cId, normLv);
+              const finSet = {};
+              ranked.forEach(function (e) { if (e.roundGroup === 'final_top10') finSet[e.reg.id] = true; });
+              const finLim = getFinalistLimit(cId, normLv);
+              const finRegs = actRegs.filter(function (r) { return Boolean(finSet[r.id]); }).slice(0, finLim);
+              finExpCnt = finRegs.length;
+              finScCnt = finRegs.filter(function (r) {
+                const fv = state.roundScores && state.roundScores[r.id] && state.roundScores[r.id].final ? state.roundScores[r.id].final[j.id] : undefined;
+                return fv !== undefined && fv !== null && !isNaN(Number(fv));
+              }).length;
+            }
+          } else {
+            scCnt = actRegs.filter(function (r) {
+              const sv = state.scores && state.scores[r.id] ? state.scores[r.id][j.id] : undefined;
+              return sv !== undefined && sv !== null && !isNaN(Number(sv));
+            }).length;
+          }
+          const mKey = cId + '__' + j.level;
+          const metaObj = (state.evalMeta && state.evalMeta[mKey]) || {};
+          const isAppr = Boolean(metaObj.approved);
+          const conf = (metaObj.judgeConfirmations && metaObj.judgeConfirmations[j.id]) || null;
+          const isConf = Boolean(conf && conf.confirmedAt);
+          const hasLogin = Boolean(j.lastLoginAt) || Number(j.loginCount || 0) > 0;
+          const pendCnt = Math.max(0, expCnt - scCnt);
+          const finPendCnt = Math.max(0, finExpCnt - finScCnt);
+          const isComp = expCnt > 0 && pendCnt === 0 && finPendCnt === 0;
+          const pct = (expCnt + finExpCnt) > 0 ? Math.round(((scCnt + finScCnt) / (expCnt + finExpCnt)) * 100) : 0;
+          const schObj = j.schoolId ? getSchool(j.schoolId) : null;
+          let stKey = 'in-progress';
+          if (isConf) stKey = 'confirmed';
+          else if (isComp) stKey = 'ready';
+          else if (!hasLogin && scCnt === 0) stKey = 'not-logged-in';
+          monRows.push({
+            judge: j,
+            compId: cId,
+            compName: cObj ? cObj.name : cId,
+            level: j.level,
+            schoolName: schObj ? schObj.name : '',
+            isDharma: isDharma,
+            isTwoR: isTwoR,
+            expCnt: expCnt,
+            scCnt: scCnt,
+            pendCnt: pendCnt,
+            finExpCnt: finExpCnt,
+            finScCnt: finScCnt,
+            finPendCnt: finPendCnt,
+            absentCnt: absentCnt,
+            exclCnt: exclCnt,
+            pct: pct,
+            hasLogin: hasLogin,
+            isOnline: Boolean(j.isOnline),
+            isComp: isComp,
+            isConf: isConf,
+            conf: conf,
+            isAppr: isAppr,
+            stKey: stKey,
+          });
+        });
+      });
+
+      const qTxt = String(state.judgeMonitorSearch || '').trim().toLowerCase();
+      const filteredMon = monRows.filter(function (row) {
+        if (state.judgeMonitorCompFilter !== 'all' && row.compId !== state.judgeMonitorCompFilter) return false;
+        if (state.judgeMonitorLevelFilter !== 'ทั้งหมด' && row.level !== state.judgeMonitorLevelFilter) return false;
+        if (state.judgeMonitorStatusFilter !== 'all' && row.stKey !== state.judgeMonitorStatusFilter) return false;
+        if (qTxt) {
+          const hay = (row.judge.name + ' ' + row.judge.username + ' ' + row.judge.position + ' ' + row.compName + ' ' + row.level + ' ' + row.schoolName).toLowerCase();
+          if (hay.indexOf(qTxt) === -1) return false;
+        }
+        return true;
+      });
+      const uniqJ = {}; const logJ = {}; const onlJ = {};
+      let compRowsCnt = 0; let confRowsCnt = 0;
+      filteredMon.forEach(function (r) {
+        uniqJ[r.judge.id] = true;
+        if (r.hasLogin) logJ[r.judge.id] = true;
+        if (r.isOnline) onlJ[r.judge.id] = true;
+        if (r.isComp || r.isConf) compRowsCnt++;
+        if (r.isConf) confRowsCnt++;
+      });
+      const uniqJCnt = Object.keys(uniqJ).length;
+      const logJCnt = Object.keys(logJ).length;
+      const onlJCnt = Object.keys(onlJ).length;
+      const lvOpts = [];
+      (state.judges || []).forEach(function (j) {
+        if (j.level && lvOpts.indexOf(j.level) === -1) lvOpts.push(j.level);
+      });
+      const rowsHtml = filteredMon.map(function (row) {
+        const loginHtml = row.isOnline
+          ? '<span class="badge badge-emerald">● กำลังออนไลน์</span>' +
+            (row.judge.lastLoginAt ? '<div style="font-size:11px;color:#64748b;margin-top:3px;">ล่าสุด ' + esc(fmtMonTime(row.judge.lastLoginAt)) + (row.judge.lastLoginMethod ? (' (' + (row.judge.lastLoginMethod === 'qr' ? 'QR' : 'รหัสผ่าน') + ')') : '') + '</div>' : '') +
+            '<div style="font-size:11px;color:#94a3b8;">เข้าสะสม ' + Number(row.judge.loginCount || 0) + ' ครั้ง</div>'
+          : (row.hasLogin
+              ? '<span class="badge badge-sky">✓ เข้าสู่ระบบแล้ว</span>' +
+                '<div style="font-size:11px;color:#64748b;margin-top:3px;">' + esc(fmtMonTime(row.judge.lastLoginAt)) + (row.judge.lastLoginMethod ? (' (' + (row.judge.lastLoginMethod === 'qr' ? 'QR' : 'รหัสผ่าน') + ')') : '') + '</div>' +
+                '<div style="font-size:11px;color:#94a3b8;">เข้าสะสม ' + Number(row.judge.loginCount || 0) + ' ครั้ง</div>'
+              : '<span class="badge badge-slate">ยังไม่เคยเข้าระบบ</span>');
+        const progHtml = row.expCnt === 0
+          ? '<span style="font-size:12px;color:#94a3b8;">ยังไม่มีทีมที่ต้องลงคะแนน</span>'
+          : '<div style="min-width:165px;">' +
+              '<div class="row-between" style="font-size:12px;font-weight:700;"><span>' + (row.isTwoR ? 'คัดเลือก ' : '') + row.scCnt + ' / ' + row.expCnt + ' ทีม</span><span style="color:' + (row.isComp ? '#047857' : '#b45309') + ';">' + row.pct + '%</span></div>' +
+              '<div style="height:6px;background:#e2e8f0;border-radius:99px;overflow:hidden;margin:4px 0;"><div style="height:100%;width:' + Math.min(100, row.pct) + '%;background:' + (row.isComp ? '#10b981' : '#f59e0b') + ';border-radius:99px;"></div></div>' +
+              (row.finExpCnt > 0 ? '<div style="font-size:11px;font-weight:700;color:#6d28d9;">รอบตัดสิน ' + row.finScCnt + ' / ' + row.finExpCnt + ' ทีม</div>' : '') +
+              '<div style="font-size:11px;color:#94a3b8;">' +
+                (row.pendCnt > 0 ? ('เหลืออีก ' + row.pendCnt + ' ทีม') : (row.finPendCnt > 0 ? ('เหลือรอบตัดสิน ' + row.finPendCnt + ' ทีม') : 'ลงคะแนนครบแล้ว')) +
+                (row.isDharma ? ' • นับทั้งกลุ่ม' : '') +
+                ((row.absentCnt > 0 || row.exclCnt > 0) ? (' • หักขาด ' + row.absentCnt + '/งด ' + row.exclCnt) : '') +
+              '</div>' +
+            '</div>';
+        const confHtml = row.isAppr
+          ? '<span class="badge badge-emerald">🔒 อนุมัติผลแล้ว</span>' + (row.isConf ? '<div style="font-size:11px;color:#64748b;margin-top:3px;">ยืนยัน ' + esc(fmtMonTime(row.conf.confirmedAt)) + '</div>' : '')
+          : (row.isConf
+              ? '<span class="badge badge-emerald">✓ ยืนยันแล้ว (ล็อก)</span><div style="font-size:11px;color:#64748b;margin-top:3px;">' + esc(fmtMonTime(row.conf.confirmedAt)) + '</div>'
+              : (row.isComp ? '<span class="badge badge-sky">ครบแล้ว รอยืนยัน</span>' : '<span class="badge badge-slate">ยังไม่ยืนยัน</span>'));
+        const actHtml = (row.isConf && !row.isAppr)
+          ? '<button type="button" class="btn btn-amber btn-xs btn-mon-unlock" data-comp="' + esc(row.compId) + '" data-comp-name="' + esc(row.compName) + '" data-level="' + esc(row.level) + '" data-judge="' + esc(row.judge.id) + '" data-judge-name="' + esc(row.judge.name) + '">🔓 ปลดล็อก</button>'
+          : '<span style="color:#cbd5e1;">—</span>';
+        return '<tr>' +
+          '<td><strong>' + esc(row.judge.name) + '</strong><div style="font-size:11px;color:#64748b;">' + esc(row.judge.position) + ' • <code>' + esc(row.judge.username) + '</code></div></td>' +
+          '<td><div style="font-weight:600;">' + esc(row.compName) + '</div><div style="font-size:11px;color:#64748b;">' + esc(row.level) + '</div></td>' +
+          '<td>' + loginHtml + '</td>' +
+          '<td>' + progHtml + '</td>' +
+          '<td>' + confHtml + '</td>' +
+          '<td style="text-align:right;">' + actHtml + '</td>' +
+        '</tr>';
+      }).join('');
+
+      tabBodyHtml =
+        '<div class="grid-4">' +
+          '<div class="kpi-card"><div class="kpi-label">กรรมการตัดสิน</div><div class="kpi-val">' + uniqJCnt + ' <span class="kpi-unit">ท่าน</span></div><div class="kpi-foot">รวม ' + filteredMon.length + ' ชุดคะแนน</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">เข้าสู่ระบบแล้ว</div><div class="kpi-val" style="color:#0369a1;">' + logJCnt + ' <span class="kpi-unit">/ ' + uniqJCnt + '</span></div><div class="kpi-foot" style="color:#047857;">กำลังออนไลน์ ' + onlJCnt + ' ท่าน</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">ลงคะแนนครบทุกทีม</div><div class="kpi-val" style="color:#b45309;">' + compRowsCnt + ' <span class="kpi-unit">/ ' + filteredMon.length + '</span></div><div class="kpi-foot">หักขาดสอบและงดให้คะแนนแล้ว</div></div>' +
+          '<div class="kpi-card"><div class="kpi-label">ยืนยันการลงคะแนนแล้ว</div><div class="kpi-val" style="color:#047857;">' + confRowsCnt + ' <span class="kpi-unit">/ ' + filteredMon.length + '</span></div><div class="kpi-foot">ล็อกคะแนนอัตโนมัติ</div></div>' +
+        '</div>' +
+        '<div class="card stack-sm">' +
+          '<div class="row-between"><strong>ตัวกรองติดตามการทำงานกรรมการ</strong><button type="button" class="btn btn-sky btn-xs" id="btnMonRefresh">🔄 รีเฟรชสถานะล่าสุด</button></div>' +
+          '<div class="grid-4">' +
+            '<input type="text" class="input" id="monSearchInp" placeholder="ค้นหาชื่อกรรมการ / Username..." value="' + esc(state.judgeMonitorSearch || '') + '" />' +
+            '<select class="select" id="monCompSel"><option value="all">ทุกรายการแข่งขัน</option>' +
+              state.competitions.map(function (c) { return '<option value="' + esc(c.id) + '"' + (state.judgeMonitorCompFilter === c.id ? ' selected' : '') + '>' + esc(c.name) + '</option>'; }).join('') +
+            '</select>' +
+            '<select class="select" id="monLvSel"><option value="ทั้งหมด">ทุกระดับชั้น</option>' +
+              lvOpts.map(function (lv) { return '<option value="' + esc(lv) + '"' + (state.judgeMonitorLevelFilter === lv ? ' selected' : '') + '>' + esc(lv) + '</option>'; }).join('') +
+            '</select>' +
+            '<select class="select" id="monStatusSel">' +
+              '<option value="all"' + (state.judgeMonitorStatusFilter === 'all' ? ' selected' : '') + '>ทุกสถานะ</option>' +
+              '<option value="not-logged-in"' + (state.judgeMonitorStatusFilter === 'not-logged-in' ? ' selected' : '') + '>ยังไม่เข้าระบบ</option>' +
+              '<option value="in-progress"' + (state.judgeMonitorStatusFilter === 'in-progress' ? ' selected' : '') + '>กำลังลงคะแนน (ยังไม่ครบ)</option>' +
+              '<option value="ready"' + (state.judgeMonitorStatusFilter === 'ready' ? ' selected' : '') + '>ลงคะแนนครบแล้ว (รอยืนยัน)</option>' +
+              '<option value="confirmed"' + (state.judgeMonitorStatusFilter === 'confirmed' ? ' selected' : '') + '>ยืนยันคะแนนแล้ว</option>' +
+            '</select>' +
+          '</div>' +
+        '</div>' +
+        '<div class="card">' +
+          '<div class="table-wrap"><table class="data-table"><thead><tr><th>กรรมการตัดสิน</th><th>รายการ / ระดับชั้น</th><th>สถานะเข้าระบบ</th><th>ความคืบหน้าการลงคะแนน</th><th>ยืนยันการลงคะแนน</th><th style="text-align:right;">จัดการ</th></tr></thead><tbody>' +
+            (rowsHtml || '<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b;">ไม่พบข้อมูลกรรมการตามเงื่อนไขที่เลือก</td></tr>') +
+          '</tbody></table></div>' +
+        '</div>';
     }
 
     const activeCompSubMeta = COMP_MANAGE_SUBMENUS.find(function (s) { return s.id === activeTab; }) || COMP_MANAGE_SUBMENUS[0];
@@ -10548,6 +10906,79 @@
         '</div>' +
         tabBodyHtml +
       '</div>';
+    if (activeTab === 'judge-monitor') {
+      const mSrch = document.getElementById('monSearchInp');
+      if (mSrch) mSrch.oninput = function (e) {
+        const pos = e.target.selectionStart;
+        state.judgeMonitorSearch = e.target.value;
+        renderAll();
+        const nextInp = document.getElementById('monSearchInp');
+        if (nextInp) {
+          nextInp.focus();
+          try { if (typeof pos === 'number') nextInp.setSelectionRange(pos, pos); } catch (_e) {}
+        }
+      };
+      const mComp = document.getElementById('monCompSel');
+      if (mComp) mComp.onchange = function (e) { state.judgeMonitorCompFilter = e.target.value; renderAll(); };
+      const mLv = document.getElementById('monLvSel');
+      if (mLv) mLv.onchange = function (e) { state.judgeMonitorLevelFilter = e.target.value; renderAll(); };
+      const mSt = document.getElementById('monStatusSel');
+      if (mSt) mSt.onchange = function (e) { state.judgeMonitorStatusFilter = e.target.value; renderAll(); };
+      const mRef = document.getElementById('btnMonRefresh');
+      if (mRef) {
+        mRef.onclick = async function () {
+          mRef.disabled = true;
+          try {
+            const resp = await fetch('api.php?action=bootstrap', { credentials: 'include' });
+            const data = await resp.json();
+            if (data && data.ok && data.state) {
+              applyServerState(data.state);
+              showToast('อัปเดตสถานะกรรมการล่าสุดแล้ว');
+              renderAll();
+            }
+          } catch (_err) {
+            showToast('ไม่สามารถรีเฟรชข้อมูลได้', 'error');
+          } finally { mRef.disabled = false; }
+        };
+      }
+      main.querySelectorAll('.btn-mon-unlock').forEach(function (btn) {
+        btn.onclick = function () {
+          const cId = btn.getAttribute('data-comp');
+          const cName = btn.getAttribute('data-comp-name');
+          const lv = btn.getAttribute('data-level');
+          const jId = btn.getAttribute('data-judge');
+          const jName = btn.getAttribute('data-judge-name');
+          const mc = document.getElementById('modalContainer');
+          if (!mc) return;
+          mc.innerHTML =
+            '<div class="modal-backdrop" id="monUnlockBackdrop"><div class="modal-box" style="max-width:440px;">' +
+              '<div class="card stack-sm">' +
+                '<h3 style="margin:0;">🔓 ปลดล็อกการลงคะแนนกรรมการ</h3>' +
+                '<p style="margin:0;font-size:13.5px;color:#475569;">ต้องการปลดล็อกการลงคะแนนของ <strong>' + esc(jName) + '</strong> ในรายการ <strong>' + esc(cName) + '</strong> (' + esc(lv) + ') เพื่อให้สามารถแก้ไขคะแนนและยืนยันใหม่ได้ใช่หรือไม่?</p>' +
+                '<div class="row-wrap" style="justify-content:flex-end;margin-top:8px;">' +
+                  '<button type="button" class="btn btn-outline" id="btnCancelMonUnlock">ยกเลิก</button>' +
+                  '<button type="button" class="btn btn-amber" id="btnDoMonUnlock">ยืนยันปลดล็อก</button>' +
+                '</div>' +
+              '</div>' +
+            '</div></div>';
+          document.getElementById('btnCancelMonUnlock').onclick = function () { mc.innerHTML = ''; };
+          document.getElementById('monUnlockBackdrop').onclick = function (ev) { if (ev.target.id === 'monUnlockBackdrop') mc.innerHTML = ''; };
+          document.getElementById('btnDoMonUnlock').onclick = async function () {
+            const doBtn = document.getElementById('btnDoMonUnlock');
+            if (doBtn) doBtn.disabled = true;
+            try {
+              const res = await apiCall('unlock_judge_confirmation', { competitionId: cId, level: lv, judgeId: jId });
+              mc.innerHTML = '';
+              showToast(res.message || 'ปลดล็อกการลงคะแนนเรียบร้อยแล้ว');
+              renderAll();
+            } catch (err) {
+              showToast(err.message || 'ไม่สามารถปลดล็อกกรรมการได้', 'error');
+              if (doBtn) doBtn.disabled = false;
+            }
+          };
+        };
+      });
+    }
     if (document.getElementById('admSheetComp')) {
       document.getElementById('admSheetComp').onchange = function (e) { state.adminCompManageId = e.target.value; state.adminCompManageLevel = 'ทั้งหมด'; state.editingCriterionIdx = null; renderAll(); };
       document.getElementById('admSheetLvl').onchange = function (e) { state.adminCompManageLevel = e.target.value; renderAll(); };
@@ -12621,7 +13052,10 @@
     });
     const metaKey = activeJudgeCompId + '__' + jdg.level;
     const meta = state.evalMeta[metaKey] || {};
-    const isApproved = Boolean(meta.approved);
+    const isAdminApproved = Boolean(meta.approved);
+    const ownJudgeConfirmation = (meta.judgeConfirmations && meta.judgeConfirmations[jdg.id]) || null;
+    const isJudgeScoreLocked = Boolean(ownJudgeConfirmation && ownJudgeConfirmation.confirmedAt);
+    const isApproved = isAdminApproved || isJudgeScoreLocked;
     const isJudgeCompleted = Boolean(meta.judgeCompleted);
     const ownSchool = jdg.schoolId ? getSchool(jdg.schoolId) : null;
 
@@ -12964,11 +13398,69 @@
         '</div>'
       : '';
 
+    const ownEligibleRegs = baseRegs.filter(function (r) {
+      if (state.absentRegs && state.absentRegs[r.id]) return false;
+      if (state.recusedJudges && state.recusedJudges[r.id] && state.recusedJudges[r.id][jdg.id]) return false;
+      if (!isDharmaQuiz && jdg.schoolId && r.schoolId && jdg.schoolId === r.schoolId) return false;
+      return true;
+    });
+    const ownExpCnt = ownEligibleRegs.length;
+    let ownScCnt = 0;
+    let ownFinExpCnt = 0;
+    let ownFinScCnt = 0;
+    if (isDharmaQuiz) {
+      ownScCnt = ownEligibleRegs.filter(function (r) {
+        const sm = (state.scores && state.scores[r.id]) || {};
+        return Object.keys(sm).some(function (k) { return sm[k] !== undefined && sm[k] !== null && !isNaN(Number(sm[k])); });
+      }).length;
+    } else if (isTwoRound) {
+      ownScCnt = ownEligibleRegs.filter(function (r) {
+        const rs = state.roundScores && state.roundScores[r.id];
+        const hasRS = Boolean(rs && (rs.qualifying || rs.final));
+        const qv = (hasRS && rs.qualifying && rs.qualifying[jdg.id] !== undefined)
+          ? rs.qualifying[jdg.id]
+          : (!hasRS && state.scores && state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined);
+        return qv !== undefined && qv !== null && !isNaN(Number(qv));
+      }).length;
+      const anyFinOwn = baseRegs.some(function (r) {
+        const fm = state.roundScores && state.roundScores[r.id] && state.roundScores[r.id].final;
+        return fm && Object.keys(fm).length > 0;
+      });
+      if (anyFinOwn) {
+        const finSetOwn = {};
+        allRankedForLevel.forEach(function (e) { if (e.roundGroup === 'final_top10') finSetOwn[e.reg.id] = true; });
+        const finRegsOwn = ownEligibleRegs.filter(function (r) { return Boolean(finSetOwn[r.id]); }).slice(0, judgeFinalistLimit);
+        ownFinExpCnt = finRegsOwn.length;
+        ownFinScCnt = finRegsOwn.filter(function (r) {
+          const fv = state.roundScores && state.roundScores[r.id] && state.roundScores[r.id].final ? state.roundScores[r.id].final[jdg.id] : undefined;
+          return fv !== undefined && fv !== null && !isNaN(Number(fv));
+        }).length;
+      }
+    } else {
+      ownScCnt = ownEligibleRegs.filter(function (r) {
+        const sv = state.scores && state.scores[r.id] ? state.scores[r.id][jdg.id] : undefined;
+        return sv !== undefined && sv !== null && !isNaN(Number(sv));
+      }).length;
+    }
+    const ownPendCnt = Math.max(0, ownExpCnt - ownScCnt);
+    const ownFinPendCnt = Math.max(0, ownFinExpCnt - ownFinScCnt);
+    const canOwnConfirm = !isApproved && ownExpCnt > 0 && ownPendCnt === 0 && ownFinPendCnt === 0;
+
+    let ownConfirmDateLabel = '-';
+    if (ownJudgeConfirmation && ownJudgeConfirmation.confirmedAt) {
+      try {
+        ownConfirmDateLabel = new Date(ownJudgeConfirmation.confirmedAt).toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+      } catch (_e) { ownConfirmDateLabel = String(ownJudgeConfirmation.confirmedAt); }
+    }
+
     const statusBannersHtml =
-      (isApproved
+      (isAdminApproved
         ? '<div class="card" style="border-color:#cbd5e1;background:#f8fafc;color:#334155;"><strong>🔒 ผู้ดูแลระบบอนุมัติผลคะแนนรายการและระดับชั้นนี้แล้ว</strong> จึงไม่สามารถบันทึกหรือแก้ไขคะแนนเพิ่มเติมได้</div>'
         : '') +
-      (!isApproved && isJudgeCompleted
+      (!isAdminApproved && isJudgeScoreLocked
+        ? '<div class="card" style="border-color:#a7f3d0;background:#ecfdf5;color:#065f46;"><strong>🔒 ท่านยืนยันการลงคะแนนเรียบร้อยแล้ว (ระบบล็อกคะแนนไว้แล้ว)</strong><div style="font-size:12px;margin-top:4px;">ยืนยันเมื่อ ' + esc(ownConfirmDateLabel) + ' • จำนวน ' + (ownJudgeConfirmation.scoredCount !== undefined ? ownJudgeConfirmation.scoredCount : ownScCnt) + '/' + (ownJudgeConfirmation.expectedCount !== undefined ? ownJudgeConfirmation.expectedCount : ownExpCnt) + ' ทีม' + (ownJudgeConfirmation.finalExpectedCount ? (' (รอบตัดสิน ' + (ownJudgeConfirmation.finalScoredCount || 0) + '/' + ownJudgeConfirmation.finalExpectedCount + ' ทีม)') : '') + ' — หากต้องการแก้ไขกรุณาแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก</div></div>'
+        : '') +
+      (!isAdminApproved && isJudgeCompleted
         ? '<div class="card" style="border-color:#a7f3d0;background:#ecfdf5;color:#065f46;"><strong>✓ ประธานกรรมการตัดสินได้แจ้งการตัดสินเสร็จสมบูรณ์ทุกโรงเรียนไปยังผู้ดูแลระบบแล้ว</strong> (รอผู้ดูแลระบบตรวจสอบและอนุมัติผลคะแนน)</div>'
         : '') +
       tieAlertPanelHtml;
@@ -12987,16 +13479,23 @@
             ALLOWED_FINALIST_LIMITS.map(function (lim) {
               return '<button type="button" class="btn btn-xs ' + (judgeFinalistLimit === lim ? 'btn-amber' : 'btn-outline') + ' btn-jdg-finalist-limit" data-limit="' + lim + '"' + (isApproved ? ' disabled' : '') + '>' + lim + ' ทีม</button>';
             }).join('') +
-            '<span style="font-size:11.5px;color:#92400e;">' + (isApproved ? 'ล็อกแล้ว (อนุมัติผลแล้ว)' : 'กำหนดได้ 5 / 7 / 10 ทีม (ปัจจุบัน ' + judgeFinalistLimit + ' ทีม)') + '</span>' +
+            '<span style="font-size:11.5px;color:#92400e;">' + (isApproved ? 'ล็อกแล้ว' : 'กำหนดได้ 5 / 7 / 10 ทีม (ปัจจุบัน ' + judgeFinalistLimit + ' ทีม)') + '</span>' +
           '</div>' +
         '</div>'
       : '';
 
-    const chairmanBtnHtml = isChairman
-      ? '<button type="button" class="btn ' + (isJudgeCompleted ? 'btn-emerald' : 'btn-amber') + '" id="btnToggleChairmanComplete"' + (isApproved ? ' disabled' : '') + '>' +
-          (isJudgeCompleted ? '✓ แจ้งเสร็จสมบูรณ์แล้ว (คลิกยกเลิก)' : '📢 แจ้งการตัดสินว่าเสร็จสมบูรณ์ทุกโรงเรียน') +
-        '</button>'
-      : '';
+    const ownConfirmBtnHtml =
+      '<button type="button" class="btn ' + (isJudgeScoreLocked ? 'btn-emerald' : (canOwnConfirm ? 'btn-emerald' : 'btn-outline')) + '" id="btnOwnConfirmScores"' + (isApproved ? ' disabled' : '') + '>' +
+        (isJudgeScoreLocked ? '🔒 ยืนยันการลงคะแนนแล้ว' : ('✓ ยืนยันการลงคะแนน (' + ownScCnt + '/' + ownExpCnt + ')')) +
+      '</button>';
+
+    const chairmanBtnHtml =
+      ownConfirmBtnHtml +
+      (isChairman
+        ? '<button type="button" class="btn ' + (isJudgeCompleted ? 'btn-emerald' : 'btn-amber') + '" id="btnToggleChairmanComplete"' + (isAdminApproved ? ' disabled' : '') + '>' +
+            (isJudgeCompleted ? '✓ แจ้งเสร็จสมบูรณ์แล้ว (คลิกยกเลิก)' : '📢 แจ้งการตัดสินว่าเสร็จสมบูรณ์ทุกโรงเรียน') +
+          '</button>'
+        : '');
 
     const schoolSelectorHtml = regs.length > 0
       ? '<div class="card stack-sm" style="border-color:#bae6fd;">' +
@@ -13784,6 +14283,52 @@
       }
 
       renderDrawModal();
+    }
+
+    if (document.getElementById('btnOwnConfirmScores')) {
+      document.getElementById('btnOwnConfirmScores').onclick = function () {
+        if (isApproved) return;
+        if (!canOwnConfirm) {
+          showToast(
+            ownExpCnt === 0
+              ? 'ยังไม่มีทีมผู้เข้าแข่งขันที่ต้องลงคะแนนในรายการและระดับชั้นนี้'
+              : (ownPendCnt > 0
+                  ? ('ท่านยังลงคะแนนไม่ครบ เหลืออีก ' + ownPendCnt + ' ทีม (' + ownScCnt + '/' + ownExpCnt + ' ทีม)')
+                  : ('ท่านยังลงคะแนนรอบตัดสินไม่ครบ เหลืออีก ' + ownFinPendCnt + ' ทีม')),
+            'error'
+          );
+          return;
+        }
+        const mc = document.getElementById('modalContainer');
+        if (!mc) return;
+        mc.innerHTML =
+          '<div class="modal-backdrop" id="ownConfBackdrop"><div class="modal-box" style="max-width:440px;">' +
+            '<div class="card stack-sm">' +
+              '<h3 style="margin:0;">✓ ยืนยันการลงคะแนนตัดสิน</h3>' +
+              '<p style="margin:0;font-size:13.5px;color:#475569;">รายการ: <strong>' + esc(comp ? comp.name : '-') + '</strong> (' + esc(jdg.level) + ')<br/>ลงคะแนนแล้ว <strong>' + ownScCnt + ' / ' + ownExpCnt + ' ทีม</strong>' + (ownFinExpCnt > 0 ? (' (รอบตัดสิน <strong>' + ownFinScCnt + ' / ' + ownFinExpCnt + ' ทีม</strong>)') : '') + '</p>' +
+              '<div style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:10px;">เมื่อกดยืนยันแล้ว ระบบจะล็อกคะแนนของท่านไว้ หากต้องการแก้ไขภายหลังต้องแจ้งผู้ดูแลระบบหรือผู้จัดการแข่งขันเพื่อปลดล็อก</div>' +
+              '<div class="row-wrap" style="justify-content:flex-end;margin-top:8px;">' +
+                '<button type="button" class="btn btn-outline" id="btnCancelOwnConf">ยกเลิก</button>' +
+                '<button type="button" class="btn btn-emerald" id="btnDoOwnConf">🔒 ยืนยันและล็อกคะแนน</button>' +
+              '</div>' +
+            '</div>' +
+          '</div></div>';
+        document.getElementById('btnCancelOwnConf').onclick = function () { mc.innerHTML = ''; };
+        document.getElementById('ownConfBackdrop').onclick = function (ev) { if (ev.target.id === 'ownConfBackdrop') mc.innerHTML = ''; };
+        document.getElementById('btnDoOwnConf').onclick = async function () {
+          const doBtn = document.getElementById('btnDoOwnConf');
+          if (doBtn) doBtn.disabled = true;
+          try {
+            const res = await apiCall('confirm_judge_scores', { competitionId: activeJudgeCompId });
+            mc.innerHTML = '';
+            showToast(res.message || 'ยืนยันการลงคะแนนเรียบร้อยแล้ว ระบบล็อกคะแนนของท่านไว้แล้ว');
+            renderAll();
+          } catch (err) {
+            showToast(err.message || 'ไม่สามารถยืนยันการลงคะแนนได้', 'error');
+            if (doBtn) doBtn.disabled = false;
+          }
+        };
+      };
     }
 
     if (isChairman && document.getElementById('btnToggleChairmanComplete')) {
