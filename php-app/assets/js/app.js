@@ -580,7 +580,7 @@
   let homeAnnAutoTimer = null;
   let homeAnnAutoPaused = false;
   let homeAnnVisibilityBound = false;
-  const HOME_ANN_AUTO_MS = 20000;
+  const HOME_ANN_AUTO_MS = 10000;
 
   function clearHomeAnnAutoTimer() {
     if (homeAnnAutoTimer !== null) {
@@ -592,7 +592,7 @@
   function getHomeAnnAutoStatusText(isCurrentVideo, isModalOpen) {
     if (isCurrentVideo) return 'หยุดเลื่อนอัตโนมัติระหว่างแสดงวีดีโอ';
     if (homeAnnAutoPaused || isModalOpen) return 'หยุดเลื่อนชั่วคราว';
-    return 'เลื่อนอัตโนมัติทุก 20 วินาที';
+    return 'เลื่อนอัตโนมัติทุก 10 วินาที';
   }
 
   function updateHomeAnnStatusLabel() {

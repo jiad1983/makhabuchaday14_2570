@@ -3529,7 +3529,7 @@ export default function App() {
       timerId = window.setTimeout(() => {
         if (document.hidden) return;
         setAnnouncementSlideIdx((safeAnnIdx + 1) % totalAnn);
-      }, 20000);
+      }, 10000);
     };
     const handleVisibilityChange = () => {
       if (document.hidden) {
@@ -10806,7 +10806,7 @@ export default function App() {
             ? 'หยุดเลื่อนอัตโนมัติระหว่างแสดงวีดีโอ'
             : announcementAutoPaused || Boolean(announcementLightboxItem)
               ? 'หยุดเลื่อนชั่วคราว'
-              : 'เลื่อนอัตโนมัติทุก 20 วินาที';
+              : 'เลื่อนอัตโนมัติทุก 10 วินาที';
 
           return (
             <section
