@@ -1248,7 +1248,7 @@ if ($method === 'GET' && ($action === 'bootstrap' || $action === '')) {
     $rawChatToken = trim((string)($_SERVER['HTTP_X_CHAT_TOKEN'] ?? ($_GET['chatToken'] ?? '')));
     if (currentRole() === 'guest' && $rawChatToken === '') {
         $cachePaths = getPhpPublicBootstrapCachePaths();
-        $cacheTtlSec = 8;
+        $cacheTtlSec = 12;
         if (is_file($cachePaths['json'])) {
             $age = time() - (int)@filemtime($cachePaths['json']);
             if ($age >= 0 && $age < $cacheTtlSec) {
@@ -1282,7 +1282,7 @@ if ($method === 'GET' && ($action === 'bootstrap' || $action === '')) {
     if ($isPublicGuest) {
         $json = (string)json_encode(['ok' => true, 'state' => $payload], JSON_UNESCAPED_UNICODE);
         $etag = 'W/"' . substr(sha1($json), 0, 16) . '"';
-        $gzData = (function_exists('gzencode') && strlen($json) >= 1024) ? gzencode($json, 6) : false;
+        $gzData = (function_exists('gzencode') && strlen($json) >= 1024) ? gzencode($json, 3) : false;
         $cachePaths = getPhpPublicBootstrapCachePaths();
         $suffix = bin2hex(random_bytes(4));
         $tmpJson = $cachePaths['json'] . '.' . $suffix . '.tmp';
@@ -2544,7 +2544,7 @@ switch ($action) {
             deletePhpDharmaClaimsByRegIds($clearedClaimIds);
         }
 
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         $cnt = count($targetRegs);
         $isBatch = $cnt > 1 || $batchSchoolId !== '' || $pendingOnly;
         if ($status === 'checked_in') {
@@ -3790,7 +3790,7 @@ switch ($action) {
             'status' => 'judging',
             'approved' => $currentApproved,
         ]);
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         if (count($dharmaTouchedRegIds) > 0) {
             deletePhpDharmaClaimsByRegIds($dharmaTouchedRegIds);
         }
@@ -3982,7 +3982,11 @@ switch ($action) {
             'status' => 'judging',
             'approved' => false,
         ]);
-        persistDbOrFail($db);
+        if (!empty($prevMeta['approved'])) {
+            persistDbOrFail($db);
+        } else {
+            persistDbKeepPublicCache($db);
+        }
         if ($isDharmaQuiz && count($dharmaTouchedRegIds) > 0) {
             deletePhpDharmaClaimsByRegIds($dharmaTouchedRegIds);
         }
@@ -4065,7 +4069,7 @@ switch ($action) {
             $regradedCount++;
         }
 
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         $keyCount = 0;
         foreach ($normalizedConfig['answerKey'] as $ansItem) {
             if ($ansItem !== '') $keyCount++;
@@ -4240,7 +4244,7 @@ switch ($action) {
             'status' => !empty($prevMeta['approved']) ? 'completed' : 'judging',
             'approved' => !empty($prevMeta['approved']),
         ]);
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         deletePhpDharmaClaimsByRegIds([$regId]);
         jsonResponse(200, [
             'ok' => true,
@@ -4492,7 +4496,7 @@ switch ($action) {
             $db['evalMeta'][$metaKey] = $nextMeta;
             $msg = 'ยกเลิกการแจ้งเสร็จสมบูรณ์เรียบร้อยแล้ว';
         }
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
@@ -4641,7 +4645,7 @@ switch ($action) {
             'approved' => !empty($prevMeta['approved']),
             'judgeConfirmations' => $prevConfs,
         ]);
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         jsonResponse(200, [
             'ok' => true,
             'message' => 'ยืนยันการลงคะแนนเรียบร้อยแล้ว ระบบล็อกคะแนนของท่านไว้แล้ว',
@@ -4669,7 +4673,7 @@ switch ($action) {
         unset($prevConfs[$judgeId]);
         $prevMeta['judgeConfirmations'] = $prevConfs;
         $db['evalMeta'][$metaKey] = $prevMeta;
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         $jdgName = 'กรรมการ';
         foreach (($db['judges'] ?? []) as $jRow) {
             if ((string)($jRow['id'] ?? '') === $judgeId) {
@@ -4730,7 +4734,7 @@ switch ($action) {
             unset($db['tieBreakNotes'][$regId]);
             $msg = 'ลบหมายเหตุการตัดสินเรียบร้อยแล้ว';
         }
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
@@ -4780,7 +4784,7 @@ switch ($action) {
             $db['evalMeta'][$metaKey] = $nextMeta;
             $msg = 'ยกเลิกการแจ้งขออนุมัติประกาศผลคะแนนเรียบร้อยแล้ว';
         }
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
@@ -4843,7 +4847,7 @@ switch ($action) {
             'approved' => !empty($prevMeta['approved']),
             'finalistLimit' => $rawLimit,
         ]);
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         jsonResponse(200, [
             'ok' => true,
             'finalistLimit' => $rawLimit,
@@ -4900,7 +4904,7 @@ switch ($action) {
             unset($db['absentRegs'][$regId]);
             $msg = 'ยกเลิกสถานะไม่เข้าร่วมแข่งขันเรียบร้อยแล้ว';
         }
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         jsonResponse(200, ['ok' => true, 'message' => $msg, 'state' => buildClientPayload($db, $_SESSION['auth'])]);
     }
 
@@ -4967,7 +4971,7 @@ switch ($action) {
         }
         if ($mode === 'clear') {
             unset($db['competitionOrders'][$orderKey]);
-            persistDbOrFail($db);
+            persistDbKeepPublicCache($db);
             jsonResponse(200, [
                 'ok' => true,
                 'orderKey' => $orderKey,
@@ -5047,7 +5051,7 @@ switch ($action) {
             'onlyCheckedIn' => $onlyCheckedIn,
         ];
         $db['competitionOrders'][$orderKey] = $nextRecord;
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
 
         jsonResponse(200, [
             'ok' => true,
@@ -5540,7 +5544,7 @@ switch ($action) {
 
         if ($status === 'pending') {
             unset($db['trophyCheckIns'][$regId]);
-            persistDbOrFail($db);
+            persistDbKeepPublicCache($db);
             jsonResponse(200, [
                 'ok' => true,
                 'message' => 'ยกเลิกการลงทะเบียนเข้ารับโล่รางวัลเรียบร้อยแล้ว',
@@ -5578,7 +5582,7 @@ switch ($action) {
             'recipientName' => $recipientName !== '' ? $recipientName : (string)($prev['recipientName'] ?? ''),
             'note' => $note !== '' ? $note : (string)($prev['note'] ?? ''),
         ];
-        persistDbOrFail($db);
+        persistDbKeepPublicCache($db);
         jsonResponse(200, [
             'ok' => true,
             'message' => $status === 'received'

@@ -1529,11 +1529,13 @@ export function createAppStoreRouter(options: {
     };
   }
 
-  function saveScoresDomain(state: AppStoreState): void {
+  function saveScoresDomain(state: AppStoreState, invalidatePublic = false): void {
     backendDriver.saveDomains({
       scores: buildScoresDomainPayload(state),
     });
-    invalidateAppPublicBootstrapCache();
+    if (invalidatePublic) {
+      invalidateAppPublicBootstrapCache();
+    }
   }
 
   function saveStore(state: AppStoreState): void {
@@ -5528,7 +5530,7 @@ export function createAppStoreRouter(options: {
       status: prevMeta?.approved ? 'completed' : 'judging',
       approved: Boolean(prevMeta?.approved),
     };
-    saveScoresDomain(appState);
+    saveScoresDomain(appState, Boolean(prevMeta?.approved));
     if (isDharmaQuiz) {
       broadcastDharmaSync();
     }
