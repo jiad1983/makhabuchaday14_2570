@@ -1181,6 +1181,39 @@ button, input, select, textarea {
 .badge-rose { background: #ffe4e6; color: #9f1239; border-color: #fecdd3; }
 .badge-slate { background: #f1f5f9; color: #475569; border-color: #cbd5e1; }
 .badge-orange { background: #ffedd5; color: #9a3412; border-color: #fed7aa; }
+.badge-announced {
+  background: linear-gradient(135deg, #059669 0%, #0d9488 100%);
+  color: #ffffff;
+  border-color: #047857;
+  box-shadow: 0 2px 6px rgba(5, 150, 105, 0.28), 0 0 0 2px rgba(167, 243, 208, 0.85);
+}
+.row-announced td {
+  background: rgba(236, 253, 245, 0.72);
+}
+.row-announced:hover td {
+  background: rgba(209, 250, 229, 0.72);
+}
+.row-announced td:first-child {
+  box-shadow: inset 4px 0 0 #059669;
+}
+.card-announced {
+  background: rgba(236, 253, 245, 0.45);
+  border-color: #a7f3d0;
+  border-left: 4px solid #059669;
+}
+.modal-header-announced {
+  background: linear-gradient(to right, #ecfdf5, #f0fdfa 50%, #ffffff);
+  border-bottom-color: #a7f3d0;
+}
+.btn-announced-view {
+  background: #059669;
+  color: #ffffff;
+  border-color: #047857;
+}
+.btn-announced-view:hover {
+  background: #047857;
+  color: #ffffff;
+}
 
 /* Tables */
 .table-wrap {

@@ -73,7 +73,9 @@ import {
   Shuffle,
   Globe,
   MessageSquare,
-  Send
+  Send,
+  LayoutGrid,
+  Tag
 } from 'lucide-react';
 import {
   buildJudgeQrLoginUrl,
@@ -924,8 +926,8 @@ function getCompetitionResultStatus(
       key: 'announced',
       label: 'ประกาศผลแล้ว',
       order: 3,
-      badgeClass: 'text-emerald-700 bg-emerald-50 border-emerald-200',
-      pillClass: 'border-emerald-200 bg-emerald-50 text-emerald-700'
+      badgeClass: 'text-white bg-gradient-to-r from-emerald-600 to-teal-600 border-emerald-700 shadow-sm ring-2 ring-emerald-200/80',
+      pillClass: 'border-emerald-700 bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-sm'
     };
   }
   if (judgeCompleted) {
@@ -3720,6 +3722,7 @@ export default function App() {
   const [schoolAuthMode, setSchoolAuthMode] = useState<'login' | 'register'>('login');
   const [loginModalOpen, setLoginModalOpen] = useState<boolean>(false);
   const [loginModalView, setLoginModalView] = useState<'hub' | 'role'>('role');
+  const loginBackdropDownOnSelfRef = useRef<boolean>(false);
 
   // Filter states for various menus
   const [selectedLevelFilter, setSelectedLevelFilter] = useState<string>('ทั้งหมด');
@@ -3825,6 +3828,53 @@ export default function App() {
   const [trophyOrderCompFilter, setTrophyOrderCompFilter] = useState<string>('all');
   const [trophyOrderLevelFilter, setTrophyOrderLevelFilter] = useState<string>('ทั้งหมด');
   const [trophyOrderSearch, setTrophyOrderSearch] = useState<string>('');
+  const [trophySeatingModalOpen, setTrophySeatingModalOpen] = useState<boolean>(false);
+  const [trophySeatingPerRow, setTrophySeatingPerRow] = useState<number>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('mb_trophy_seating_prefs_v1') || '{}');
+      const val = Number(saved.perRow);
+      if (Number.isFinite(val) && val >= 2 && val <= 30) return Math.round(val);
+    } catch {
+      // ignore storage error
+    }
+    return 10;
+  });
+  const [trophySeatingHasAisle, setTrophySeatingHasAisle] = useState<boolean>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('mb_trophy_seating_prefs_v1') || '{}');
+      if (typeof saved.hasAisle === 'boolean') return saved.hasAisle;
+    } catch {
+      // ignore storage error
+    }
+    return true;
+  });
+  const [trophySeatingSerpentine, setTrophySeatingSerpentine] = useState<boolean>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('mb_trophy_seating_prefs_v1') || '{}');
+      if (typeof saved.serpentine === 'boolean') return saved.serpentine;
+    } catch {
+      // ignore storage error
+    }
+    return false;
+  });
+  const [trophySeatingPeriod, setTrophySeatingPeriod] = useState<'all' | '1' | '2'>('all');
+  const [trophySeatingRangeFrom, setTrophySeatingRangeFrom] = useState<string>('1');
+  const [trophySeatingRangeTo, setTrophySeatingRangeTo] = useState<string>('');
+  const [trophySeatingActiveSeat, setTrophySeatingActiveSeat] = useState<number | null>(null);
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'mb_trophy_seating_prefs_v1',
+        JSON.stringify({
+          perRow: trophySeatingPerRow,
+          hasAisle: trophySeatingHasAisle,
+          serpentine: trophySeatingSerpentine
+        })
+      );
+    } catch {
+      // ignore storage error
+    }
+  }, [trophySeatingPerRow, trophySeatingHasAisle, trophySeatingSerpentine]);
   const [resultsModalSearch, setResultsModalSearch] = useState<string>('');
   const [resultsModalMedalFilter, setResultsModalMedalFilter] = useState<string>('all');
   const [viewingActivityTarget, setViewingActivityTarget] = useState<{
@@ -3892,6 +3942,7 @@ export default function App() {
   };
 
   const closeLoginModal = () => {
+    loginBackdropDownOnSelfRef.current = false;
     setLoginModalOpen(false);
     setLoginError('');
     setLoginUser('');
@@ -8275,6 +8326,337 @@ export default function App() {
       'ใบประกาศผลลำดับที่ 1-5 ทุกกิจกรรม (จัดลำดับรับโล่รางวัล)',
       bodyHtml,
       'A4 portrait'
+    );
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  /**
+   * สร้างข้อมูลที่นั่งรับโล่รางวัลพร้อมผู้ได้รับรางวัลและสถานะเช็กอิน
+   */
+  const buildTrophySeatingEntries = () => {
+    const schedule = buildTop5TrophySchedule(COMPETITIONS);
+    const rankedCache: Record<string, ReturnType<typeof buildCompetitionRankedList>> = {};
+    const canRevealDraft =
+      authSession.role === 'admin' ||
+      authSession.role === 'manager' ||
+      authSession.role === 'registrar';
+    return {
+      totalReservedCount: schedule.totalReservedCount,
+      entries: schedule.slots.map((slot) => {
+        const normLvl = slot.level.trim();
+        const catKey = `${slot.comp.id}__${normLvl}`;
+        if (!rankedCache[catKey]) {
+          rankedCache[catKey] = buildCompetitionRankedList(
+            slot.comp.id,
+            normLvl,
+            registrations,
+            scores,
+            roundScores,
+            absentRegs,
+            recusedJudges,
+            judges,
+            evalMeta
+          );
+        }
+        const meta = evalMeta[catKey] || evalMeta[`${slot.comp.id}__${slot.level}`] || { approved: false };
+        const isApproved = Boolean(meta.approved);
+        const canShowWinner = isApproved || canRevealDraft;
+        const rankedWinner = canShowWinner
+          ? rankedCache[catKey].find((e) => !e.isAbsent && e.hasScore && e.rankNum === slot.rankNum) || null
+          : null;
+        const schoolName = rankedWinner
+          ? schools.find((s) => s.id === rankedWinner.reg.schoolId)?.name || '-'
+          : '';
+        const studentNames = rankedWinner
+          ? rankedWinner.reg.students.map((s) => s.name).join(', ')
+          : '';
+        const checkIn = rankedWinner ? trophyCheckIns[rankedWinner.reg.id] : undefined;
+        const isReceived = Boolean(checkIn && checkIn.status === 'received');
+        const isCheckedIn = Boolean(
+          checkIn && (checkIn.status === 'registered' || isReceived || checkIn.checkedIn)
+        );
+        return {
+          ...slot,
+          awardLabel: getRankAwardLabel(slot.rankNum, false, true, 'ลำดับที่'),
+          isApproved,
+          hasWinner: Boolean(rankedWinner),
+          studentNames,
+          schoolName,
+          teamCode: rankedWinner ? rankedWinner.reg.id.slice(-6).toUpperCase() : '',
+          score: rankedWinner ? rankedWinner.score : null,
+          isReceived,
+          isCheckedIn,
+          statusKey: isReceived
+            ? ('received' as const)
+            : isCheckedIn
+            ? ('checked_in' as const)
+            : rankedWinner
+            ? ('ready' as const)
+            : ('waiting' as const)
+        };
+      })
+    };
+  };
+
+  const getSeatRowLabel = (rowIndex: number): string => {
+    let n = rowIndex;
+    let label = '';
+    do {
+      label = String.fromCharCode(65 + (n % 26)) + label;
+      n = Math.floor(n / 26) - 1;
+    } while (n >= 0);
+    return `แถว ${label}`;
+  };
+
+  const chunkSeatsIntoRows = <T,>(items: T[], perRow: number, serpentine: boolean): { rowLabel: string; seats: T[] }[] => {
+    const safePerRow = Math.max(2, Math.min(30, Math.round(perRow || 10)));
+    const rows: { rowLabel: string; seats: T[] }[] = [];
+    for (let i = 0; i < items.length; i += safePerRow) {
+      const slice = items.slice(i, i + safePerRow);
+      const rowIdx = Math.floor(i / safePerRow);
+      rows.push({
+        rowLabel: getSeatRowLabel(rowIdx),
+        seats: serpentine && rowIdx % 2 === 1 ? slice.reverse() : slice
+      });
+    }
+    return rows;
+  };
+
+  const handlePrintTrophySeatingChart = (
+    filteredEntries: ReturnType<typeof buildTrophySeatingEntries>['entries'],
+    perRow: number,
+    hasAisle: boolean,
+    serpentine: boolean,
+    periodFilter: 'all' | '1' | '2'
+  ) => {
+    if (filteredEntries.length === 0) {
+      showToast('ไม่พบรายการที่นั่งสำหรับพิมพ์ผัง', 'error');
+      return;
+    }
+    const safePerRow = Math.max(2, Math.min(30, Math.round(perRow || 10)));
+    const leftCount = Math.ceil(safePerRow / 2);
+    const periods: Array<{ period: 1 | 2; title: string; bg: string; list: typeof filteredEntries }> = [];
+    const p1 = filteredEntries.filter((e) => e.period === 1);
+    const p2 = filteredEntries.filter((e) => e.period === 2);
+    if (p1.length > 0 && (periodFilter === 'all' || periodFilter === '1')) {
+      periods.push({
+        period: 1,
+        title: `ช่วงที่ ๑ : รางวัลชนะเลิศ ๕ กิจกรรม (โล่รางวัลประทานสมเด็จพระสังฆราชฯ) — ${p1.length} ที่นั่ง`,
+        bg: '#78350f',
+        list: p1
+      });
+    }
+    if (p2.length > 0 && (periodFilter === 'all' || periodFilter === '2')) {
+      periods.push({
+        period: 2,
+        title: `ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ — ${p2.length} ที่นั่ง`,
+        bg: '#1e293b',
+        list: p2
+      });
+    }
+
+    const rowHeightEst = safePerRow >= 14 ? 54 : safePerRow >= 10 ? 60 : 66;
+    const rowsPerPage = Math.max(4, Math.floor(470 / rowHeightEst));
+    const seatFontSize = safePerRow >= 16 ? 8 : safePerRow >= 12 ? 8.5 : 9.5;
+    const numFontSize = safePerRow >= 16 ? 12 : safePerRow >= 12 ? 13.5 : 15;
+
+    const allBlocks: Array<{ period: 1 | 2; title: string; bg: string; rowLabel: string; seats: typeof filteredEntries }> = [];
+    periods.forEach((p) => {
+      const pRows = chunkSeatsIntoRows(p.list, safePerRow, serpentine);
+      pRows.forEach((r) => {
+        allBlocks.push({
+          period: p.period,
+          title: p.title,
+          bg: p.bg,
+          rowLabel: r.rowLabel,
+          seats: r.seats
+        });
+      });
+    });
+
+    const pages: Array<typeof allBlocks> = [];
+    for (let i = 0; i < allBlocks.length; i += rowsPerPage) {
+      pages.push(allBlocks.slice(i, i + rowsPerPage));
+    }
+
+    const seatCardHtml = (seat: (typeof filteredEntries)[number]) => {
+      const borderCol =
+        seat.statusKey === 'received'
+          ? '#059669'
+          : seat.statusKey === 'checked_in'
+          ? '#0284c7'
+          : seat.statusKey === 'ready'
+          ? '#d97706'
+          : '#94a3b8';
+      const bgCol =
+        seat.statusKey === 'received'
+          ? '#ecfdf5'
+          : seat.statusKey === 'checked_in'
+          ? '#f0f9ff'
+          : seat.statusKey === 'ready'
+          ? '#fffbeb'
+          : '#f8fafc';
+      const subText = seat.hasWinner ? seat.schoolName || seat.studentNames : 'รอผล/สงวนที่นั่ง';
+      return `
+        <div style="border:1.5px solid ${borderCol};background:${bgCol};border-radius:6px;padding:3px 3px 4px;text-align:center;min-width:0;overflow:hidden;display:flex;flex-direction:column;justify-content:space-between;min-height:${rowHeightEst - 8}px;box-sizing:border-box;">
+          <div style="font-size:${numFontSize}px;font-weight:900;color:${seat.period === 1 ? '#78350f' : '#0f172a'};line-height:1.1;font-variant-numeric:tabular-nums;">${seat.receiveOrder}</div>
+          <div style="font-size:${Math.max(7, seatFontSize - 1)}px;font-weight:700;color:#334155;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(seat.awardLabel)}</div>
+          <div style="font-size:${Math.max(6.8, seatFontSize - 1.2)}px;color:#475569;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(seat.comp.name)}</div>
+          <div style="font-size:${Math.max(6.5, seatFontSize - 1.4)}px;color:#64748b;line-height:1.1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(seat.level)} • ${escapeHtml(subText)}</div>
+        </div>
+      `;
+    };
+
+    const totalPages = pages.length;
+    const bodyHtml = pages
+      .map((pageBlocks, pIdx) => {
+        let lastPeriod = 0;
+        const rowsHtml = pageBlocks
+          .map((blk) => {
+            const needBanner = blk.period !== lastPeriod;
+            lastPeriod = blk.period;
+            const banner = needBanner
+              ? `<div style="background:${blk.bg};color:#fff;padding:4px 10px;border-radius:5px;font-size:11px;font-weight:700;margin:${pIdx === 0 || lastPeriod ? '6px 0 4px' : '0 0 4px'};">${escapeHtml(blk.title)}</div>`
+              : '';
+            const gridCols = hasAisle
+              ? `repeat(${leftCount}, minmax(0,1fr)) 22px repeat(${safePerRow - leftCount}, minmax(0,1fr))`
+              : `repeat(${safePerRow}, minmax(0,1fr))`;
+            const cells: string[] = [];
+            for (let ci = 0; ci < safePerRow; ci += 1) {
+              if (hasAisle && ci === leftCount) {
+                cells.push(
+                  `<div style="display:flex;align-items:center;justify-content:center;font-size:7px;color:#94a3b8;font-weight:700;border-left:1px dashed #cbd5e1;border-right:1px dashed #cbd5e1;writing-mode:vertical-rl;letter-spacing:1px;">ทางเดิน</div>`
+                );
+              }
+              const seatObj = blk.seats[ci];
+              cells.push(
+                seatObj
+                  ? seatCardHtml(seatObj)
+                  : `<div style="border:1px dashed #e2e8f0;border-radius:6px;background:#fcfdff;"></div>`
+              );
+            }
+            return `${banner}
+              <div style="display:grid;grid-template-columns:48px minmax(0,1fr);gap:6px;align-items:stretch;margin-bottom:5px;">
+                <div style="background:#f1f5f9;border:1px solid #cbd5e1;border-radius:5px;display:flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:800;color:#334155;">${escapeHtml(blk.rowLabel)}</div>
+                <div style="display:grid;grid-template-columns:${gridCols};gap:4px;">${cells.join('')}</div>
+              </div>`;
+          })
+          .join('');
+
+        return `
+          <div class="page-break" style="width:297mm;height:210mm;background:#ffffff;padding:8mm 10mm;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;">
+            <div>
+              <div style="text-align:center;border-bottom:2px solid #d97706;padding-bottom:6px;margin-bottom:6px;">
+                <h2 style="margin:0;color:#78350f;font-size:15px;">ผังที่นั่งพิธีมอบโล่รางวัล ${pIdx > 0 ? `(ต่อ — หน้า ${pIdx + 1})` : ''}</h2>
+                <div style="font-size:11px;color:#334155;font-weight:700;margin-top:2px;">${escapeHtml(EVENT_TITLE_TH)} • จำนวน ${filteredEntries.length} ที่นั่ง (${safePerRow} ที่นั่ง/แถว${hasAisle ? ' • เว้นทางเดินกลาง' : ''}${serpentine ? ' • เรียงสลับฟันปลา' : ' • เรียงซ้าย→ขวา'})</div>
+              </div>
+              ${
+                pIdx === 0
+                  ? `<div style="background:linear-gradient(90deg,#92400e,#b45309,#92400e);color:#fff;text-align:center;font-weight:800;font-size:12px;padding:6px;border-radius:8px;margin-bottom:6px;letter-spacing:1px;">★ เวทีพิธีมอบโล่รางวัล (หันหน้าเข้าหาเวที) ★</div>`
+                  : ''
+              }
+              ${rowsHtml}
+            </div>
+            <div style="border-top:1px solid #cbd5e1;padding-top:4px;display:flex;justify-content:space-between;align-items:center;font-size:9px;color:#475569;">
+              <div style="display:flex;gap:12px;align-items:center;">
+                <span><span style="display:inline-block;width:9px;height:9px;border:1.5px solid #059669;background:#ecfdf5;border-radius:2px;vertical-align:middle;margin-right:3px;"></span>มอบโล่แล้ว</span>
+                <span><span style="display:inline-block;width:9px;height:9px;border:1.5px solid #0284c7;background:#f0f9ff;border-radius:2px;vertical-align:middle;margin-right:3px;"></span>รายงานตัวแล้ว</span>
+                <span><span style="display:inline-block;width:9px;height:9px;border:1.5px solid #d97706;background:#fffbeb;border-radius:2px;vertical-align:middle;margin-right:3px;"></span>ประกาศผลแล้ว</span>
+                <span><span style="display:inline-block;width:9px;height:9px;border:1.5px solid #94a3b8;background:#f8fafc;border-radius:2px;vertical-align:middle;margin-right:3px;"></span>สงวนที่นั่ง (รอผล)</span>
+              </div>
+              <span style="font-weight:700;">หน้า ${pIdx + 1} / ${totalPages}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const res = openPrintableDocument(
+      `ผังที่นั่งรับโล่รางวัล (${safePerRow} ที่นั่งต่อแถว)`,
+      bodyHtml,
+      'A4 landscape'
+    );
+    showToast(res.message, res.ok ? 'success' : 'error');
+  };
+
+  const handlePrintTrophyChairLabels = (
+    filteredEntries: ReturnType<typeof buildTrophySeatingEntries>['entries']
+  ) => {
+    if (filteredEntries.length === 0) {
+      showToast('ไม่พบเลขที่นั่งสำหรับพิมพ์ป้ายติดเก้าอี้', 'error');
+      return;
+    }
+    const labelsPerPage = 4; // 2x2 grid per A4 landscape
+    const pages: Array<typeof filteredEntries> = [];
+    for (let i = 0; i < filteredEntries.length; i += labelsPerPage) {
+      pages.push(filteredEntries.slice(i, i + labelsPerPage));
+    }
+    const totalPages = pages.length;
+
+    const renderLabelCard = (seat: (typeof filteredEntries)[number] | undefined) => {
+      if (!seat) {
+        return `<div style="border:1.5px dashed #e2e8f0;border-radius:10px;background:#ffffff;"></div>`;
+      }
+      const isP1 = seat.period === 1;
+      const accent = isP1 ? '#78350f' : '#0f172a';
+      const accentSoft = isP1 ? '#fef3c7' : '#f1f5f9';
+      const accentBorder = isP1 ? '#d97706' : '#475569';
+      const periodShort = isP1
+        ? 'ช่วงที่ ๑ • โล่ประทานสมเด็จพระสังฆราชฯ'
+        : 'ช่วงที่ 2 • ลำดับที่เหลือ';
+
+      const orderStr = String(seat.receiveOrder);
+      const bigNumSize = orderStr.length >= 4 ? 130 : orderStr.length === 3 ? 170 : 190;
+
+      return `
+        <div style="border:1.5px dashed #94a3b8;border-radius:10px;padding:2mm;box-sizing:border-box;display:flex;flex-direction:column;background:#ffffff;overflow:hidden;">
+          <div style="border:2.5px solid ${accentBorder};border-radius:8px;flex:1;display:flex;flex-direction:column;overflow:hidden;">
+            <div style="background:${accent};color:#ffffff;padding:4px 10px;display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:700;line-height:1.2;">
+              <span>${periodShort}</span>
+              <span style="background:rgba(255,255,255,0.2);padding:1px 8px;border-radius:99px;font-size:10px;">เก้าอี้รับโล่รางวัล</span>
+            </div>
+            <div style="flex:1;display:flex;flex-direction:column;justify-content:space-between;align-items:center;text-align:center;padding:5px 10px 6px;overflow:hidden;">
+              <div style="font-size:12.5px;font-weight:800;color:#475569;letter-spacing:1px;line-height:1.1;">ที่นั่งลำดับที่</div>
+              <div style="flex:1;display:flex;align-items:center;justify-content:center;width:100%;overflow:hidden;">
+                <div style="font-size:${bigNumSize}px;font-weight:900;line-height:0.86;color:${accent};font-variant-numeric:tabular-nums;letter-spacing:-3px;padding-bottom:2px;">${seat.receiveOrder}</div>
+              </div>
+              <div style="display:flex;flex-direction:column;align-items:center;width:100%;gap:2px;">
+                <div style="display:inline-block;background:${accentSoft};color:${accent};border:1.5px solid ${accentBorder};border-radius:99px;padding:1px 14px;font-size:12.5px;font-weight:800;line-height:1.3;">
+                  ${escapeHtml(seat.awardLabel)}
+                </div>
+                <div style="font-size:12.5px;font-weight:800;color:#0f172a;line-height:1.2;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(seat.comp.name)}</div>
+                <div style="font-size:11px;font-weight:700;color:#475569;line-height:1.15;">ระดับชั้น: ${escapeHtml(seat.level)}</div>
+              </div>
+            </div>
+            <div style="border-top:1px solid #e2e8f0;background:#f8fafc;padding:2px 10px;display:flex;justify-content:space-between;align-items:center;font-size:9px;color:#64748b;line-height:1.2;">
+              <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:78%;">${escapeHtml(EVENT_TITLE_TH)}</span>
+              <span style="font-weight:800;color:${accent};">#${seat.receiveOrder}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    const bodyHtml = pages
+      .map((pg, pIdx) => {
+        const cards = [0, 1, 2, 3].map((i) => renderLabelCard(pg[i])).join('');
+        return `
+          <div class="page-break" style="width:297mm;height:210mm;background:#ffffff;padding:5mm;box-sizing:border-box;display:flex;flex-direction:column;justify-content:space-between;overflow:hidden;">
+            <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:4mm;">
+              ${cards}
+            </div>
+            <div style="text-align:center;font-size:8.5px;color:#94a3b8;padding-top:1.5mm;line-height:1.2;">
+              ตัดตามเส้นประ • ป้ายเลขติดเก้าอี้รับโล่รางวัล (4 ป้าย/แผ่น A4 แนวนอน) • หน้า ${pIdx + 1} / ${totalPages}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const res = openPrintableDocument(
+      'ป้ายเลขติดเก้าอี้รับโล่รางวัล (4 ป้ายต่อแผ่น A4 แนวนอน)',
+      bodyHtml,
+      'A4 landscape'
     );
     showToast(res.message, res.ok ? 'success' : 'error');
   };
@@ -14913,7 +15295,11 @@ export default function App() {
                   return (
                     <div
                       key={reg.id}
-                      className="rounded-2xl bg-white border border-slate-100 shadow-sm p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                      className={`rounded-2xl shadow-sm p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 border ${
+                        isApproved && !isAbsent
+                          ? 'bg-emerald-50/35 border-emerald-200 border-l-4 border-l-emerald-600'
+                          : 'bg-white border-slate-100'
+                      }`}
                     >
                       <div className="space-y-1.5">
                         <div className="flex flex-wrap items-center gap-2">
@@ -15934,8 +16320,8 @@ export default function App() {
                 รออนุมัติผล <span className="font-extrabold">{pendingApprovalCategoriesCount}</span>
               </span>
             </div>
-            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-700 inline-flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5" />
+            <div className="rounded-xl border border-emerald-700 bg-gradient-to-r from-emerald-600 to-teal-600 px-3.5 py-2 font-bold text-white shadow-sm inline-flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4" />
               <span>
                 ประกาศผลแล้ว <span className="font-extrabold">{announcedCategoriesCount}</span>
               </span>
@@ -16185,13 +16571,25 @@ export default function App() {
                     return (
                       <tr
                         key={row.metaKey}
-                        className="hover:bg-amber-50/30 transition-colors"
+                        className={`transition-colors ${
+                          row.isApproved
+                            ? 'bg-emerald-50/55 hover:bg-emerald-50/90'
+                            : 'hover:bg-amber-50/30'
+                        }`}
                       >
-                        <td className="py-3.5 px-4 text-center font-bold text-slate-500 whitespace-nowrap">
+                        <td
+                          className={`py-3.5 px-4 text-center font-bold whitespace-nowrap ${
+                            row.isApproved
+                              ? 'text-emerald-800 border-l-4 border-l-emerald-600'
+                              : 'text-slate-500'
+                          }`}
+                        >
                           {rowNumber}
                         </td>
                         <td className="py-3.5 px-4">
-                          <div className="font-bold text-slate-800">{row.comp.name}</div>
+                          <div className={`font-bold ${row.isApproved ? 'text-emerald-950' : 'text-slate-800'}`}>
+                            {row.comp.name}
+                          </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
                             ประเภท: {row.comp.type}
                           </div>
@@ -16246,6 +16644,11 @@ export default function App() {
                               )}
                               <span>{row.statusInfo.label}</span>
                             </span>
+                            {row.statusInfo.key === 'announced' && (
+                              <span className="text-[11px] font-bold text-emerald-700">
+                                ประกาศอย่างเป็นทางการ
+                              </span>
+                            )}
                             {row.statusInfo.key === 'pending_approval' && row.judgeCompletedBy && (
                               <span className="text-[11px] font-medium text-teal-700">
                                 แจ้งเสร็จสมบูรณ์โดย {row.judgeCompletedBy}
@@ -16265,7 +16668,9 @@ export default function App() {
                               type="button"
                               onClick={() => openResultsModal(row)}
                               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
-                                canPrintOrViewScores
+                                row.isApproved
+                                  ? 'bg-emerald-600 text-white border-emerald-700 hover:bg-emerald-700 shadow-xs'
+                                  : canPrintOrViewScores
                                   ? 'bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100'
                                   : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                               }`}
@@ -16384,7 +16789,13 @@ export default function App() {
           <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
             <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
               {/* Modal Header */}
-              <div className="px-5 py-4 border-b border-slate-100 bg-gradient-to-r from-amber-50 via-white to-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div
+                className={`px-5 py-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                  activeModalRow.isApproved
+                    ? 'border-emerald-200 bg-gradient-to-r from-emerald-50 via-teal-50/50 to-white'
+                    : 'border-slate-100 bg-gradient-to-r from-amber-50 via-white to-white'
+                }`}
+              >
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-base sm:text-lg font-extrabold text-slate-800 flex items-center gap-2">
@@ -16412,6 +16823,11 @@ export default function App() {
                       )}
                       <span>{activeModalRow.statusInfo.label}</span>
                     </span>
+                    {activeModalRow.isApproved && (
+                      <span className="inline-flex items-center gap-1 font-bold text-emerald-800 bg-emerald-100/80 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                        อย่างเป็นทางการ
+                      </span>
+                    )}
                     <span>
                       สมัคร {activeModalRow.totalRegisteredTeams} ทีม • บันทึกคะแนนแล้ว{' '}
                       {activeModalRow.scoredTeamsCount}/{activeModalRow.totalRegisteredTeams} ทีม
@@ -16930,6 +17346,18 @@ export default function App() {
                         >
                           <QrCode className="w-4 h-4" />
                           <span>เปิดระบบลงทะเบียนรับโล่</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrophySeatingRangeFrom('1');
+                            setTrophySeatingRangeTo(String(trophySchedule.totalReservedCount));
+                            setTrophySeatingModalOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3.5 py-2 text-xs font-bold cursor-pointer"
+                        >
+                          <LayoutGrid className="w-4 h-4" />
+                          <span>ผังที่นั่ง &amp; ป้ายติดเก้าอี้</span>
                         </button>
                         <button
                           type="button"
@@ -18327,6 +18755,18 @@ export default function App() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setTrophySeatingRangeFrom('1');
+                setTrophySeatingRangeTo(String(globalTrophySchedule.totalReservedCount));
+                setTrophySeatingModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-4 py-2.5 text-xs sm:text-sm font-bold transition cursor-pointer"
+            >
+              <LayoutGrid className="w-4 h-4" />
+              <span>ผังที่นั่ง &amp; ป้ายติดเก้าอี้</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -33172,10 +33612,355 @@ export default function App() {
         </div>
       )}
 
+      {/* Modal: ผังที่นั่งรับโล่รางวัล & ป้ายเลขติดเก้าอี้ (4 ป้าย/แผ่น A4) */}
+      {trophySeatingModalOpen &&
+        (authSession.role === 'admin' ||
+          authSession.role === 'manager' ||
+          authSession.role === 'registrar') &&
+        (() => {
+          const { totalReservedCount, entries } = buildTrophySeatingEntries();
+          const safePerRow = Math.max(2, Math.min(30, Math.round(trophySeatingPerRow || 10)));
+          const leftCount = Math.ceil(safePerRow / 2);
+          const fromNum = Math.max(1, parseInt(trophySeatingRangeFrom, 10) || 1);
+          const toRaw = parseInt(trophySeatingRangeTo, 10);
+          const toNum = Number.isFinite(toRaw) && toRaw >= 1 ? Math.min(totalReservedCount, toRaw) : totalReservedCount;
+          const periodFiltered = entries.filter((e) => {
+            if (trophySeatingPeriod === '1' && e.period !== 1) return false;
+            if (trophySeatingPeriod === '2' && e.period !== 2) return false;
+            return true;
+          });
+          const labelFiltered = periodFiltered.filter(
+            (e) => e.receiveOrder >= Math.min(fromNum, toNum) && e.receiveOrder <= Math.max(fromNum, toNum)
+          );
+          const receivedCnt = periodFiltered.filter((e) => e.isReceived).length;
+          const checkedInCnt = periodFiltered.filter((e) => e.isCheckedIn && !e.isReceived).length;
+          const readyCnt = periodFiltered.filter((e) => e.hasWinner && !e.isCheckedIn && !e.isReceived).length;
+          const waitingCnt = periodFiltered.filter((e) => !e.hasWinner).length;
+          const activeSeatObj =
+            trophySeatingActiveSeat !== null
+              ? entries.find((e) => e.receiveOrder === trophySeatingActiveSeat) || null
+              : null;
+          const labelPagesCount = Math.ceil(labelFiltered.length / 4);
+
+          const renderPeriodGrid = (periodNum: 1 | 2, title: string, bannerCls: string) => {
+            const list = periodFiltered.filter((e) => e.period === periodNum);
+            if (list.length === 0) return null;
+            const rows = chunkSeatsIntoRows(list, safePerRow, trophySeatingSerpentine);
+            return (
+              <div className="space-y-2">
+                <div className={`rounded-xl px-4 py-2 text-xs sm:text-sm font-bold text-white flex flex-wrap items-center justify-between gap-2 ${bannerCls}`}>
+                  <span>{title}</span>
+                  <span className="text-xs opacity-90">{list.length} ที่นั่ง ({rows.length} แถว)</span>
+                </div>
+                <div className="overflow-x-auto pb-1">
+                  <div className="space-y-2 min-w-[640px]">
+                    {rows.map((r) => {
+                      const rowCells: React.ReactNode[] = [];
+                      for (let ci = 0; ci < safePerRow; ci += 1) {
+                        if (trophySeatingHasAisle && ci === leftCount) {
+                          rowCells.push(
+                            <div
+                              key={`aisle-${r.rowLabel}`}
+                              className="w-6 shrink-0 flex items-center justify-center rounded border border-dashed border-slate-300 bg-slate-50 text-[9px] font-bold text-slate-400"
+                              style={{ writingMode: 'vertical-rl' }}
+                            >
+                              ทางเดิน
+                            </div>
+                          );
+                        }
+                        const seat = r.seats[ci];
+                        if (!seat) {
+                          rowCells.push(
+                            <div
+                              key={`empty-${r.rowLabel}-${ci}`}
+                              className="flex-1 min-w-[54px] rounded-xl border border-dashed border-slate-200 bg-slate-50/40"
+                            />
+                          );
+                        } else {
+                          const isSelected = trophySeatingActiveSeat === seat.receiveOrder;
+                          const styleCls =
+                            seat.statusKey === 'received'
+                              ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                              : seat.statusKey === 'checked_in'
+                              ? 'border-sky-500 bg-sky-50 text-sky-900'
+                              : seat.statusKey === 'ready'
+                              ? 'border-amber-400 bg-amber-50 text-amber-950'
+                              : 'border-slate-300 bg-white text-slate-700';
+                          rowCells.push(
+                            <button
+                              key={seat.receiveOrder}
+                              type="button"
+                              onClick={() =>
+                                setTrophySeatingActiveSeat(
+                                  isSelected ? null : seat.receiveOrder
+                                )
+                              }
+                              title={`ที่นั่ง #${seat.receiveOrder} — ${seat.comp.name} (${seat.level}) ${seat.awardLabel}`}
+                              className={`flex-1 min-w-[54px] rounded-xl border-2 p-1.5 text-center transition cursor-pointer ${styleCls} ${
+                                isSelected ? 'ring-2 ring-amber-500 ring-offset-1 shadow-sm' : 'hover:shadow-xs'
+                              }`}
+                            >
+                              <div className="text-sm font-black tabular-nums leading-tight">
+                                {seat.receiveOrder}
+                              </div>
+                              <div className="text-[9px] font-bold truncate leading-tight mt-0.5">
+                                {seat.awardLabel.replace('รองชนะเลิศอันดับ ', 'รอง ')}
+                              </div>
+                              <div className="text-[8.5px] opacity-75 truncate leading-tight">
+                                {seat.hasWinner ? seat.schoolName || seat.level : seat.level}
+                              </div>
+                            </button>
+                          );
+                        }
+                      }
+                      return (
+                        <div key={`${periodNum}-${r.rowLabel}`} className="flex items-stretch gap-2">
+                          <div className="w-16 shrink-0 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-[11px] font-extrabold text-slate-700">
+                            {r.rowLabel}
+                          </div>
+                          <div className="flex-1 flex items-stretch gap-1.5">{rowCells}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          };
+
+          return (
+            <div className="fixed inset-0 z-[60] bg-slate-900/65 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5">
+              <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-7xl max-h-[92vh] flex flex-col overflow-hidden">
+                {/* Header */}
+                <div className="px-5 py-4 border-b border-slate-200 bg-gradient-to-r from-amber-50 via-emerald-50/40 to-white flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                      <LayoutGrid className="w-5 h-5 text-emerald-600 shrink-0" />
+                      <span>ผังที่นั่งรับโล่รางวัล &amp; พิมพ์ป้ายเลขติดเก้าอี้ (4 ป้าย/แผ่น A4 แนวนอน)</span>
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      จัดเรียงที่นั่งตามลำดับเข้ารับโล่ทั้ง {totalReservedCount} ลำดับ พร้อมพิมพ์ป้ายตัวเลขขนาดใหญ่แบบแนวนอน (ไม่แสดงชื่อผู้รับ/โรงเรียน)
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handlePrintTrophySeatingChart(
+                          periodFiltered,
+                          safePerRow,
+                          trophySeatingHasAisle,
+                          trophySeatingSerpentine,
+                          trophySeatingPeriod
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2 text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>พิมพ์ผังที่นั่ง (A4 แนวนอน)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintTrophyChairLabels(labelFiltered)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 text-xs font-bold shadow-xs cursor-pointer"
+                    >
+                      <Tag className="w-4 h-4" />
+                      <span>
+                        พิมพ์ป้ายติดเก้าอี้ ({labelFiltered.length} ป้าย / {labelPagesCount} แผ่น A4 แนวนอน)
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTrophySeatingModalOpen(false)}
+                      className="inline-flex items-center justify-center w-9 h-9 rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-slate-800 hover:bg-slate-50 cursor-pointer"
+                      aria-label="ปิดหน้าต่าง"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Controls */}
+                <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/80 space-y-2.5 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">เก้าอี้ต่อแถว (เลือกหรือพิมพ์เอง)</label>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          value={[4, 5, 6, 8, 10, 12, 14, 15, 16, 20].includes(safePerRow) ? String(safePerRow) : 'custom'}
+                          onChange={(e) => {
+                            if (e.target.value !== 'custom') setTrophySeatingPerRow(Number(e.target.value));
+                          }}
+                          className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 font-bold outline-none focus:border-emerald-500 flex-1"
+                        >
+                          {[4, 5, 6, 8, 10, 12, 14, 15, 16, 20].map((n) => (
+                            <option key={n} value={n}>{n} ที่นั่ง</option>
+                          ))}
+                          {![4, 5, 6, 8, 10, 12, 14, 15, 16, 20].includes(safePerRow) && (
+                            <option value="custom">กำหนดเอง</option>
+                          )}
+                        </select>
+                        <input
+                          type="number"
+                          min={2}
+                          max={30}
+                          value={trophySeatingPerRow}
+                          onChange={(e) => {
+                            const v = parseInt(e.target.value, 10);
+                            if (Number.isFinite(v)) setTrophySeatingPerRow(Math.max(2, Math.min(30, v)));
+                          }}
+                          className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums outline-none focus:border-emerald-500"
+                          title="ระบุจำนวนเก้าอี้ต่อแถว (2-30)"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">ช่วงพิธีมอบโล่</label>
+                      <select
+                        value={trophySeatingPeriod}
+                        onChange={(e) => setTrophySeatingPeriod(e.target.value as 'all' | '1' | '2')}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-bold outline-none focus:border-emerald-500"
+                      >
+                        <option value="all">ทั้งหมด (1–{totalReservedCount})</option>
+                        <option value="1">เฉพาะช่วงที่ 1 (1–15)</option>
+                        <option value="2">เฉพาะช่วงที่ 2 (16–{totalReservedCount})</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-slate-600 mb-1">ช่วงเลขป้ายติดเก้าอี้ที่จะพิมพ์</label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalReservedCount}
+                          value={trophySeatingRangeFrom}
+                          onChange={(e) => setTrophySeatingRangeFrom(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums outline-none focus:border-emerald-500"
+                          placeholder="1"
+                        />
+                        <span className="text-slate-400 font-bold">–</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalReservedCount}
+                          value={trophySeatingRangeTo || String(totalReservedCount)}
+                          onChange={(e) => setTrophySeatingRangeTo(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center font-bold tabular-nums outline-none focus:border-emerald-500"
+                          placeholder={String(totalReservedCount)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-1.5">
+                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={trophySeatingHasAisle}
+                          onChange={(e) => setTrophySeatingHasAisle(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-600"
+                        />
+                        <span>เว้นทางเดินตรงกลาง</span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={trophySeatingSerpentine}
+                          onChange={(e) => setTrophySeatingSerpentine(e.target.checked)}
+                          className="rounded border-slate-300 text-emerald-600"
+                        />
+                        <span>เรียงเลขสลับฟันปลา (เดินขึ้นเวที)</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Legend */}
+                  <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-semibold text-slate-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3 h-3 rounded border-2 border-emerald-500 bg-emerald-50" />
+                      <span>มอบโล่แล้ว ({receivedCnt})</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3 h-3 rounded border-2 border-sky-500 bg-sky-50" />
+                      <span>รายงานตัวแล้ว ({checkedInCnt})</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3 h-3 rounded border-2 border-amber-400 bg-amber-50" />
+                      <span>มีผู้ได้รับรางวัล ({readyCnt})</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="w-3 h-3 rounded border-2 border-slate-300 bg-white" />
+                      <span>สงวนที่นั่งรอผล ({waitingCnt})</span>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Selected seat detail bar */}
+                {activeSeatObj && (
+                  <div className="px-5 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center justify-center rounded-lg bg-amber-600 text-white font-black px-2.5 py-1 tabular-nums">
+                        ที่นั่ง #{activeSeatObj.receiveOrder}
+                      </span>
+                      <span className="font-bold text-slate-900">
+                        {activeSeatObj.comp.name} ({activeSeatObj.level})
+                      </span>
+                      <span className="rounded-full bg-white border border-amber-300 text-amber-900 font-bold px-2.5 py-0.5">
+                        {activeSeatObj.awardLabel}
+                      </span>
+                      <span className="text-slate-700 font-semibold">
+                        {activeSeatObj.hasWinner
+                          ? `${activeSeatObj.schoolName} — ${activeSeatObj.studentNames}`
+                          : 'รอผลการแข่งขัน (สงวนที่นั่งล่วงหน้า)'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePrintTrophyChairLabels([activeSeatObj])}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 font-bold cursor-pointer"
+                    >
+                      <Tag className="w-3.5 h-3.5" />
+                      <span>พิมพ์เฉพาะป้าย #{activeSeatObj.receiveOrder}</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Seat Grid Preview */}
+                <div className="p-4 sm:p-5 overflow-y-auto space-y-5 flex-1 bg-slate-50/40">
+                  <div className="rounded-xl bg-gradient-to-r from-amber-900 via-amber-700 to-amber-900 text-white text-center font-extrabold text-xs sm:text-sm py-2.5 shadow-sm tracking-wide">
+                    ★ เวทีพิธีมอบโล่รางวัล (หันหน้าเข้าหาเวที) ★
+                  </div>
+                  {renderPeriodGrid(
+                    1,
+                    'ช่วงที่ ๑ : รางวัลชนะเลิศ ๕ กิจกรรม (โล่รางวัลประทานสมเด็จพระสังฆราชฯ)',
+                    'bg-amber-900'
+                  )}
+                  {renderPeriodGrid(
+                    2,
+                    'ช่วงที่ 2 : รางวัลลำดับที่ 2–5 และกิจกรรมอื่น ๆ',
+                    'bg-slate-800'
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Modern Pop-up Modal for Role Login */}
       {loginModalOpen && (
         <div
-          onClick={closeLoginModal}
+          onPointerDown={(e) => {
+            loginBackdropDownOnSelfRef.current = e.target === e.currentTarget;
+          }}
+          onMouseDown={(e) => {
+            loginBackdropDownOnSelfRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            const shouldClose = loginBackdropDownOnSelfRef.current && e.target === e.currentTarget;
+            loginBackdropDownOnSelfRef.current = false;
+            if (shouldClose) closeLoginModal();
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-fadeIn"
         >
           <div

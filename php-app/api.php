@@ -1915,6 +1915,7 @@ switch ($action) {
                     }
                 }
                 persistDbOrFail($db);
+                touchPhpJudgePresence($matchedId);
                 session_regenerate_id(true);
                 $_SESSION['auth'] = [
                     'role' => 'judge',
@@ -2061,6 +2062,7 @@ switch ($action) {
             }
         }
         persistDbOrFail($db);
+        touchPhpJudgePresence($jId);
         session_regenerate_id(true);
         $_SESSION['auth'] = [
             'role' => 'judge',
@@ -2142,12 +2144,18 @@ switch ($action) {
         $prevRole = (string)($prevAuth['role'] ?? 'guest');
         $prevJudge = null;
         if ($prevRole === 'judge' && !empty($prevAuth['judgeId'])) {
-            foreach (($db['judges'] ?? []) as $jdg) {
-                if (($jdg['id'] ?? '') === $prevAuth['judgeId']) {
+            $prevJudgeId = (string)$prevAuth['judgeId'];
+            foreach ($db['judges'] as $jIdx => $jdg) {
+                if ((string)($jdg['id'] ?? '') === $prevJudgeId) {
                     $prevJudge = $jdg;
+                    if (!empty($db['judges'][$jIdx]['lastSeenAt'])) {
+                        $db['judges'][$jIdx]['lastSeenAt'] = '';
+                        persistDbKeepPublicCache($db);
+                    }
                     break;
                 }
             }
+            clearPhpJudgePresence($prevJudgeId);
         }
         $prevActor = resolvePhpDharmaActor($prevAuth, $prevJudge);
         releasePhpDharmaClaimsByActor($prevActor['actorId']);
@@ -5139,6 +5147,17 @@ switch ($action) {
         foreach (($db['registrars'] ?? []) as $r) {
             if (!empty($r['id']) && !empty($r['passwordHash'])) $prevRegistrarHashes[(string)$r['id']] = (string)$r['passwordHash'];
         }
+        $prevJudgeActivity = [];
+        foreach (($db['judges'] ?? []) as $j) {
+            if (!empty($j['id'])) {
+                $prevJudgeActivity[(string)$j['id']] = [
+                    'lastLoginAt' => (string)($j['lastLoginAt'] ?? ''),
+                    'lastLoginMethod' => (string)($j['lastLoginMethod'] ?? ''),
+                    'loginCount' => (int)($j['loginCount'] ?? 0),
+                    'lastSeenAt' => (string)($j['lastSeenAt'] ?? ''),
+                ];
+            }
+        }
 
         $hashes = is_array($rawBackup['accountHashes'] ?? null) ? $rawBackup['accountHashes'] : [];
         $schoolHashMap = is_array($hashes['schools'] ?? null) ? $hashes['schools'] : [];
@@ -5191,7 +5210,35 @@ switch ($action) {
                     : ($prevJudgeQrTokens[$id] ?? generateJudgeQrToken());
                 $rawRestoredPhone = trim((string)($j['phone'] ?? ''));
                 $restoredPhone = function_exists('mb_substr') ? mb_substr($rawRestoredPhone, 0, 30, 'UTF-8') : substr($rawRestoredPhone, 0, 30);
-                $nextJudges[] = [
+                $prevAct = $prevJudgeActivity[$id] ?? ['lastLoginAt' => '', 'lastLoginMethod' => '', 'loginCount' => 0, 'lastSeenAt' => ''];
+                $backupLoginAt = trim((string)($j['lastLoginAt'] ?? ''));
+                $prevLoginAt = trim((string)($prevAct['lastLoginAt'] ?? ''));
+                $backupTs = $backupLoginAt !== '' ? @strtotime($backupLoginAt) : false;
+                $prevTs = $prevLoginAt !== '' ? @strtotime($prevLoginAt) : false;
+                $mergedLoginAt = '';
+                $mergedLoginMethod = '';
+                if ($prevTs !== false && ($backupTs === false || $prevTs >= $backupTs)) {
+                    $mergedLoginAt = $prevLoginAt;
+                    $mergedLoginMethod = (string)($prevAct['lastLoginMethod'] ?? '');
+                } elseif ($backupTs !== false || $backupLoginAt !== '') {
+                    $mergedLoginAt = $backupLoginAt;
+                    $candMethod = trim((string)($j['lastLoginMethod'] ?? ''));
+                    $mergedLoginMethod = ($candMethod === 'qr' || $candMethod === 'password')
+                        ? $candMethod
+                        : (string)($prevAct['lastLoginMethod'] ?? '');
+                } elseif ($prevLoginAt !== '') {
+                    $mergedLoginAt = $prevLoginAt;
+                    $mergedLoginMethod = (string)($prevAct['lastLoginMethod'] ?? '');
+                }
+                $mergedLoginCount = max(max(0, (int)($j['loginCount'] ?? 0)), max(0, (int)($prevAct['loginCount'] ?? 0)));
+                $backupSeenAt = trim((string)($j['lastSeenAt'] ?? ''));
+                $prevSeenAt = trim((string)($prevAct['lastSeenAt'] ?? ''));
+                $backupSeenTs = $backupSeenAt !== '' ? @strtotime($backupSeenAt) : false;
+                $prevSeenTs = $prevSeenAt !== '' ? @strtotime($prevSeenAt) : false;
+                $mergedSeenAt = ($prevSeenTs !== false && ($backupSeenTs === false || $prevSeenTs >= $backupSeenTs))
+                    ? $prevSeenAt
+                    : ($backupSeenAt !== '' ? $backupSeenAt : $prevSeenAt);
+                $judgeRecord = [
                     'id' => $id,
                     'username' => $uname,
                     'passwordHash' => $passHash,
@@ -5205,6 +5252,17 @@ switch ($action) {
                     'qrToken' => $qrToken,
                     'pinHash' => $pinHash,
                 ];
+                if ($mergedLoginAt !== '') $judgeRecord['lastLoginAt'] = $mergedLoginAt;
+                if ($mergedLoginMethod !== '') $judgeRecord['lastLoginMethod'] = $mergedLoginMethod;
+                if ($mergedLoginCount > 0) $judgeRecord['loginCount'] = $mergedLoginCount;
+                if ($mergedSeenAt !== '') {
+                    $judgeRecord['lastSeenAt'] = $mergedSeenAt;
+                    $mergedSeenTs = @strtotime($mergedSeenAt);
+                    if ($mergedSeenTs !== false && (time() - $mergedSeenTs) <= 300) {
+                        touchPhpJudgePresence($id, $mergedSeenTs);
+                    }
+                }
+                $nextJudges[] = $judgeRecord;
             }
         }
 
@@ -5538,6 +5596,9 @@ switch ($action) {
         $countVisit = !empty($body['countVisit']);
         $today = getPhpBangkokDateString();
         $onlineCount = syncPhpVisitorHeartbeat($visitorId);
+        if (($_SESSION['auth']['role'] ?? '') === 'judge' && !empty($_SESSION['auth']['judgeId'])) {
+            touchPhpJudgePresence((string)$_SESSION['auth']['judgeId']);
+        }
 
         ensureStorageDirs();
         $lockPath = DATA_DIR . DIRECTORY_SEPARATOR . 'visitor_stats.lock';

@@ -319,6 +319,111 @@ function getPhpVisitorClientStats(array $db): array
     ];
 }
 
+function getPhpJudgeActiveMap(): array
+{
+    ensureStorageDirs();
+    $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'judge_active.json';
+    if (!is_file($filePath)) {
+        return [];
+    }
+    $fp = @fopen($filePath, 'r');
+    if (!$fp) {
+        return [];
+    }
+    flock($fp, LOCK_SH);
+    $raw = stream_get_contents($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    $decoded = json_decode((string)$raw, true);
+    if (!is_array($decoded)) {
+        return [];
+    }
+    $now = time();
+    $ttl = 300; // 5 minutes
+    $out = [];
+    foreach ($decoded as $jid => $ts) {
+        $key = (string)$jid;
+        if ($key !== '' && is_numeric($ts) && ($now - (int)$ts) <= $ttl) {
+            $out[$key] = (int)$ts;
+        }
+    }
+    return $out;
+}
+
+function touchPhpJudgePresence(?string $judgeId, ?int $timestamp = null): void
+{
+    $jid = trim((string)($judgeId ?? ''));
+    if ($jid === '') {
+        return;
+    }
+    $now = time();
+    $ttl = 300; // 5 minutes
+    $ts = $timestamp !== null ? $timestamp : $now;
+    if (($now - $ts) > $ttl) {
+        return;
+    }
+    ensureStorageDirs();
+    $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'judge_active.json';
+    $fp = @fopen($filePath, 'c+');
+    if (!$fp) {
+        return;
+    }
+    flock($fp, LOCK_EX);
+    $raw = stream_get_contents($fp);
+    $decoded = json_decode((string)$raw, true);
+    $active = is_array($decoded) ? $decoded : [];
+    foreach ($active as $k => $v) {
+        if (!is_numeric($v) || ($now - (int)$v) > $ttl) {
+            unset($active[$k]);
+        }
+    }
+    $prev = isset($active[$jid]) && is_numeric($active[$jid]) ? (int)$active[$jid] : 0;
+    if ($ts >= $prev) {
+        $active[$jid] = $ts;
+    }
+    rewind($fp);
+    ftruncate($fp, 0);
+    fwrite($fp, json_encode($active, JSON_UNESCAPED_UNICODE));
+    fflush($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+}
+
+function clearPhpJudgePresence(?string $judgeId): void
+{
+    $jid = trim((string)($judgeId ?? ''));
+    if ($jid === '') {
+        return;
+    }
+    ensureStorageDirs();
+    $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'judge_active.json';
+    if (!is_file($filePath)) {
+        return;
+    }
+    $fp = @fopen($filePath, 'c+');
+    if (!$fp) {
+        return;
+    }
+    flock($fp, LOCK_EX);
+    $raw = stream_get_contents($fp);
+    $decoded = json_decode((string)$raw, true);
+    $active = is_array($decoded) ? $decoded : [];
+    $now = time();
+    $ttl = 300; // 5 minutes
+    unset($active[$jid]);
+    foreach ($active as $k => $v) {
+        if (!is_numeric($v) || ($now - (int)$v) > $ttl) {
+            unset($active[$k]);
+        }
+    }
+    rewind($fp);
+    ftruncate($fp, 0);
+    fwrite($fp, json_encode($active, JSON_UNESCAPED_UNICODE));
+    fflush($fp);
+    flock($fp, LOCK_UN);
+    fclose($fp);
+}
+
 function getDefaultNewsTicker(): array
 {
     return [
@@ -1954,7 +2059,7 @@ function sanitizeSchoolForClient(array $school, bool $isAdmin): array
     return $out;
 }
 
-function sanitizeJudgeForClient(array $judge, string $role, ?string $currentJudgeId): array
+function sanitizeJudgeForClient(array $judge, string $role, ?string $currentJudgeId, ?array $activeMap = null): array
 {
     $id = (string)($judge['id'] ?? '');
     $canViewOwnQr = ($role === 'admin' || ($role === 'judge' && $currentJudgeId === $id));
@@ -1976,8 +2081,18 @@ function sanitizeJudgeForClient(array $judge, string $role, ?string $currentJudg
     }
     $canViewActivity = ($role === 'admin' || $role === 'manager' || ($role === 'judge' && $currentJudgeId === $id));
     if ($canViewActivity) {
-        $lastSeen = (string)($judge['lastSeenAt'] ?? ($judge['lastLoginAt'] ?? ''));
-        $seenTs = $lastSeen !== '' ? @strtotime($lastSeen) : false;
+        $activeTs = ($activeMap !== null && isset($activeMap[$id]) && is_numeric($activeMap[$id]))
+            ? (int)$activeMap[$id]
+            : null;
+        $storedSeen = (string)($judge['lastSeenAt'] ?? '');
+        $storedSeenTs = $storedSeen !== '' ? @strtotime($storedSeen) : false;
+        if ($activeTs !== null && ($storedSeenTs === false || $activeTs >= $storedSeenTs)) {
+            $seenTs = $activeTs;
+            $lastSeen = gmdate('c', $activeTs);
+        } else {
+            $seenTs = $storedSeenTs;
+            $lastSeen = $storedSeen;
+        }
         $out['lastLoginAt'] = (string)($judge['lastLoginAt'] ?? '');
         $out['lastLoginMethod'] = (string)($judge['lastLoginMethod'] ?? '');
         $out['loginCount'] = (int)($judge['loginCount'] ?? 0);
@@ -2045,6 +2160,9 @@ function buildClientPayload(array $db, array $auth, string $rawChatToken = ''): 
             $role = 'guest';
         } else {
             $auth['displayName'] = (string)$found['name'];
+            if (!empty($currentJudgeId)) {
+                touchPhpJudgePresence((string)$currentJudgeId);
+            }
         }
     } elseif ($role === 'manager') {
         $found = null;
@@ -2083,9 +2201,12 @@ function buildClientPayload(array $db, array $auth, string $rawChatToken = ''): 
         $schoolsOut[] = sanitizeSchoolForClient($sch, $role === 'admin');
     }
 
+    $judgeActiveMap = ($role === 'admin' || $role === 'manager' || $role === 'judge')
+        ? getPhpJudgeActiveMap()
+        : null;
     $judgesOut = [];
     foreach ($db['judges'] as $jdg) {
-        $judgesOut[] = sanitizeJudgeForClient($jdg, $role, $currentJudgeId);
+        $judgesOut[] = sanitizeJudgeForClient($jdg, $role, $currentJudgeId, $judgeActiveMap);
     }
 
     $managersOut = [];

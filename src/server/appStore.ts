@@ -1748,11 +1748,75 @@ export function createAppStoreRouter(options: {
       expiresAt: c.expiresAt,
     });
   }
+  const judgeActiveFile = path.resolve(dataDir, 'judge_active.json');
   const judgeLastSeenAt = new Map<string, number>();
   const JUDGE_ONLINE_TTL_MS = 5 * 60 * 1000;
+  let judgeActiveSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function loadJudgeActiveFile(): void {
+    try {
+      if (fs.existsSync(judgeActiveFile)) {
+        const parsed = JSON.parse(fs.readFileSync(judgeActiveFile, 'utf8'));
+        const now = Date.now();
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [jid, ts] of Object.entries(parsed as Record<string, unknown>)) {
+            const num = Number(ts);
+            if (jid && Number.isFinite(num) && now - num <= JUDGE_ONLINE_TTL_MS) {
+              judgeLastSeenAt.set(jid, num);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted judge active file
+    }
+  }
+
+  function flushJudgeActiveFile(): void {
+    if (judgeActiveSaveTimer) {
+      clearTimeout(judgeActiveSaveTimer);
+      judgeActiveSaveTimer = null;
+    }
+    try {
+      const now = Date.now();
+      const obj: Record<string, number> = {};
+      judgeLastSeenAt.forEach((ts, jid) => {
+        if (now - ts <= JUDGE_ONLINE_TTL_MS) {
+          obj[jid] = ts;
+        } else {
+          judgeLastSeenAt.delete(jid);
+        }
+      });
+      writeJsonFileAtomic(judgeActiveFile, obj);
+    } catch {
+      // ignore transient write error
+    }
+  }
+
+  function scheduleJudgeActiveSave(): void {
+    if (judgeActiveSaveTimer) return;
+    judgeActiveSaveTimer = setTimeout(() => {
+      judgeActiveSaveTimer = null;
+      flushJudgeActiveFile();
+    }, 5000);
+    if (typeof judgeActiveSaveTimer.unref === 'function') {
+      judgeActiveSaveTimer.unref();
+    }
+  }
+
+  loadJudgeActiveFile();
+
   function touchJudgePresence(judgeId: string | null | undefined): void {
     if (!judgeId) return;
     judgeLastSeenAt.set(judgeId, Date.now());
+    scheduleJudgeActiveSave();
+  }
+
+  function clearJudgePresence(judgeId: string | null | undefined): void {
+    if (!judgeId) return;
+    if (judgeLastSeenAt.delete(judgeId)) {
+      flushJudgeActiveFile();
+    }
   }
   const dharmaQuizClaims = {
     get(regId: string): DharmaQuizClaimRecord | undefined {
@@ -3424,6 +3488,9 @@ export function createAppStoreRouter(options: {
 
   router.post('/logout', (req: Request, res: Response) => {
     const prevUser = getSessionFromReq(req, false);
+    if (prevUser.role === 'judge' && prevUser.judgeId) {
+      clearJudgePresence(prevUser.judgeId);
+    }
     if (prevUser.role === 'judge' || prevUser.role === 'admin' || prevUser.role === 'manager') {
       const prevJudge = prevUser.judgeId ? appState.judges.find((j) => j.id === prevUser.judgeId) : null;
       const actor = resolveDharmaActor(prevUser, prevJudge);
@@ -4203,6 +4270,7 @@ export function createAppStoreRouter(options: {
 
     activeVisitors.set(visitorId, Date.now());
     scheduleVisitorActiveSave();
+    getSessionFromReq(req, false);
     let statsChanged = false;
     let countedNewVisit = false;
     const prev = mergeVisitorStats(appState.visitorStats);
@@ -4251,6 +4319,7 @@ export function createAppStoreRouter(options: {
   gState.__mbShutdownHook = () => {
     flushVisitorStatsSave();
     flushVisitorActiveFile();
+    flushJudgeActiveFile();
     for (const client of dharmaSseClients) {
       try {
         client.end();
@@ -7185,6 +7254,7 @@ export function createAppStoreRouter(options: {
     const prevJudgeHashById = new Map(appState.judges.map((j) => [j.id, j.passwordHash]));
     const prevJudgePinHashById = new Map(appState.judges.map((j) => [j.id, j.pinHash || '']));
     const prevJudgeQrById = new Map(appState.judges.map((j) => [j.id, j.qrToken || '']));
+    const prevJudgeById = new Map(appState.judges.map((j) => [j.id, j]));
     const prevManagerHashById = new Map(appState.managers.map((m) => [m.id, m.passwordHash]));
     const prevRegistrarHashById = new Map(appState.registrars.map((r) => [r.id, r.passwordHash]));
 
@@ -7237,6 +7307,41 @@ export function createAppStoreRouter(options: {
             const qrToken = /^[A-Za-z0-9_-]{12,128}$/.test(candidateQr)
               ? candidateQr
               : (prevJudgeQrById.get(id) || generateJudgeQrToken());
+            const prevJudge = prevJudgeById.get(id);
+            const backupLoginAt = typeof j.lastLoginAt === 'string' ? j.lastLoginAt.trim() : '';
+            const prevLoginAt = typeof prevJudge?.lastLoginAt === 'string' ? prevJudge.lastLoginAt.trim() : '';
+            const backupTs = backupLoginAt ? Date.parse(backupLoginAt) : NaN;
+            const prevTs = prevLoginAt ? Date.parse(prevLoginAt) : NaN;
+            let lastLoginAt = '';
+            let lastLoginMethod: 'password' | 'qr' | undefined = undefined;
+            if (!Number.isNaN(prevTs) && (Number.isNaN(backupTs) || prevTs >= backupTs)) {
+              lastLoginAt = prevLoginAt;
+              lastLoginMethod = prevJudge?.lastLoginMethod;
+            } else if (!Number.isNaN(backupTs) || backupLoginAt) {
+              lastLoginAt = backupLoginAt;
+              lastLoginMethod =
+                j.lastLoginMethod === 'qr' || j.lastLoginMethod === 'password'
+                  ? j.lastLoginMethod
+                  : prevJudge?.lastLoginMethod;
+            } else if (prevLoginAt) {
+              lastLoginAt = prevLoginAt;
+              lastLoginMethod = prevJudge?.lastLoginMethod;
+            }
+            const backupCount = Number(j.loginCount);
+            const prevCount = Number(prevJudge?.loginCount);
+            const loginCount = Math.max(
+              Number.isFinite(backupCount) && backupCount >= 0 ? Math.floor(backupCount) : 0,
+              Number.isFinite(prevCount) && prevCount >= 0 ? Math.floor(prevCount) : 0
+            );
+            const backupSeenAt = typeof j.lastSeenAt === 'string' ? j.lastSeenAt.trim() : '';
+            const backupSeenMs = backupSeenAt ? Date.parse(backupSeenAt) : NaN;
+            if (!Number.isNaN(backupSeenMs) && Date.now() - backupSeenMs <= JUDGE_ONLINE_TTL_MS) {
+              const curSeen = judgeLastSeenAt.get(id) || 0;
+              if (backupSeenMs > curSeen) {
+                judgeLastSeenAt.set(id, backupSeenMs);
+                scheduleJudgeActiveSave();
+              }
+            }
             return {
               id,
               username: String(j.username || '').trim(),
@@ -7250,6 +7355,9 @@ export function createAppStoreRouter(options: {
               schoolId: String(j.schoolId || '').trim(),
               qrToken,
               pinHash,
+              ...(lastLoginAt ? { lastLoginAt } : {}),
+              ...(lastLoginMethod ? { lastLoginMethod } : {}),
+              ...(loginCount > 0 ? { loginCount } : {}),
             };
           })
       : appState.judges;
