@@ -445,7 +445,7 @@ function startServer() {
       }
 
       res.vary('Accept-Encoding');
-      const compressed = zlib.gzipSync(buf, { level: 6 });
+      const compressed = zlib.gzipSync(buf, { level: 1 });
       res.setHeader('Content-Encoding', 'gzip');
       res.setHeader('Content-Length', String(compressed.length));
       res.end(compressed);

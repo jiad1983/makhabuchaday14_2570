@@ -16307,8 +16307,9 @@
   }
 
   let lastAdminPollAt = 0;
+  let adminPollInFlight = false;
   async function pollAdminNotifications() {
-    if (!state.authSession) return;
+    if (!state.authSession || adminPollInFlight) return;
     const isAdminPoll = state.authSession.role === 'admin';
     const isSchoolOrManagerPoll = state.authSession.role === 'school' || state.authSession.role === 'manager';
     const curJdg = state.authSession.role === 'judge' ? getCurrentJudge() : null;
@@ -16318,6 +16319,7 @@
     const now = Date.now();
     if (now - lastAdminPollAt < 4000) return;
     lastAdminPollAt = now;
+    adminPollInFlight = true;
     try {
       const fetchHeaders = {};
       const chatTok = getOrCreateSupportChatToken();
@@ -16339,15 +16341,29 @@
       }
     } catch (_err) {
       // ignore transient network errors
+    } finally {
+      adminPollInFlight = false;
     }
   }
-  setInterval(function () { void pollAdminNotifications(); }, 12000);
-  setInterval(function () { void pollDharmaLiveSync(false); }, 3000);
+  (function scheduleAdminPoll() {
+    setTimeout(function () {
+      void pollAdminNotifications();
+      scheduleAdminPoll();
+    }, 15000 + Math.floor(Math.random() * 5000));
+  })();
+  (function scheduleDharmaPoll() {
+    setTimeout(function () {
+      if (document.visibilityState === 'visible') {
+        void pollDharmaLiveSync(false);
+      }
+      scheduleDharmaPoll();
+    }, 7000 + Math.floor(Math.random() * 3000));
+  })();
   setInterval(function () {
     if (state.supportChatOpen && document.visibilityState === 'visible') {
       void refreshSupportChat({ markRead: true, preserveFocus: true });
     }
-  }, 5000);
+  }, 6000);
   setInterval(function () {
     if (!isDharmaLiveEligible() || document.visibilityState !== 'visible') return;
     const activeIds = Object.keys(state.activeLocalDharmaClaims || {});

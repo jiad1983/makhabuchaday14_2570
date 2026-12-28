@@ -280,11 +280,49 @@ function syncPhpVisitorHeartbeat(?string $visitorId = null): int
 {
     ensureStorageDirs();
     $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'visitor_active.json';
-    $fp = @fopen($filePath, 'c+');
     $now = time();
     $ttl = 300; // 5 minutes
+    $validVisitor = ($visitorId !== null && preg_match('/^[A-Za-z0-9_-]{8,80}$/', $visitorId));
+
+    // Fast read path (LOCK_SH) when reading count or when visitor was written within the last 30s
+    if (is_file($filePath)) {
+        $rfp = @fopen($filePath, 'r');
+        if ($rfp) {
+            flock($rfp, LOCK_SH);
+            $raw = stream_get_contents($rfp);
+            flock($rfp, LOCK_UN);
+            fclose($rfp);
+            $decoded = json_decode((string)$raw, true);
+            if (is_array($decoded)) {
+                $aliveCount = 0;
+                $hasFreshVisitor = false;
+                $hasExpired = false;
+                foreach ($decoded as $vid => $ts) {
+                    if (!is_numeric($ts) || ($now - (int)$ts) > $ttl) {
+                        $hasExpired = true;
+                    } else {
+                        $aliveCount++;
+                        if ($validVisitor && (string)$vid === $visitorId && ($now - (int)$ts) < 30) {
+                            $hasFreshVisitor = true;
+                        }
+                    }
+                }
+                if (!$validVisitor || $hasFreshVisitor) {
+                    if (!$hasExpired || !$validVisitor) {
+                        return $aliveCount;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!$validVisitor) {
+        return 0;
+    }
+
+    $fp = @fopen($filePath, 'c+');
     if (!$fp) {
-        return $visitorId !== null ? 1 : 0;
+        return 1;
     }
     flock($fp, LOCK_EX);
     $raw = stream_get_contents($fp);
@@ -295,9 +333,7 @@ function syncPhpVisitorHeartbeat(?string $visitorId = null): int
             unset($active[$vid]);
         }
     }
-    if ($visitorId !== null && preg_match('/^[A-Za-z0-9_-]{8,80}$/', $visitorId)) {
-        $active[$visitorId] = $now;
-    }
+    $active[$visitorId] = $now;
     rewind($fp);
     ftruncate($fp, 0);
     fwrite($fp, json_encode($active, JSON_UNESCAPED_UNICODE));
@@ -364,6 +400,24 @@ function touchPhpJudgePresence(?string $judgeId, ?int $timestamp = null): void
     }
     ensureStorageDirs();
     $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'judge_active.json';
+
+    // Fast read path: skip LOCK_EX rewrite if judge timestamp was already updated within the last 30s
+    if ($timestamp === null && is_file($filePath)) {
+        $rfp = @fopen($filePath, 'r');
+        if ($rfp) {
+            flock($rfp, LOCK_SH);
+            $rawRead = stream_get_contents($rfp);
+            flock($rfp, LOCK_UN);
+            fclose($rfp);
+            $decodedRead = json_decode((string)$rawRead, true);
+            if (is_array($decodedRead) && isset($decodedRead[$jid]) && is_numeric($decodedRead[$jid])) {
+                if (($now - (int)$decodedRead[$jid]) < 30) {
+                    return;
+                }
+            }
+        }
+    }
+
     $fp = @fopen($filePath, 'c+');
     if (!$fp) {
         return;
@@ -1513,7 +1567,7 @@ function getPhpPdoConnection(): ?PDO
     $options = [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_TIMEOUT => 5,
+        PDO::ATTR_TIMEOUT => 15,
     ];
 
     $dbConfigFile = DATA_DIR . DIRECTORY_SEPARATOR . 'db_config.php';
@@ -1554,8 +1608,10 @@ function getPhpPdoConnection(): ?PDO
         if ($driver === 'sqlite') {
             $conn->exec('PRAGMA journal_mode = WAL;');
             $conn->exec('PRAGMA synchronous = NORMAL;');
-            $conn->exec('PRAGMA busy_timeout = 5000;');
+            $conn->exec('PRAGMA busy_timeout = 15000;');
             $conn->exec('PRAGMA temp_store = MEMORY;');
+            $conn->exec('PRAGMA cache_size = -16000;');
+            $conn->exec('PRAGMA mmap_size = 33554432;');
             $conn->exec(
                 'CREATE TABLE IF NOT EXISTS kv_domains (
                     domain_key TEXT PRIMARY KEY,

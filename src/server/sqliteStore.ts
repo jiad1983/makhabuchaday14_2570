@@ -69,9 +69,10 @@ function tryOpenNodeSqlite(dbFile: string): SqliteDatabaseLike | null {
     db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      PRAGMA busy_timeout = 5000;
+      PRAGMA busy_timeout = 15000;
       PRAGMA temp_store = MEMORY;
-      PRAGMA cache_size = -8000;
+      PRAGMA cache_size = -32000;
+      PRAGMA mmap_size = 67108864;
       CREATE TABLE IF NOT EXISTS kv_domains (
         domain_key TEXT PRIMARY KEY,
         json_value TEXT NOT NULL,

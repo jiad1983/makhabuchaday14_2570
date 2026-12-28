@@ -4724,11 +4724,32 @@ export default function App() {
     }
     let cancelled = false;
     let lastSyncAt = 0;
+    let inFlight = false;
+    let nextTimer: number | null = null;
+
+    const getPollDelay = () => {
+      const base = isAdminPoll ? 12000 : 18000;
+      const jitter = Math.floor(Math.random() * (isAdminPoll ? 4000 : 6000));
+      return base + jitter;
+    };
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      if (nextTimer !== null) window.clearTimeout(nextTimer);
+      nextTimer = window.setTimeout(() => {
+        if (document.visibilityState === 'visible') {
+          void syncAdminState();
+        }
+        scheduleNext();
+      }, getPollDelay());
+    };
 
     const syncAdminState = async () => {
+      if (inFlight || cancelled) return;
       const now = Date.now();
       if (now - lastSyncAt < 4000) return;
       lastSyncAt = now;
+      inFlight = true;
       try {
         const headers: Record<string, string> = {};
         const chatTok = getOrCreateSupportChatToken();
@@ -4751,14 +4772,12 @@ export default function App() {
         }
       } catch {
         // ignore transient network errors during background poll
+      } finally {
+        inFlight = false;
       }
     };
 
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void syncAdminState();
-      }
-    }, 12000);
+    scheduleNext();
 
     const handleFocusOrVis = () => {
       if (document.visibilityState === 'visible') {
@@ -4770,7 +4789,7 @@ export default function App() {
     document.addEventListener('visibilitychange', handleFocusOrVis);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (nextTimer !== null) window.clearTimeout(nextTimer);
       window.removeEventListener('focus', handleFocusOrVis);
       document.removeEventListener('visibilitychange', handleFocusOrVis);
     };
@@ -5558,7 +5577,9 @@ export default function App() {
 
     let es: EventSource | null = null;
     let closed = false;
+    let sseConnected = false;
     let reconnectTimer: number | null = null;
+    let fallbackPollTimer: number | null = null;
 
     const connectSse = () => {
       if (closed || typeof EventSource === 'undefined') return;
@@ -5573,12 +5594,14 @@ export default function App() {
       try {
         es = new EventSource(streamUrl, { withCredentials: true });
         es.onopen = () => {
+          sseConnected = true;
           if (!closed) setDharmaLiveConnected(true);
         };
         es.addEventListener('dharma-sync', (ev: MessageEvent) => {
           if (closed) return;
           try {
             const parsed = JSON.parse(String(ev.data || '{}'));
+            sseConnected = true;
             setDharmaLiveConnected(true);
             applyDharmaLivePayload(parsed);
           } catch {
@@ -5587,30 +5610,40 @@ export default function App() {
         });
         es.onerror = () => {
           if (closed) return;
+          sseConnected = false;
           setDharmaLiveConnected(false);
           if (es) {
             es.close();
             es = null;
           }
           if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-          reconnectTimer = window.setTimeout(connectSse, 4000);
+          const backoffMs = 5000 + Math.floor(Math.random() * 5000);
+          reconnectTimer = window.setTimeout(connectSse, backoffMs);
         };
       } catch {
+        sseConnected = false;
         setDharmaLiveConnected(false);
       }
     };
 
+    const scheduleFallbackPoll = () => {
+      if (closed) return;
+      if (fallbackPollTimer !== null) window.clearTimeout(fallbackPollTimer);
+      const delay = 18000 + Math.floor(Math.random() * 6000);
+      fallbackPollTimer = window.setTimeout(() => {
+        if (!closed && !sseConnected && document.visibilityState === 'visible') {
+          void refreshDharmaLiveStatus();
+        }
+        scheduleFallbackPoll();
+      }, delay);
+    };
+
     connectSse();
     void refreshDharmaLiveStatus();
-
-    const fallbackPollTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void refreshDharmaLiveStatus();
-      }
-    }, 15000);
+    scheduleFallbackPoll();
 
     const handleVis = () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' && !sseConnected) {
         void refreshDharmaLiveStatus();
       }
     };
@@ -5619,9 +5652,10 @@ export default function App() {
 
     return () => {
       closed = true;
+      sseConnected = false;
       setDharmaLiveConnected(false);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-      window.clearInterval(fallbackPollTimer);
+      if (fallbackPollTimer !== null) window.clearTimeout(fallbackPollTimer);
       document.removeEventListener('visibilitychange', handleVis);
       window.removeEventListener('focus', handleVis);
       if (es) es.close();
@@ -5885,8 +5919,11 @@ export default function App() {
       return generated;
     };
     const visitorId = getOrCreateVisitorId();
+    let visitorInFlight = false;
+    let visitorTimer: number | null = null;
     const syncVisitor = async (shouldCheckDailyCount: boolean) => {
-      if (cancelled) return;
+      if (cancelled || visitorInFlight) return;
+      visitorInFlight = true;
       const todayStr = getBangkokToday();
       let countVisit = false;
       if (shouldCheckDailyCount) {
@@ -5916,14 +5953,23 @@ export default function App() {
         }
       } catch {
         // ignore transient errors for background visitor stats
+      } finally {
+        visitorInFlight = false;
       }
     };
+    const scheduleVisitorTick = () => {
+      if (cancelled) return;
+      if (visitorTimer !== null) window.clearTimeout(visitorTimer);
+      const delay = 150000 + Math.floor(Math.random() * 30000);
+      visitorTimer = window.setTimeout(() => {
+        if (!cancelled && document.visibilityState === 'visible') {
+          void syncVisitor(true);
+        }
+        scheduleVisitorTick();
+      }, delay);
+    };
     void syncVisitor(true);
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        void syncVisitor(true);
-      }
-    }, 120000);
+    scheduleVisitorTick();
     const onVis = () => {
       if (document.visibilityState === 'visible') {
         void syncVisitor(true);
@@ -5932,7 +5978,7 @@ export default function App() {
     document.addEventListener('visibilitychange', onVis);
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (visitorTimer !== null) window.clearTimeout(visitorTimer);
       document.removeEventListener('visibilitychange', onVis);
     };
   }, []);

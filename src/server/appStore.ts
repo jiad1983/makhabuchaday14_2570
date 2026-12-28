@@ -1461,7 +1461,7 @@ export function createAppStoreRouter(options: {
     legacyJsonFiles: storeFiles,
   });
 
-  const APP_PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 8000;
+  const APP_PUBLIC_BOOTSTRAP_CACHE_TTL_MS = 12000;
   let appPublicBootstrapCache: { json: Buffer; gzip: Buffer; etag: string; expiresAt: number } | null = null;
 
   function invalidateAppPublicBootstrapCache(): void {
@@ -1511,6 +1511,31 @@ export function createAppStoreRouter(options: {
     }
   }
 
+  function buildScoresDomainPayload(state: AppStoreState) {
+    return {
+      scores: state.scores,
+      scoreCriteriaDetails: state.scoreCriteriaDetails,
+      roundScores: state.roundScores,
+      roundScoreCriteriaDetails: state.roundScoreCriteriaDetails,
+      checkIns: state.checkIns,
+      trophyCheckIns: state.trophyCheckIns,
+      evalMeta: state.evalMeta,
+      absentRegs: state.absentRegs,
+      recusedJudges: state.recusedJudges,
+      tieBreakNotes: state.tieBreakNotes,
+      dharmaQuizConfigs: state.dharmaQuizConfigs,
+      dharmaQuizSheets: state.dharmaQuizSheets,
+      competitionOrders: state.competitionOrders,
+    };
+  }
+
+  function saveScoresDomain(state: AppStoreState): void {
+    backendDriver.saveDomains({
+      scores: buildScoresDomainPayload(state),
+    });
+    invalidateAppPublicBootstrapCache();
+  }
+
   function saveStore(state: AppStoreState): void {
     if (visitorStatsSaveTimer) {
       clearTimeout(visitorStatsSaveTimer);
@@ -1524,21 +1549,7 @@ export function createAppStoreRouter(options: {
       registrars: state.registrars,
       schedules: state.schedules,
       registrations: state.registrations,
-      scores: {
-        scores: state.scores,
-        scoreCriteriaDetails: state.scoreCriteriaDetails,
-        roundScores: state.roundScores,
-        roundScoreCriteriaDetails: state.roundScoreCriteriaDetails,
-        checkIns: state.checkIns,
-        trophyCheckIns: state.trophyCheckIns,
-        evalMeta: state.evalMeta,
-        absentRegs: state.absentRegs,
-        recusedJudges: state.recusedJudges,
-        tieBreakNotes: state.tieBreakNotes,
-        dharmaQuizConfigs: state.dharmaQuizConfigs,
-        dharmaQuizSheets: state.dharmaQuizSheets,
-        competitionOrders: state.competitionOrders,
-      },
+      scores: buildScoresDomainPayload(state),
       criteria: state.customCriteriaByComp,
     });
     invalidateAppPublicBootstrapCache();
@@ -3147,7 +3158,7 @@ export function createAppStoreRouter(options: {
       const etag = `W/"${crypto.createHash('sha1').update(jsonBuf).digest('hex').slice(0, 16)}"`;
       appPublicBootstrapCache = {
         json: jsonBuf,
-        gzip: zlib.gzipSync(jsonBuf, { level: 6 }),
+        gzip: zlib.gzipSync(jsonBuf, { level: 3 }),
         etag,
         expiresAt: now + APP_PUBLIC_BOOTSTRAP_CACHE_TTL_MS,
       };
@@ -4163,7 +4174,7 @@ export function createAppStoreRouter(options: {
       }
     });
 
-    saveStore(appState);
+    saveScoresDomain(appState);
     const isBatch = targetRegs.length > 1 || Boolean(batchSchoolId) || pendingOnly;
     const msg =
       status === 'checked_in'
@@ -4210,7 +4221,7 @@ export function createAppStoreRouter(options: {
 
     if (status === 'pending') {
       delete appState.trophyCheckIns[regId];
-      saveStore(appState);
+      saveScoresDomain(appState);
       res.json({
         ok: true,
         message: 'ยกเลิกการลงทะเบียนเข้ารับโล่รางวัลเรียบร้อยแล้ว',
@@ -4242,7 +4253,7 @@ export function createAppStoreRouter(options: {
       recipientName: recipientName || prev?.recipientName || undefined,
       note: note || prev?.note || undefined,
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
 
     res.json({
       ok: true,
@@ -5517,7 +5528,7 @@ export function createAppStoreRouter(options: {
       status: prevMeta?.approved ? 'completed' : 'judging',
       approved: Boolean(prevMeta?.approved),
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
     if (isDharmaQuiz) {
       broadcastDharmaSync();
     }
@@ -5704,7 +5715,7 @@ export function createAppStoreRouter(options: {
       status: prevMeta?.approved ? 'completed' : 'judging',
       approved: Boolean(prevMeta?.approved),
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
     if (targetCompId === 'comp-7') {
       broadcastDharmaSync();
     }
@@ -5793,7 +5804,7 @@ export function createAppStoreRouter(options: {
       regradedCount += 1;
     });
 
-    saveStore(appState);
+    saveScoresDomain(appState);
     broadcastDharmaSync();
     const keyCount = normalizedConfig.answerKey.filter(Boolean).length;
     res.json({
@@ -5963,7 +5974,7 @@ export function createAppStoreRouter(options: {
       approved: Boolean(prevMeta?.approved),
     };
 
-    saveStore(appState);
+    saveScoresDomain(appState);
     broadcastDharmaSync();
     res.json({
       ok: true,
@@ -6023,7 +6034,7 @@ export function createAppStoreRouter(options: {
         clearInterval(keepaliveTimer);
         dharmaSseClients.delete(res);
       }
-    }, 20000);
+    }, 30000);
     if (typeof keepaliveTimer.unref === 'function') {
       keepaliveTimer.unref();
     }
@@ -6253,7 +6264,7 @@ export function createAppStoreRouter(options: {
       judgeCompletedAt: completed ? new Date().toISOString() : undefined,
       judgeCompletedBy: completed ? judge.name : undefined,
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
     res.json({
       ok: true,
       message: completed
@@ -6409,7 +6420,7 @@ export function createAppStoreRouter(options: {
         },
       },
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
     res.json({
       ok: true,
       message: 'ยืนยันการลงคะแนนเรียบร้อยแล้ว ระบบล็อกคะแนนของท่านไว้แล้ว',
@@ -6446,7 +6457,7 @@ export function createAppStoreRouter(options: {
       ...prevMeta,
       judgeConfirmations: nextConfirmations,
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
     const jdgName = appState.judges.find((j) => j.id === judgeId)?.name || 'กรรมการ';
     res.json({
       ok: true,
@@ -6487,7 +6498,7 @@ export function createAppStoreRouter(options: {
     } else {
       delete appState.tieBreakNotes[regId];
     }
-    saveStore(appState);
+    saveScoresDomain(appState);
     res.json({
       ok: true,
       message: note ? 'บันทึกหมายเหตุการตัดสินเรียบร้อยแล้ว' : 'ลบหมายเหตุการตัดสินเรียบร้อยแล้ว',
@@ -6688,7 +6699,7 @@ export function createAppStoreRouter(options: {
       judgeCompletedAt: completed ? new Date().toISOString() : undefined,
       judgeCompletedBy: completed ? submitterLabel : undefined,
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
     res.json({
       ok: true,
       message: completed
@@ -6766,7 +6777,7 @@ export function createAppStoreRouter(options: {
       approved: Boolean(prevMeta?.approved),
       finalistLimit,
     };
-    saveStore(appState);
+    saveScoresDomain(appState);
 
     res.json({
       ok: true,
@@ -6816,7 +6827,7 @@ export function createAppStoreRouter(options: {
     } else {
       delete appState.absentRegs[regId];
     }
-    saveStore(appState);
+    saveScoresDomain(appState);
     if (reg.competitionId === 'comp-7') {
       broadcastDharmaSync();
     }

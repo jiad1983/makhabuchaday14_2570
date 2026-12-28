@@ -19,7 +19,7 @@ function sendCompressedJsonBody(int $statusCode, string $json, ?string $preGzipp
         && stripos($acceptEnc, 'gzip') !== false
         && strlen($json) >= 1024;
     if ($canGzip) {
-        $gz = ($preGzipped !== null && $preGzipped !== '') ? $preGzipped : gzencode($json, 6);
+        $gz = ($preGzipped !== null && $preGzipped !== '') ? $preGzipped : gzencode($json, 1);
         if (is_string($gz) && $gz !== '') {
             header('Vary: Accept-Encoding');
             header('Content-Encoding: gzip');
