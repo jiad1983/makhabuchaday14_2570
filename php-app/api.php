@@ -864,7 +864,7 @@ function recordPhpDailyVisitorIfNew(string $visitorId, string $todayStr): bool
     $filePath = DATA_DIR . DIRECTORY_SEPARATOR . 'visitor_daily.json';
     $fp = @fopen($filePath, 'c+');
     if (!$fp) {
-        return true;
+        return false;
     }
     flock($fp, LOCK_EX);
     $raw = stream_get_contents($fp);
@@ -5539,27 +5539,50 @@ switch ($action) {
         $today = getPhpBangkokDateString();
         $onlineCount = syncPhpVisitorHeartbeat($visitorId);
 
-        $statsChanged = false;
-        $prev = mergeVisitorStats($db['visitorStats'] ?? null);
-        if (($prev['todayDate'] ?? '') !== $today) {
-            $prev['todayDate'] = $today;
-            $prev['todayVisits'] = (int)($prev['dailyCounts'][$today] ?? 0);
-            $statsChanged = true;
+        ensureStorageDirs();
+        $lockPath = DATA_DIR . DIRECTORY_SEPARATOR . 'visitor_stats.lock';
+        $lockFp = @fopen($lockPath, 'c+');
+        if ($lockFp) {
+            flock($lockFp, LOCK_EX);
         }
-        if ($countVisit && recordPhpDailyVisitorIfNew($visitorId, $today)) {
-            $prev['totalVisits'] = (int)$prev['totalVisits'] + 1;
-            $prev['todayVisits'] = (int)$prev['todayVisits'] + 1;
-            $prev['dailyCounts'][$today] = $prev['todayVisits'];
-            ksort($prev['dailyCounts']);
-            if (count($prev['dailyCounts']) > 60) {
-                $prev['dailyCounts'] = array_slice($prev['dailyCounts'], -60, 60, true);
+
+        $saveFailed = false;
+        $prev = null;
+        try {
+            $freshDb = loadDb();
+            $statsChanged = false;
+            $prev = mergeVisitorStats($freshDb['visitorStats'] ?? null);
+            if (($prev['todayDate'] ?? '') !== $today) {
+                $prev['todayDate'] = $today;
+                $prev['todayVisits'] = (int)($prev['dailyCounts'][$today] ?? 0);
+                $statsChanged = true;
             }
-            $prev['updatedAt'] = gmdate('c');
-            $statsChanged = true;
+            if ($countVisit && recordPhpDailyVisitorIfNew($visitorId, $today)) {
+                $prev['todayVisits'] = (int)$prev['todayVisits'] + 1;
+                $prev['totalVisits'] = max((int)$prev['totalVisits'] + 1, $prev['todayVisits']);
+                $prev['dailyCounts'][$today] = $prev['todayVisits'];
+                ksort($prev['dailyCounts']);
+                if (count($prev['dailyCounts']) > 60) {
+                    $prev['dailyCounts'] = array_slice($prev['dailyCounts'], -60, 60, true);
+                }
+                $prev['updatedAt'] = gmdate('c');
+                $statsChanged = true;
+            }
+            if ($statsChanged) {
+                $freshDb['visitorStats'] = $prev;
+                if (!saveDb($freshDb)) {
+                    $saveFailed = true;
+                }
+            }
+        } finally {
+            if ($lockFp) {
+                flock($lockFp, LOCK_UN);
+                fclose($lockFp);
+            }
         }
-        if ($statsChanged) {
-            $db['visitorStats'] = $prev;
-            persistDbKeepPublicCache($db);
+
+        if ($saveFailed) {
+            jsonResponse(500, ['ok' => false, 'error' => 'ไม่สามารถบันทึกสถิติการเข้าชมลงโฟลเดอร์ data/ ได้']);
         }
 
         jsonResponse(200, [

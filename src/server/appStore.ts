@@ -620,7 +620,7 @@ function mergeVisitorStats(raw: unknown): VisitorStatsRecord {
       });
   }
   const rawTotal = Number(obj.totalVisits);
-  const totalVisits = Number.isFinite(rawTotal) && rawTotal >= 0 ? Math.floor(rawTotal) : 0;
+  const parsedTotal = Number.isFinite(rawTotal) && rawTotal >= 0 ? Math.floor(rawTotal) : 0;
   const rawTodayDate = typeof obj.todayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.todayDate)
     ? obj.todayDate
     : today;
@@ -628,6 +628,7 @@ function mergeVisitorStats(raw: unknown): VisitorStatsRecord {
   const todayVisits = rawTodayDate === today
     ? (Number.isFinite(rawTodayVisits) && rawTodayVisits >= 0 ? Math.floor(rawTodayVisits) : (dailyCounts[today] || 0))
     : (dailyCounts[today] || 0);
+  const totalVisits = Math.max(parsedTotal, todayVisits);
   return {
     totalVisits,
     todayVisits,
@@ -1504,7 +1505,7 @@ export function createAppStoreRouter(options: {
       } catch {
         // ignore transient background save error
       }
-    }, 15000);
+    }, 2000);
     if (typeof visitorStatsSaveTimer.unref === 'function') {
       visitorStatsSaveTimer.unref();
     }
@@ -1641,9 +1642,97 @@ export function createAppStoreRouter(options: {
   let appState: AppStoreState = loadStore();
 
   const VISITOR_ACTIVE_TTL_MS = 5 * 60 * 1000;
+  const visitorDailyFile = path.resolve(dataDir, 'visitor_daily.json');
+  const visitorActiveFile = path.resolve(dataDir, 'visitor_active.json');
   const activeVisitors = new Map<string, number>();
   let countedVisitDay = getBangkokDateString();
   const countedVisitIds = new Set<string>();
+  let visitorActiveSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function writeJsonFileAtomic(filePath: string, data: unknown): void {
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf8');
+    fs.renameSync(tmpPath, filePath);
+  }
+
+  function loadVisitorRuntimeFiles(): void {
+    try {
+      if (fs.existsSync(visitorDailyFile)) {
+        const parsed = JSON.parse(fs.readFileSync(visitorDailyFile, 'utf8'));
+        if (parsed && typeof parsed === 'object' && parsed.date === countedVisitDay && Array.isArray(parsed.ids)) {
+          for (const id of parsed.ids) {
+            if (typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id)) {
+              countedVisitIds.add(id);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted daily visitor file
+    }
+    try {
+      if (fs.existsSync(visitorActiveFile)) {
+        const parsed = JSON.parse(fs.readFileSync(visitorActiveFile, 'utf8'));
+        const now = Date.now();
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          for (const [vid, ts] of Object.entries(parsed as Record<string, unknown>)) {
+            const num = Number(ts);
+            if (/^[A-Za-z0-9_-]{8,80}$/.test(vid) && Number.isFinite(num) && now - num <= VISITOR_ACTIVE_TTL_MS) {
+              activeVisitors.set(vid, num);
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted active visitor file
+    }
+  }
+
+  function persistVisitorDailyFile(): void {
+    try {
+      if (countedVisitIds.size > 50000) {
+        const trimmed = Array.from(countedVisitIds).slice(-25000);
+        countedVisitIds.clear();
+        trimmed.forEach((id) => countedVisitIds.add(id));
+      }
+      writeJsonFileAtomic(visitorDailyFile, {
+        date: countedVisitDay,
+        ids: Array.from(countedVisitIds),
+      });
+    } catch {
+      // ignore transient write error
+    }
+  }
+
+  function flushVisitorActiveFile(): void {
+    if (visitorActiveSaveTimer) {
+      clearTimeout(visitorActiveSaveTimer);
+      visitorActiveSaveTimer = null;
+    }
+    try {
+      pruneActiveVisitors();
+      const obj: Record<string, number> = {};
+      activeVisitors.forEach((ts, vid) => {
+        obj[vid] = ts;
+      });
+      writeJsonFileAtomic(visitorActiveFile, obj);
+    } catch {
+      // ignore transient write error
+    }
+  }
+
+  function scheduleVisitorActiveSave(): void {
+    if (visitorActiveSaveTimer) return;
+    visitorActiveSaveTimer = setTimeout(() => {
+      visitorActiveSaveTimer = null;
+      flushVisitorActiveFile();
+    }, 10000);
+    if (typeof visitorActiveSaveTimer.unref === 'function') {
+      visitorActiveSaveTimer.unref();
+    }
+  }
+
+  loadVisitorRuntimeFiles();
 
   const DHARMA_CLAIM_TTL_MS = 90 * 1000;
   const dharmaClaimsCache = new Map<string, DharmaQuizClaimRecord>();
@@ -4109,10 +4198,13 @@ export function createAppStoreRouter(options: {
     if (countedVisitDay !== today) {
       countedVisitDay = today;
       countedVisitIds.clear();
+      persistVisitorDailyFile();
     }
 
     activeVisitors.set(visitorId, Date.now());
+    scheduleVisitorActiveSave();
     let statsChanged = false;
+    let countedNewVisit = false;
     const prev = mergeVisitorStats(appState.visitorStats);
     if (prev.todayDate !== today) {
       prev.todayDate = today;
@@ -4122,7 +4214,7 @@ export function createAppStoreRouter(options: {
 
     if (countVisit && !countedVisitIds.has(visitorId)) {
       countedVisitIds.add(visitorId);
-      prev.totalVisits += 1;
+      prev.totalVisits = Math.max(prev.totalVisits + 1, prev.todayVisits + 1);
       prev.todayVisits += 1;
       prev.dailyCounts[today] = prev.todayVisits;
       const prunedDaily: Record<string, number> = {};
@@ -4135,11 +4227,17 @@ export function createAppStoreRouter(options: {
       prev.dailyCounts = prunedDaily;
       prev.updatedAt = new Date().toISOString();
       statsChanged = true;
+      countedNewVisit = true;
+      persistVisitorDailyFile();
     }
 
     if (statsChanged) {
       appState.visitorStats = prev;
-      scheduleVisitorStatsSave();
+      if (countedNewVisit) {
+        flushVisitorStatsSave();
+      } else {
+        scheduleVisitorStatsSave();
+      }
     }
 
     res.json({
@@ -4152,6 +4250,7 @@ export function createAppStoreRouter(options: {
   const gState = globalThis as Record<string, unknown>;
   gState.__mbShutdownHook = () => {
     flushVisitorStatsSave();
+    flushVisitorActiveFile();
     for (const client of dharmaSseClients) {
       try {
         client.end();

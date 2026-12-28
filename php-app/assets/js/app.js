@@ -5210,7 +5210,7 @@
     try {
       const parsed = new Date(raw + 'T00:00:00+07:00');
       if (Number.isNaN(parsed.getTime())) return 'ประจำวันนี้';
-      return parsed.toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' });
+      return parsed.toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', year: 'numeric' });
     } catch (_e) {
       return 'ประจำวันนี้';
     }
@@ -5412,13 +5412,13 @@
                   '</span>' +
                   '<div>' +
                     '<span class="visitor-metric-label">เข้าชมวันนี้</span>' +
-                    '<div class="visitor-metric-mobile-sub">' + esc(formatVisitorTodayThai(state.visitorStats && state.visitorStats.todayDate)) + '</div>' +
+                    '<div id="homeVisDateMobile" class="visitor-metric-mobile-sub">' + esc(formatVisitorTodayThai(state.visitorStats && state.visitorStats.todayDate)) + '</div>' +
                   '</div>' +
                 '</div>' +
                 '<div class="visitor-metric-val-row">' +
                   '<strong id="homeVisToday" class="visitor-metric-num amber tabular-nums">' + Number((state.visitorStats && state.visitorStats.todayVisits) || 0).toLocaleString() + '</strong>' +
                   '<span class="visitor-metric-unit">ครั้ง</span>' +
-                  '<span class="visitor-metric-date">· ' + esc(formatVisitorTodayThai(state.visitorStats && state.visitorStats.todayDate)) + '</span>' +
+                  '<span id="homeVisDateDesktop" class="visitor-metric-date">· ' + esc(formatVisitorTodayThai(state.visitorStats && state.visitorStats.todayDate)) + '</span>' +
                 '</div>' +
               '</div>' +
               '<div class="visitor-metric-item">' +
@@ -15881,7 +15881,7 @@
         }
         return uid;
       } catch (_e) {
-        return 'v_' + Date.now().toString(36) + '_sess';
+        return 'v_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10);
       }
     }
 
@@ -15902,9 +15902,16 @@
       const tEl = document.getElementById('homeVisTotal');
       const dEl = document.getElementById('homeVisToday');
       const oEl = document.getElementById('homeVisOnline');
+      const dmEl = document.getElementById('homeVisDateMobile');
+      const ddEl = document.getElementById('homeVisDateDesktop');
       if (tEl) tEl.textContent = Number(vs.totalVisits || 0).toLocaleString();
       if (dEl) dEl.textContent = Number(vs.todayVisits || 0).toLocaleString();
       if (oEl) oEl.textContent = Number(vs.onlineCount || 0).toLocaleString();
+      if (dmEl || ddEl) {
+        const dtLabel = formatVisitorTodayThai(vs.todayDate);
+        if (dmEl) dmEl.textContent = dtLabel;
+        if (ddEl) ddEl.textContent = '· ' + dtLabel;
+      }
     }
 
     async function pingVisitor(isInitial) {
@@ -15936,9 +15943,14 @@
     void pingVisitor(true);
     setInterval(function () {
       if (document.visibilityState === 'visible') {
-        void pingVisitor(false);
+        void pingVisitor(true);
       }
     }, 120000);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') {
+        void pingVisitor(true);
+      }
+    });
   }
 
   function openForgotPasswordModal(defaultRole, prefillCode) {

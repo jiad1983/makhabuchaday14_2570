@@ -5870,12 +5870,12 @@ export default function App() {
     void syncVisitor(true);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void syncVisitor(false);
+        void syncVisitor(true);
       }
     }, 120000);
     const onVis = () => {
       if (document.visibilityState === 'visible') {
-        void syncVisitor(false);
+        void syncVisitor(true);
       }
     };
     document.addEventListener('visibilitychange', onVis);
@@ -10980,6 +10980,7 @@ export default function App() {
             if (Number.isNaN(parsed.getTime())) return 'ประจำวันนี้';
             try {
               return parsed.toLocaleDateString('th-TH', {
+                timeZone: 'Asia/Bangkok',
                 day: 'numeric',
                 month: 'short',
                 year: 'numeric'
