@@ -2706,6 +2706,132 @@ switch ($action) {
         ]);
     }
 
+    case 'save_event_config': {
+        requireRoles(['admin']);
+        $current = mergeEventConfig($db['eventConfig'] ?? null);
+        $mergedInput = array_merge($current, is_array($body) ? $body : []);
+        $merged = mergeEventConfig($mergedInput);
+        $db['eventConfig'] = $merged;
+        $syncCertYear = !empty($body['syncCertYear']);
+        if ($syncCertYear) {
+            $curCert = mergeCertNumberConfig($db['certNumberConfig'] ?? null);
+            $curCert['year'] = $merged['year'];
+            $db['certNumberConfig'] = mergeCertNumberConfig($curCert);
+        }
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => $syncCertYear
+                ? ('บันทึกการตั้งค่าประจำปี ' . $merged['year'] . ' และซิงค์ปีเลขที่เกียรติบัตรเรียบร้อยแล้ว')
+                : ('บันทึกการตั้งค่าประจำปี ' . $merged['year'] . ' เรียบร้อยแล้ว'),
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
+    case 'reset_year': {
+        requireRoles(['admin']);
+        $confirmText = trim((string)($body['confirmText'] ?? ''));
+        if ($confirmText !== 'เริ่มปีใหม่') {
+            jsonResponse(400, [
+                'ok' => false,
+                'error' => 'กรุณาพิมพ์คำยืนยัน "เริ่มปีใหม่" ให้ถูกต้องก่อนดำเนินการ',
+            ]);
+        }
+
+        $clearRegistrations = !array_key_exists('clearRegistrations', $body) || !empty($body['clearRegistrations']);
+        $clearDharmaConfigs = !empty($body['clearDharmaConfigs']);
+        $clearCertOverrides = !array_key_exists('clearCertOverrides', $body) || !empty($body['clearCertOverrides']);
+        $clearJudges = !empty($body['clearJudges']);
+        $clearAnnouncements = !empty($body['clearAnnouncements']);
+        $clearSupportThreads = !empty($body['clearSupportThreads']);
+        $clearVisitorStats = !empty($body['clearVisitorStats']);
+        $closeRegistration = !array_key_exists('closeRegistration', $body) || !empty($body['closeRegistration']);
+
+        $cleared = [
+            'registrations' => 0,
+            'judges' => 0,
+            'announcements' => 0,
+            'supportThreads' => 0,
+            'certOverrides' => 0,
+        ];
+
+        if ($clearRegistrations) {
+            $regIds = [];
+            foreach ((array)($db['registrations'] ?? []) as $regRow) {
+                if (is_array($regRow) && !empty($regRow['id'])) {
+                    $regIds[] = (string)$regRow['id'];
+                }
+            }
+            $cleared['registrations'] = count((array)($db['registrations'] ?? []));
+            $db['registrations'] = [];
+            $db['scores'] = [];
+            $db['scoreCriteriaDetails'] = [];
+            $db['roundScores'] = [];
+            $db['roundScoreCriteriaDetails'] = [];
+            $db['checkIns'] = [];
+            $db['trophyCheckIns'] = [];
+            $db['evalMeta'] = [];
+            $db['absentRegs'] = [];
+            $db['recusedJudges'] = [];
+            $db['tieBreakNotes'] = [];
+            $db['dharmaQuizSheets'] = [];
+            $db['competitionOrders'] = [];
+            if (count($regIds) > 0 && function_exists('deletePhpDharmaClaimsByRegIds')) {
+                deletePhpDharmaClaimsByRegIds($regIds);
+            }
+        }
+        if ($clearDharmaConfigs) {
+            $db['dharmaQuizConfigs'] = [];
+        }
+        if ($clearCertOverrides) {
+            $curCert = mergeCertNumberConfig($db['certNumberConfig'] ?? null);
+            $curOverrides = is_object($curCert['overrides']) ? [] : (array)$curCert['overrides'];
+            $cleared['certOverrides'] = count($curOverrides);
+            $curCert['overrides'] = new stdClass();
+            $db['certNumberConfig'] = mergeCertNumberConfig($curCert);
+        }
+        if ($clearJudges) {
+            $prevJudges = (array)($db['judges'] ?? []);
+            $cleared['judges'] = count($prevJudges);
+            foreach ($prevJudges as $pj) {
+                if (is_array($pj) && !empty($pj['id'])) {
+                    $jid = (string)$pj['id'];
+                    if (function_exists('clearPhpJudgePinFailures')) {
+                        clearPhpJudgePinFailures($jid);
+                    }
+                    if (function_exists('clearPhpJudgePresence')) {
+                        clearPhpJudgePresence($jid);
+                    }
+                }
+            }
+            $db['judges'] = [];
+        }
+        if ($clearAnnouncements) {
+            $curBoard = mergeAnnouncementBoard($db['announcementBoard'] ?? null);
+            $cleared['announcements'] = count($curBoard['items'] ?? []);
+            $curBoard['items'] = [];
+            $db['announcementBoard'] = $curBoard;
+        }
+        if ($clearSupportThreads) {
+            $cleared['supportThreads'] = count((array)($db['supportThreads'] ?? []));
+            $db['supportThreads'] = [];
+        }
+        if ($clearVisitorStats) {
+            $db['visitorStats'] = getDefaultVisitorStats();
+        }
+        if ($closeRegistration) {
+            $db['registrationOpen'] = false;
+        }
+
+        persistDbOrFail($db);
+        jsonResponse(200, [
+            'ok' => true,
+            'message' => 'รีเซ็ตข้อมูลสำหรับเริ่มปีใหม่เรียบร้อยแล้ว (ล้างทีมสมัคร ' . $cleared['registrations'] . ' ทีม' . ($clearJudges ? ', กรรมการ ' . $cleared['judges'] . ' ท่าน' : '') . ')',
+            'cleared' => $cleared,
+            'state' => buildClientPayload($db, $_SESSION['auth']),
+        ]);
+    }
+
     case 'save_admin_school': {
         requireRoles(['admin']);
         $id = isset($body['id']) && is_string($body['id']) && trim($body['id']) !== '' ? trim($body['id']) : null;
@@ -5418,6 +5544,7 @@ switch ($action) {
             'registrationOpen' => isset($rawBackup['registrationOpen']) ? (bool)$rawBackup['registrationOpen'] : (bool)($db['registrationOpen'] ?? true),
             'newsTicker' => isset($rawBackup['newsTicker']) ? mergeNewsTicker($rawBackup['newsTicker']) : ($db['newsTicker'] ?? getDefaultNewsTicker()),
             'announcementBoard' => $nextAnnouncementBoard,
+            'eventConfig' => isset($rawBackup['eventConfig']) ? mergeEventConfig($rawBackup['eventConfig']) : ($db['eventConfig'] ?? getDefaultEventConfig()),
             'certNumberConfig' => isset($rawBackup['certNumberConfig']) ? mergeCertNumberConfig($rawBackup['certNumberConfig']) : ($db['certNumberConfig'] ?? getDefaultCertNumberConfig()),
             'menuPermissions' => array_merge($defaults['menuPermissions'], $asAssoc($rawBackup['menuPermissions'] ?? [])),
             'backgrounds' => $nextBackgrounds,

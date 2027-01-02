@@ -25,7 +25,14 @@ export interface AppDocumentRecord {
 }
 
 const EVENT_DATE_TH = 'วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570';
+const EVENT_TITLE_TH = 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570';
 const EVENT_VENUE_TH = 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์';
+const EVENT_SHORT_DATE_TH = '18 กุมภาพันธ์ 2570';
+const EVENT_EDITION_DEFAULT = '14';
+const EVENT_YEAR_DEFAULT = '2570';
+const EVENT_CARD_BADGE_TH = 'วันมาฆบูชา ครั้งที่ 14 ปี 2570';
+const EVENT_ORGANIZER_TH = 'คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14';
+const EVENT_COUNTDOWN_DEFAULT = '2027-02-18T08:30:00+07:00';
 
 const LEVELS_STANDARD = [
   'ประถมศึกษาตอนปลาย (ป.4-ป.6)',
@@ -293,6 +300,18 @@ export interface AppAnnouncementBoard {
 
 export type CertCategoryKey = 'student' | 'coach' | 'director' | 'school' | 'judge' | 'organizer';
 
+export interface AppEventConfig {
+  edition: string;
+  year: string;
+  eventTitle: string;
+  eventDateLabel: string;
+  eventShortDateLabel: string;
+  cardBadgeText: string;
+  organizerLabel: string;
+  venueLabel: string;
+  countdownTarget: string;
+}
+
 export interface AppCertNumberConfig {
   prefix: string;
   year: string;
@@ -406,6 +425,7 @@ interface AppStoreState {
   registrationOpen: boolean;
   newsTicker: AppNewsTicker;
   announcementBoard: AppAnnouncementBoard;
+  eventConfig: AppEventConfig;
   certNumberConfig: AppCertNumberConfig;
   menuPermissions: Record<string, boolean>;
   backgrounds: AppBackgrounds;
@@ -1067,6 +1087,63 @@ function mergeAnnouncementBoard(raw: unknown): AppAnnouncementBoard {
   return { enabled, items };
 }
 
+function getDefaultEventConfig(): AppEventConfig {
+  return {
+    edition: EVENT_EDITION_DEFAULT,
+    year: EVENT_YEAR_DEFAULT,
+    eventTitle: EVENT_TITLE_TH,
+    eventDateLabel: EVENT_DATE_TH,
+    eventShortDateLabel: EVENT_SHORT_DATE_TH,
+    cardBadgeText: EVENT_CARD_BADGE_TH,
+    organizerLabel: EVENT_ORGANIZER_TH,
+    venueLabel: EVENT_VENUE_TH,
+    countdownTarget: EVENT_COUNTDOWN_DEFAULT,
+  };
+}
+
+function normalizeCountdownTarget(raw: unknown, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const normalized = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed}:00+07:00`
+    : /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+      ? `${trimmed}T08:30:00+07:00`
+      : trimmed;
+  const parsed = Date.parse(normalized);
+  if (!Number.isFinite(parsed)) return fallback;
+  return normalized.slice(0, 40);
+}
+
+function mergeEventConfig(raw: unknown): AppEventConfig {
+  const def = getDefaultEventConfig();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return def;
+  }
+  const obj = raw as Record<string, unknown>;
+  const cleanStr = (v: unknown, fallback: string, maxLen: number) => {
+    if (typeof v !== 'string') return fallback;
+    const trimmed = v.replace(/\s+/g, ' ').trim();
+    return (trimmed || fallback).slice(0, maxLen);
+  };
+  const compactStr = (v: unknown, fallback: string, maxLen: number) => {
+    if (typeof v !== 'string') return fallback;
+    const trimmed = v.replace(/\s+/g, '').trim();
+    return (trimmed || fallback).slice(0, maxLen);
+  };
+  return {
+    edition: compactStr(obj.edition, def.edition, 12),
+    year: compactStr(obj.year, def.year, 12),
+    eventTitle: cleanStr(obj.eventTitle, def.eventTitle, 260),
+    eventDateLabel: cleanStr(obj.eventDateLabel, def.eventDateLabel, 140),
+    eventShortDateLabel: cleanStr(obj.eventShortDateLabel, def.eventShortDateLabel, 80),
+    cardBadgeText: cleanStr(obj.cardBadgeText, def.cardBadgeText, 120),
+    organizerLabel: cleanStr(obj.organizerLabel, def.organizerLabel, 180),
+    venueLabel: cleanStr(obj.venueLabel, def.venueLabel, 260),
+    countdownTarget: normalizeCountdownTarget(obj.countdownTarget, def.countdownTarget),
+  };
+}
+
 function getDefaultCertNumberConfig(): AppCertNumberConfig {
   return {
     prefix: 'จอ.0010.มฆ',
@@ -1175,6 +1252,7 @@ function createInitialAppStore(): AppStoreState {
     registrationOpen: true,
     newsTicker: getDefaultNewsTicker(),
     announcementBoard: getDefaultAnnouncementBoard(),
+    eventConfig: getDefaultEventConfig(),
     certNumberConfig: getDefaultCertNumberConfig(),
     menuPermissions: {
       'student-card': true,
@@ -1474,6 +1552,7 @@ export function createAppStoreRouter(options: {
       registrationOpen: state.registrationOpen,
       newsTicker: state.newsTicker,
       announcementBoard: state.announcementBoard,
+      eventConfig: mergeEventConfig(state.eventConfig),
       certNumberConfig: state.certNumberConfig,
       menuPermissions: state.menuPermissions,
       backgrounds: state.backgrounds,
@@ -1594,6 +1673,7 @@ export function createAppStoreRouter(options: {
       registrationOpen: typeof sys.registrationOpen === 'boolean' ? sys.registrationOpen : true,
       newsTicker: mergeNewsTicker(sys.newsTicker),
       announcementBoard: mergeAnnouncementBoard(sys.announcementBoard),
+      eventConfig: mergeEventConfig((sys as any).eventConfig),
       certNumberConfig: mergeCertNumberConfig((sys as any).certNumberConfig),
       menuPermissions: { ...defaults.menuPermissions, ...(sys.menuPermissions || {}) },
       backgrounds: { ...defaults.backgrounds, ...(sys.backgrounds || {}) },
@@ -2616,6 +2696,7 @@ export function createAppStoreRouter(options: {
           items: board.enabled ? board.items.filter((it) => it.visible !== false) : [],
         };
       })(),
+      eventConfig: mergeEventConfig(appState.eventConfig),
       certNumberConfig: mergeCertNumberConfig(appState.certNumberConfig),
       menuPermissions: appState.menuPermissions,
       backgrounds: appState.backgrounds,
@@ -4483,6 +4564,122 @@ export function createAppStoreRouter(options: {
     appState.certNumberConfig = clearOverrides ? def : { ...def, overrides: current.overrides };
     saveStore(appState);
     res.json({ ok: true, message: 'คืนค่ารูปแบบเลขที่เกียรติบัตรมาตรฐานเรียบร้อยแล้ว', state: buildClientState(user) });
+  });
+
+  router.post('/admin/event-config', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const current = mergeEventConfig(appState.eventConfig);
+    const merged = mergeEventConfig({ ...current, ...body });
+    appState.eventConfig = merged;
+    if (body.syncCertYear) {
+      const curCert = mergeCertNumberConfig(appState.certNumberConfig);
+      appState.certNumberConfig = mergeCertNumberConfig({ ...curCert, year: merged.year });
+    }
+    saveStore(appState);
+    res.json({
+      ok: true,
+      message: body.syncCertYear
+        ? `บันทึกการตั้งค่าประจำปี ${merged.year} และซิงค์ปีเลขที่เกียรติบัตรเรียบร้อยแล้ว`
+        : `บันทึกการตั้งค่าประจำปี ${merged.year} เรียบร้อยแล้ว`,
+      state: buildClientState(user),
+    });
+  });
+
+  router.post('/admin/reset-year', (req: Request, res: Response) => {
+    const user = getSessionFromReq(req, true);
+    if (user.role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'เฉพาะผู้ดูแลระบบเท่านั้น' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const confirmText = String(body.confirmText || '').trim();
+    if (confirmText !== 'เริ่มปีใหม่') {
+      res.status(400).json({ ok: false, error: 'กรุณาพิมพ์คำยืนยัน "เริ่มปีใหม่" ให้ถูกต้องก่อนดำเนินการ' });
+      return;
+    }
+
+    const clearRegistrations = body.clearRegistrations !== false;
+    const clearDharmaConfigs = Boolean(body.clearDharmaConfigs);
+    const clearCertOverrides = body.clearCertOverrides !== false;
+    const clearJudges = Boolean(body.clearJudges);
+    const clearAnnouncements = Boolean(body.clearAnnouncements);
+    const clearSupportThreads = Boolean(body.clearSupportThreads);
+    const clearVisitorStats = Boolean(body.clearVisitorStats);
+    const closeRegistration = body.closeRegistration !== false;
+
+    const cleared = {
+      registrations: 0,
+      judges: 0,
+      announcements: 0,
+      supportThreads: 0,
+      certOverrides: 0,
+    };
+
+    if (clearRegistrations) {
+      cleared.registrations = appState.registrations.length;
+      appState.registrations = [];
+      appState.scores = {};
+      appState.scoreCriteriaDetails = {};
+      appState.roundScores = {};
+      appState.roundScoreCriteriaDetails = {};
+      appState.checkIns = {};
+      appState.trophyCheckIns = {};
+      appState.evalMeta = {};
+      appState.absentRegs = {};
+      appState.recusedJudges = {};
+      appState.tieBreakNotes = {};
+      appState.dharmaQuizSheets = {};
+      appState.competitionOrders = {};
+      const claimIds: string[] = [];
+      dharmaQuizClaims.forEach((_claim, regId) => claimIds.push(regId));
+      claimIds.forEach((regId) => dharmaQuizClaims.delete(regId));
+    }
+    if (clearDharmaConfigs) {
+      appState.dharmaQuizConfigs = {};
+    }
+    if (clearCertOverrides) {
+      const curCert = mergeCertNumberConfig(appState.certNumberConfig);
+      cleared.certOverrides = Object.keys(curCert.overrides || {}).length;
+      appState.certNumberConfig = { ...curCert, overrides: {} };
+    }
+    if (clearJudges) {
+      cleared.judges = appState.judges.length;
+      appState.judges = [];
+      judgePinFailures.clear();
+      judgeLastSeenAt.clear();
+      flushJudgeActiveFile();
+    }
+    if (clearAnnouncements) {
+      const curBoard = mergeAnnouncementBoard(appState.announcementBoard);
+      cleared.announcements = curBoard.items.length;
+      appState.announcementBoard = { ...curBoard, items: [] };
+    }
+    if (clearSupportThreads) {
+      cleared.supportThreads = appState.supportThreads.length;
+      appState.supportThreads = [];
+    }
+    if (clearVisitorStats) {
+      appState.visitorStats = createDefaultVisitorStats();
+    }
+    if (closeRegistration) {
+      appState.registrationOpen = false;
+    }
+
+    saveStore(appState);
+    if (clearRegistrations || clearDharmaConfigs) {
+      broadcastDharmaSync();
+    }
+    res.json({
+      ok: true,
+      message: `รีเซ็ตข้อมูลสำหรับเริ่มปีใหม่เรียบร้อยแล้ว (ล้างทีมสมัคร ${cleared.registrations} ทีม${clearJudges ? `, กรรมการ ${cleared.judges} ท่าน` : ''})`,
+      cleared,
+      state: buildClientState(user),
+    });
   });
 
   router.post('/admin/schools/save', (req: Request, res: Response) => {
@@ -7491,6 +7688,9 @@ export function createAppStoreRouter(options: {
           : [];
         return mergeAnnouncementBoard({ ...rawAnnBoard, items: clonedItems });
       })(),
+      eventConfig: (rawBackup as any).eventConfig
+        ? mergeEventConfig((rawBackup as any).eventConfig)
+        : appState.eventConfig,
       certNumberConfig: (rawBackup as any).certNumberConfig
         ? mergeCertNumberConfig((rawBackup as any).certNumberConfig)
         : appState.certNumberConfig,

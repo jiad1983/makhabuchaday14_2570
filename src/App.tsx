@@ -102,6 +102,29 @@ const DharmaOmrScannerModal = lazy(() =>
   import('./components/DharmaOmrScannerModal').then((m) => ({ default: m.DharmaOmrScannerModal }))
 );
 
+function generateRandomJudgePin(length = 6): string {
+  const safeLen = Math.max(4, Math.min(6, Math.round(length || 6)));
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    let digits = '';
+    if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.getRandomValues === 'function') {
+      const buf = new Uint32Array(safeLen);
+      window.crypto.getRandomValues(buf);
+      for (let i = 0; i < safeLen; i += 1) {
+        digits += String(buf[i] % 10);
+      }
+    } else {
+      for (let i = 0; i < safeLen; i += 1) {
+        digits += String(Math.floor(Math.random() * 10));
+      }
+    }
+    if (/^(\d)\1+$/.test(digits) || digits === '123456' || digits === '654321') {
+      continue;
+    }
+    return digits;
+  }
+  return String(Math.floor(100000 + Math.random() * 900000)).slice(0, safeLen);
+}
+
 let cachedFirestoreSyncPromise: Promise<typeof import('./services/firestoreSync')> | null = null;
 function loadFirestoreSync(): Promise<typeof import('./services/firestoreSync')> {
   if (!cachedFirestoreSyncPromise) {
@@ -2370,6 +2393,79 @@ function getCardDetailsBoxMetrics(lines: string[], hasQrFooter = true) {
   return { fontSizePx: 9.8, lineHeight: 1.16, rowGapPx: 1.5, padding: '4px 8px', previewTextCls: 'text-[10px]', schoolFontSizePx, previewSchoolCls };
 }
 
+interface EventConfig {
+  edition: string;
+  year: string;
+  eventTitle: string;
+  eventDateLabel: string;
+  eventShortDateLabel: string;
+  cardBadgeText: string;
+  organizerLabel: string;
+  venueLabel: string;
+  countdownTarget: string;
+}
+
+const DEFAULT_EVENT_CONFIG: EventConfig = {
+  edition: '14',
+  year: '2570',
+  eventTitle: EVENT_TITLE_TH,
+  eventDateLabel: EVENT_DATE_TH,
+  eventShortDateLabel: '18 กุมภาพันธ์ 2570',
+  cardBadgeText: 'วันมาฆบูชา ครั้งที่ 14 ปี 2570',
+  organizerLabel: 'คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14',
+  venueLabel: EVENT_VENUE_TH,
+  countdownTarget: '2027-02-18T08:30:00+07:00'
+};
+
+function mergeClientEventConfig(raw: any): EventConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_EVENT_CONFIG };
+  }
+  const cleanStr = (v: any, fallback: string, maxLen: number) => {
+    if (typeof v !== 'string') return fallback;
+    const t = v.replace(/\s+/g, ' ').trim();
+    return (t || fallback).slice(0, maxLen);
+  };
+  const compactStr = (v: any, fallback: string, maxLen: number) => {
+    if (typeof v !== 'string') return fallback;
+    const t = v.replace(/\s+/g, '').trim();
+    return (t || fallback).slice(0, maxLen);
+  };
+  const rawCountdown = typeof raw.countdownTarget === 'string' ? raw.countdownTarget.trim() : '';
+  let countdownTarget = DEFAULT_EVENT_CONFIG.countdownTarget;
+  if (rawCountdown) {
+    const cand = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(rawCountdown)
+      ? `${rawCountdown}:00+07:00`
+      : /^\d{4}-\d{2}-\d{2}$/.test(rawCountdown)
+        ? `${rawCountdown}T08:30:00+07:00`
+        : rawCountdown;
+    if (Number.isFinite(Date.parse(cand))) {
+      countdownTarget = cand.slice(0, 40);
+    }
+  }
+  return {
+    edition: compactStr(raw.edition, DEFAULT_EVENT_CONFIG.edition, 12),
+    year: compactStr(raw.year, DEFAULT_EVENT_CONFIG.year, 12),
+    eventTitle: cleanStr(raw.eventTitle, DEFAULT_EVENT_CONFIG.eventTitle, 260),
+    eventDateLabel: cleanStr(raw.eventDateLabel, DEFAULT_EVENT_CONFIG.eventDateLabel, 140),
+    eventShortDateLabel: cleanStr(raw.eventShortDateLabel, DEFAULT_EVENT_CONFIG.eventShortDateLabel, 80),
+    cardBadgeText: cleanStr(raw.cardBadgeText, DEFAULT_EVENT_CONFIG.cardBadgeText, 120),
+    organizerLabel: cleanStr(raw.organizerLabel, DEFAULT_EVENT_CONFIG.organizerLabel, 180),
+    venueLabel: cleanStr(raw.venueLabel, DEFAULT_EVENT_CONFIG.venueLabel, 260),
+    countdownTarget
+  };
+}
+
+function toCountdownLocalInputValue(iso: string): string {
+  const s = String(iso || '').trim();
+  const m = s.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+  if (m) return m[1];
+  const d = new Date(s);
+  if (!Number.isFinite(d.getTime())) return '2027-02-18T08:30';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 const DEFAULT_CERT_NUMBER_CONFIG: CertNumberConfig = {
   prefix: 'จอ.0010.มฆ',
   year: '2570',
@@ -3571,6 +3667,31 @@ export default function App() {
   const [judgeCardBgUrl, setJudgeCardBgUrl] = useState<string>('');
   const [organizerCardBgUrl, setOrganizerCardBgUrl] = useState<string>('');
   const [certBgUrl, setCertBgUrl] = useState<string>('');
+  const [eventConfig, setEventConfig] = useState<EventConfig>(() => mergeClientEventConfig(null));
+  const [eventConfigDraft, setEventConfigDraft] = useState<EventConfig>(() => mergeClientEventConfig(null));
+  const eventConfigDirtyRef = useRef<boolean>(false);
+  const [syncCertYearOnEventSave, setSyncCertYearOnEventSave] = useState<boolean>(true);
+  const [isSavingEventConfig, setIsSavingEventConfig] = useState<boolean>(false);
+  const [resetYearModalOpen, setResetYearModalOpen] = useState<boolean>(false);
+  const [isResettingYear, setIsResettingYear] = useState<boolean>(false);
+  const [resetYearForm, setResetYearForm] = useState({
+    confirmText: '',
+    clearRegistrations: true,
+    clearCertOverrides: true,
+    closeRegistration: true,
+    clearDharmaConfigs: false,
+    clearJudges: false,
+    clearAnnouncements: false,
+    clearSupportThreads: false,
+    clearVisitorStats: false
+  });
+  const EVENT_DATE_TH = eventConfig.eventDateLabel;
+  const EVENT_TITLE_TH = eventConfig.eventTitle;
+  const EVENT_VENUE_TH = eventConfig.venueLabel;
+  const EVENT_SHORT_DATE_TH = eventConfig.eventShortDateLabel;
+  const EVENT_CARD_BADGE_TH = eventConfig.cardBadgeText;
+  const EVENT_ORGANIZER_TH = eventConfig.organizerLabel;
+
   const [certNumberConfig, setCertNumberConfig] = useState<CertNumberConfig>(() =>
     mergeClientCertNumberConfig(null)
   );
@@ -4307,6 +4428,13 @@ export default function App() {
       setJudgeCardBgUrl(String(srv.backgrounds.judgeCardBgUrl || ''));
       setOrganizerCardBgUrl(String(srv.backgrounds.organizerCardBgUrl || ''));
       setCertBgUrl(String(srv.backgrounds.certBgUrl || ''));
+    }
+    if (srv.eventConfig && typeof srv.eventConfig === 'object') {
+      const mergedEv = mergeClientEventConfig(srv.eventConfig);
+      setEventConfig(mergedEv);
+      if (!eventConfigDirtyRef.current && !isSavingEventConfig) {
+        setEventConfigDraft(mergedEv);
+      }
     }
     if (srv.certNumberConfig && typeof srv.certNumberConfig === 'object') {
       const mergedCfg = mergeClientCertNumberConfig(srv.certNumberConfig);
@@ -7332,7 +7460,7 @@ export default function App() {
             `กิจกรรม: ${comp ? comp.name : '-'}`,
             `ระดับชั้น: ${reg.level}`,
             `สถานที่: ${sched.venue}`,
-            `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+            `วันที่: ${EVENT_SHORT_DATE_TH} เวลา: ${sched.timeRange}`
           ],
           true
         );
@@ -7344,7 +7472,7 @@ export default function App() {
               ${logoImgHtml}
               <div style="font-size: 16px; font-weight: 800; color: #78350f; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>
               <div style="font-size: 11.2px; font-weight: 800; color: #b45309; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 11.2px; font-weight: 800; color: #92400e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 11.2px; font-weight: 800; color: #92400e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">${escapeHtml(EVENT_CARD_BADGE_TH)}</div>
             </div>
 
             <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
@@ -7368,7 +7496,7 @@ export default function App() {
                 <div><strong style="color: #78350f;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
                 <div><strong style="color: #78350f;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
                 <div><strong style="color: #78350f;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-                <div><strong style="color: #78350f;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #78350f;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
+                <div><strong style="color: #78350f;">วันที่:</strong> ${escapeHtml(EVENT_SHORT_DATE_TH)} <span style="display: inline-block;"><strong style="color: #78350f;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
               </div>
             </div>
 
@@ -7444,7 +7572,7 @@ export default function App() {
             `กิจกรรม: ${comp ? comp.name : '-'}`,
             `ระดับชั้น: ${reg.level}`,
             `สถานที่: ${sched.venue}`,
-            `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+            `วันที่: ${EVENT_SHORT_DATE_TH} เวลา: ${sched.timeRange}`
           ],
           true
         );
@@ -7456,7 +7584,7 @@ export default function App() {
               ${logoImgHtml}
               <div style="font-size: 16px; font-weight: 800; color: #064e3b; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>
               <div style="font-size: 11.2px; font-weight: 800; color: #047857; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-              <div style="font-size: 11.2px; font-weight: 800; color: #059669; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+              <div style="font-size: 11.2px; font-weight: 800; color: #059669; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">${escapeHtml(EVENT_CARD_BADGE_TH)}</div>
             </div>
 
             <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
@@ -7483,7 +7611,7 @@ export default function App() {
                 <div><strong style="color: #064e3b;">กิจกรรม:</strong> ${escapeHtml(comp ? comp.name : '-')}</div>
                 <div><strong style="color: #064e3b;">ระดับชั้น:</strong> ${escapeHtml(reg.level)}</div>
                 <div><strong style="color: #064e3b;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-                <div><strong style="color: #064e3b;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #064e3b;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
+                <div><strong style="color: #064e3b;">วันที่:</strong> ${escapeHtml(EVENT_SHORT_DATE_TH)} <span style="display: inline-block;"><strong style="color: #064e3b;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
               </div>
             </div>
 
@@ -7547,7 +7675,7 @@ export default function App() {
           `กิจกรรมที่ตัดสิน: ${displayCompName}`,
           `ระดับชั้น: ${jdg.level}`,
           `สถานที่: ${sched.venue}`,
-          `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+          `วันที่: ${EVENT_SHORT_DATE_TH} เวลา: ${sched.timeRange}`
         ],
         Boolean(qrDataUrl)
       );
@@ -7559,7 +7687,7 @@ export default function App() {
             ${logoImgHtml}
             <div style="font-size: 16px; font-weight: 800; color: #0c4a6e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>
             <div style="font-size: 11.2px; font-weight: 800; color: #0369a1; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-            <div style="font-size: 11.2px; font-weight: 800; color: #0284c7; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+            <div style="font-size: 11.2px; font-weight: 800; color: #0284c7; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">${escapeHtml(EVENT_CARD_BADGE_TH)}</div>
           </div>
 
           <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2.5px;">
@@ -7583,7 +7711,7 @@ export default function App() {
               <div><strong style="color: #0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ${escapeHtml(displayCompName)}</div>
               <div><strong style="color: #0c4a6e;">ระดับชั้น:</strong> ${escapeHtml(jdg.level)}</div>
               <div><strong style="color: #0c4a6e;">สถานที่:</strong> ${escapeHtml(sched.venue)}</div>
-              <div><strong style="color: #0c4a6e;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display: inline-block;"><strong style="color: #0c4a6e;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
+              <div><strong style="color: #0c4a6e;">วันที่:</strong> ${escapeHtml(EVENT_SHORT_DATE_TH)} <span style="display: inline-block;"><strong style="color: #0c4a6e;">เวลา:</strong> ${escapeHtml(sched.timeRange)}</span></div>
             </div>
           </div>
 
@@ -7634,8 +7762,8 @@ export default function App() {
       const detailLines = [
         `ตำแหน่ง: ${mem.position || 'กรรมการจัดงาน'}`,
         ...(mem.duty ? [`ฝ่าย/หน้าที่: ${mem.duty}`] : []),
-        `สถานที่: วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์`,
-        `วันที่: 18 กุมภาพันธ์ 2570`
+        `สถานที่: ${EVENT_VENUE_TH}`,
+        `วันที่: ${EVENT_SHORT_DATE_TH}`
       ];
       const boxMetrics = getCardDetailsBoxMetrics(detailLines, false);
 
@@ -7646,7 +7774,7 @@ export default function App() {
             ${logoImgHtml}
             <div style="font-size: 15.5px; font-weight: 800; color: #115e59; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.8px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการจัดงาน</div>
             <div style="font-size: 11px; font-weight: 800; color: #0f766e; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>
-            <div style="font-size: 11px; font-weight: 800; color: #0d9488; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>
+            <div style="font-size: 11px; font-weight: 800; color: #0d9488; line-height: 1.38; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff;">${escapeHtml(EVENT_CARD_BADGE_TH)}</div>
           </div>
 
           <div style="position: relative; z-index: 1; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;">
@@ -7673,12 +7801,12 @@ export default function App() {
             <div style="align-self: center; width: fit-content; min-width: 86%; max-width: 100%; flex: 0 1 auto; display: flex; flex-direction: column; gap: ${boxMetrics.rowGapPx}px; background: rgba(255,255,255,0.90); border-radius: 10px; padding: ${boxMetrics.padding}; font-size: ${boxMetrics.fontSizePx}px; line-height: ${boxMetrics.lineHeight}; color: #0f172a; font-weight: 500; word-break: break-word; overflow-wrap: break-word;">
               <div><strong style="color: #115e59;">ตำแหน่ง:</strong> ${escapeHtml(mem.position || 'กรรมการจัดงาน')}</div>
               ${mem.duty ? `<div><strong style="color: #115e59;">ฝ่าย/หน้าที่:</strong> ${escapeHtml(mem.duty)}</div>` : ''}
-              <div><strong style="color: #115e59;">สถานที่:</strong> วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์</div>
-              <div><strong style="color: #115e59;">วันที่:</strong> 18 กุมภาพันธ์ 2570</div>
+              <div><strong style="color: #115e59;">สถานที่:</strong> ${escapeHtml(EVENT_VENUE_TH)}</div>
+              <div><strong style="color: #115e59;">วันที่:</strong> ${escapeHtml(EVENT_SHORT_DATE_TH)}</div>
             </div>
           </div>
 
-          <div style="position: relative; z-index: 1; text-align: center; font-size: 9.8px; font-weight: 800; color: #115e59; line-height: 1.38; padding-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff; flex-shrink: 0;">คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14</div>
+          <div style="position: relative; z-index: 1; text-align: center; font-size: 9.8px; font-weight: 800; color: #115e59; line-height: 1.38; padding-top: 2px; paint-order: stroke fill; -webkit-text-stroke: 2.2px #ffffff; text-shadow: 0 0 4px #ffffff, 0 0 2px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff; flex-shrink: 0;">${escapeHtml(EVENT_ORGANIZER_TH)}</div>
         </div>
       `;
     });
@@ -10887,11 +11015,14 @@ export default function App() {
     );
   };
 
-  // ---------------- Countdown Timer (วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570 / 2027) ----------------
+  // ---------------- Countdown Timer (Dynamic from eventConfig) ----------------
   const [countdown, setCountdown] = useState({ days: 0, isPast: false });
 
   React.useEffect(() => {
-    const targetDate = new Date('2027-02-18T08:30:00+07:00').getTime();
+    const parsedTarget = Date.parse(eventConfig.countdownTarget || DEFAULT_EVENT_CONFIG.countdownTarget);
+    const targetDate = Number.isFinite(parsedTarget)
+      ? parsedTarget
+      : new Date(DEFAULT_EVENT_CONFIG.countdownTarget).getTime();
     const updateCountdown = () => {
       const now = Date.now();
       const diff = targetDate - now;
@@ -10907,7 +11038,7 @@ export default function App() {
     updateCountdown();
     const timer = setInterval(updateCountdown, 60000);
     return () => clearInterval(timer);
-  }, []);
+  }, [eventConfig.countdownTarget]);
 
   const renderHomePage = () => {
     const validSchoolIds = new Set(schools.map((s) => s.id));
@@ -14123,7 +14254,7 @@ export default function App() {
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
-                    วันมาฆบูชา ครั้งที่ 14 ปี 2570
+                    {EVENT_CARD_BADGE_TH}
                   </div>
                 </div>
 
@@ -14150,7 +14281,7 @@ export default function App() {
                         `กิจกรรม: ${comp?.name || '-'}`,
                         `ระดับ: ${reg.level}`,
                         `สถานที่: ${sched.venue}`,
-                        `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                        `วันที่: ${EVENT_SHORT_DATE_TH} เวลา: ${sched.timeRange}`
                       ],
                       true
                     );
@@ -14160,7 +14291,7 @@ export default function App() {
                         <div><strong className="text-amber-900">กิจกรรม:</strong> {comp?.name}</div>
                         <div><strong className="text-amber-900">ระดับ:</strong> {reg.level}</div>
                         <div><strong className="text-amber-900">สถานที่:</strong> {sched.venue}</div>
-                        <div><strong className="text-amber-900">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-amber-900">เวลา:</strong> {sched.timeRange}</span></div>
+                        <div><strong className="text-amber-900">วันที่:</strong> {EVENT_SHORT_DATE_TH} <span className="inline-block"><strong className="text-amber-900">เวลา:</strong> {sched.timeRange}</span></div>
                       </div>
                     );
                   })()}
@@ -14367,7 +14498,7 @@ export default function App() {
                         textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                       }}
                     >
-                      วันมาฆบูชา ครั้งที่ 14 ปี 2570
+                      {EVENT_CARD_BADGE_TH}
                     </div>
                   </div>
 
@@ -14404,7 +14535,7 @@ export default function App() {
                           `กิจกรรม: ${comp?.name || '-'}`,
                           `ระดับ: ${reg.level}`,
                           `สถานที่: ${sched.venue}`,
-                          `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                          `วันที่: ${EVENT_SHORT_DATE_TH} เวลา: ${sched.timeRange}`
                         ],
                         true
                       );
@@ -14414,7 +14545,7 @@ export default function App() {
                           <div><strong className="text-emerald-900">กิจกรรม:</strong> {comp?.name}</div>
                           <div><strong className="text-emerald-900">ระดับ:</strong> {reg.level}</div>
                           <div><strong className="text-emerald-900">สถานที่:</strong> {sched.venue}</div>
-                          <div><strong className="text-emerald-900">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-emerald-900">เวลา:</strong> {sched.timeRange}</span></div>
+                          <div><strong className="text-emerald-900">วันที่:</strong> {EVENT_SHORT_DATE_TH} <span className="inline-block"><strong className="text-emerald-900">เวลา:</strong> {sched.timeRange}</span></div>
                         </div>
                       );
                     })()}
@@ -14584,7 +14715,7 @@ export default function App() {
                       textShadow: '0 0 4px #ffffff, 1px 1px 0 #ffffff, -1px -1px 0 #ffffff, 1px -1px 0 #ffffff, -1px 1px 0 #ffffff'
                     }}
                   >
-                    วันมาฆบูชา ครั้งที่ 14 ปี 2570
+                    {EVENT_CARD_BADGE_TH}
                   </div>
                 </div>
 
@@ -14611,7 +14742,7 @@ export default function App() {
                         `กิจกรรม: ${displayCompName}`,
                         `ระดับ: ${jdg.level}`,
                         `สถานที่: ${sched.venue}`,
-                        `วันที่: 18 กุมภาพันธ์ 2570 เวลา: ${sched.timeRange}`
+                        `วันที่: ${EVENT_SHORT_DATE_TH} เวลา: ${sched.timeRange}`
                       ],
                       Boolean(judgeQrUrl)
                     );
@@ -14621,7 +14752,7 @@ export default function App() {
                         <div><strong className="text-sky-900">กิจกรรม:</strong> {displayCompName}</div>
                         <div><strong className="text-sky-900">ระดับ:</strong> {jdg.level}</div>
                         <div><strong className="text-sky-900">สถานที่:</strong> {sched.venue}</div>
-                        <div><strong className="text-sky-900">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span className="inline-block"><strong className="text-sky-900">เวลา:</strong> {sched.timeRange}</span></div>
+                        <div><strong className="text-sky-900">วันที่:</strong> {EVENT_SHORT_DATE_TH} <span className="inline-block"><strong className="text-sky-900">เวลา:</strong> {sched.timeRange}</span></div>
                       </div>
                     );
                   })()}
@@ -24988,18 +25119,55 @@ export default function App() {
                 }}
                 className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
               />
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder={adminJudgeForm.id ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR (อัตโนมัติจากเบอร์ 6 ตัวท้าย)'}
-                value={adminJudgeForm.pin}
-                onChange={(e) => {
-                  const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
-                  setAdminJudgeForm((p) => ({ ...p, pin: clean }));
-                }}
-                className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
-              />
+              <div className="space-y-1">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    placeholder={adminJudgeForm.id ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR (อัตโนมัติจากเบอร์ 6 ตัวท้าย)'}
+                    value={adminJudgeForm.pin}
+                    onChange={(e) => {
+                      const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
+                      setAdminJudgeForm((p) => ({ ...p, pin: clean }));
+                    }}
+                    className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextPin = generateRandomJudgePin(6);
+                      setAdminJudgeForm((p) => ({ ...p, pin: nextPin }));
+                      showToast(`สุ่มรหัส PIN 6 หลักแล้ว: ${nextPin}`, 'success');
+                    }}
+                    title="สุ่มรหัส PIN 6 หลัก"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-2.5 py-2 text-xs font-bold cursor-pointer"
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                    <span>สุ่ม</span>
+                  </button>
+                  {adminJudgeForm.pin.length >= 4 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(adminJudgeForm.pin).then(
+                          () => showToast(`คัดลอกรหัส PIN ${adminJudgeForm.pin} แล้ว`, 'success'),
+                          () => showToast('ไม่สามารถคัดลอกได้ กรุณาจดรหัส PIN ด้วยตนเอง', 'error')
+                        );
+                      }}
+                      title="คัดลอกรหัส PIN"
+                      className="inline-flex shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 px-2.5 py-2 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {adminJudgeForm.pin.length >= 4 && (
+                  <p className="text-[10.5px] text-indigo-700 font-semibold leading-tight">
+                    กรุณาคัดลอก/จดรหัส PIN ก่อนบันทึก (ระบบเก็บรหัสแบบเข้ารหัส)
+                  </p>
+                )}
+              </div>
               <select
                 value={adminJudgeForm.position}
                 onChange={(e) => setAdminJudgeForm((p) => ({ ...p, position: e.target.value }))}
@@ -25714,6 +25882,191 @@ export default function App() {
             </div>
           </form>
         </div>
+        )}
+
+        {/* 4.5 ตั้งค่าประจำปี & เตรียมเริ่มปีใหม่ */}
+        {activeAdminSubmenu === 'system-settings' && (
+          <div className="rounded-2xl bg-white p-6 shadow-sm border border-amber-200 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                  <Calendar className="w-5 h-5 text-amber-600" />
+                  <span>ตั้งค่าประจำปี &amp; เตรียมระบบสำหรับปีถัดไป</span>
+                </h3>
+                <p className="text-sm text-slate-500 mt-0.5">
+                  ปรับครั้งที่ ปี พ.ศ. ชื่องาน วันที่จัดงาน ข้อความบนบัตรประจำตัว และวันนับถอยหลังได้โดยไม่ต้องแก้ไขโค้ด
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetYearForm({
+                    confirmText: '',
+                    clearRegistrations: true,
+                    clearCertOverrides: true,
+                    closeRegistration: true,
+                    clearDharmaConfigs: false,
+                    clearJudges: false,
+                    clearAnnouncements: false,
+                    clearSupportThreads: false,
+                    clearVisitorStats: false
+                  });
+                  setResetYearModalOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white px-4 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-4 h-4" />
+                <span>รีเซ็ตข้อมูลเริ่มปีใหม่</span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setIsSavingEventConfig(true);
+                try {
+                  const res = await appApiCall<{ message?: string; state?: { eventConfig?: EventConfig } }>('/admin/event-config', {
+                    ...eventConfigDraft,
+                    syncCertYear: syncCertYearOnEventSave
+                  });
+                  eventConfigDirtyRef.current = false;
+                  if (res?.state?.eventConfig) {
+                    const nextEv = mergeClientEventConfig(res.state.eventConfig);
+                    setEventConfig(nextEv);
+                    setEventConfigDraft(nextEv);
+                  }
+                  showToast(res.message || 'บันทึกการตั้งค่าประจำปีเรียบร้อยแล้ว');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'ไม่สามารถบันทึกการตั้งค่าประจำปีได้', 'error');
+                } finally {
+                  setIsSavingEventConfig(false);
+                }
+              }}
+              className="space-y-4"
+            >
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">ครั้งที่</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.edition}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, edition: e.target.value })); }}
+                    placeholder="เช่น 15"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">ปี พ.ศ.</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.year}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, year: e.target.value })); }}
+                    placeholder="เช่น 2571"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">วันที่จัดงาน (แบบสั้นบนบัตร)</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.eventShortDateLabel}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, eventShortDateLabel: e.target.value })); }}
+                    placeholder="เช่น 18 กุมภาพันธ์ 2571"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">วันและเวลานับถอยหลัง</label>
+                  <input
+                    type="datetime-local"
+                    value={toCountdownLocalInputValue(eventConfigDraft.countdownTarget)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      eventConfigDirtyRef.current = true;
+                      setEventConfigDraft((p) => ({ ...p, countdownTarget: v ? `${v}:00+07:00` : DEFAULT_EVENT_CONFIG.countdownTarget }));
+                    }}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">วันที่จัดงาน (แบบเต็ม)</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.eventDateLabel}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, eventDateLabel: e.target.value })); }}
+                    placeholder="เช่น วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2571"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">ข้อความย่อบนบัตรประจำตัว</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.cardBadgeText}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, cardBadgeText: e.target.value })); }}
+                    placeholder="เช่น วันมาฆบูชา ครั้งที่ 15 ปี 2571"
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-12">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">ชื่องานเต็ม</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.eventTitle}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, eventTitle: e.target.value })); }}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">ชื่อคณะกรรมการจัดงาน (ท้ายบัตรจัดงาน)</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.organizerLabel}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, organizerLabel: e.target.value })); }}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-bold text-slate-700 mb-1">สถานที่จัดงานหลัก</label>
+                  <input
+                    type="text"
+                    value={eventConfigDraft.venueLabel}
+                    onChange={(e) => { eventConfigDirtyRef.current = true; setEventConfigDraft((p) => ({ ...p, venueLabel: e.target.value })); }}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-amber-500 focus:outline-none focus:ring-2 focus:ring-amber-200"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+                <label className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={syncCertYearOnEventSave}
+                    onChange={(e) => setSyncCertYearOnEventSave(e.target.checked)}
+                    className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span>อัปเดตปี พ.ศ. ในเลขที่เกียรติบัตรให้ตรงกัน ({eventConfigDraft.year || '-'})</span>
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => { eventConfigDirtyRef.current = false; setEventConfigDraft(eventConfig); }}
+                    className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs sm:text-sm font-bold text-slate-700 cursor-pointer"
+                  >
+                    คืนค่าที่บันทึกไว้
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingEventConfig}
+                    className="inline-flex items-center gap-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white px-4 py-2 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer"
+                  >
+                    {isSavingEventConfig ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                    <span>บันทึกการตั้งค่าประจำปี</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
         )}
 
         {/* 5. ระบบจัดเก็บข้อมูลและไฟล์ภาพบนเซิร์ฟเวอร์ + สำรองข้อมูล (รวมอยู่ใน ตั้งค่าพื้นฐานระบบ) */}
@@ -31927,18 +32280,53 @@ export default function App() {
                     <label className="block text-xs font-bold text-slate-600 mb-1">
                       PIN สแกน QR 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)
                     </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={adminJudgeEditModal.pin}
-                      onChange={(e) => {
-                        const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
-                        setAdminJudgeEditModal((p) => (p ? { ...p, pin: clean } : null));
-                      }}
-                      placeholder="อัตโนมัติจากเบอร์ 6 ตัวท้าย หรือกำหนดเอง"
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-sky-500"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={adminJudgeEditModal.pin}
+                        onChange={(e) => {
+                          const clean = normalizeAsciiDigits(e.target.value).replace(/\D/g, '').slice(0, 6);
+                          setAdminJudgeEditModal((p) => (p ? { ...p, pin: clean } : null));
+                        }}
+                        placeholder="อัตโนมัติจากเบอร์ 6 ตัวท้าย หรือกำหนดเอง"
+                        className="min-w-0 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm tabular-nums outline-none focus:border-sky-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextPin = generateRandomJudgePin(6);
+                          setAdminJudgeEditModal((p) => (p ? { ...p, pin: nextPin } : null));
+                          showToast(`สุ่มรหัส PIN 6 หลักแล้ว: ${nextPin}`, 'success');
+                        }}
+                        title="สุ่มรหัส PIN 6 หลัก"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 px-2.5 py-2 text-xs font-bold cursor-pointer"
+                      >
+                        <Shuffle className="w-3.5 h-3.5" />
+                        <span>สุ่ม 6 หลัก</span>
+                      </button>
+                      {adminJudgeEditModal.pin.length >= 4 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(adminJudgeEditModal.pin).then(
+                              () => showToast(`คัดลอกรหัส PIN ${adminJudgeEditModal.pin} แล้ว`, 'success'),
+                              () => showToast('ไม่สามารถคัดลอกได้ กรุณาจดรหัส PIN ด้วยตนเอง', 'error')
+                            );
+                          }}
+                          title="คัดลอกรหัส PIN"
+                          className="inline-flex shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 px-2.5 py-2 cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {adminJudgeEditModal.pin.length >= 4 && (
+                      <p className="text-[10.5px] text-indigo-700 font-semibold mt-1">
+                        กรุณาคัดลอก/จดรหัส PIN ก่อนบันทึก (ระบบเก็บรหัสแบบเข้ารหัส)
+                      </p>
+                    )}
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-600 mb-1">ตำแหน่ง</label>
@@ -34020,6 +34408,182 @@ export default function App() {
         </div>
       )}
 
+      {/* Reset Data For New Year Modal */}
+      {resetYearModalOpen && (
+        <div
+          onClick={() => { if (!isResettingYear) setResetYearModalOpen(false); }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl rounded-3xl bg-white shadow-2xl border border-rose-200 overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            <div className="bg-rose-600 px-6 py-4 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle className="w-5 h-5" />
+                <h3 className="text-base sm:text-lg font-extrabold">รีเซ็ตข้อมูลเพื่อเริ่มปีใหม่</h3>
+              </div>
+              <button
+                type="button"
+                disabled={isResettingYear}
+                onClick={() => setResetYearModalOpen(false)}
+                className="rounded-lg p-1 hover:bg-white/20 transition cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-4">
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs sm:text-sm text-amber-900 space-y-0.5">
+                  <div className="font-bold">แนะนำให้สำรองข้อมูลปีเก่าเก็บไว้ก่อนล้างข้อมูล</div>
+                  <div>ไฟล์ .json สามารถเก็บไว้เป็นหลักฐานหรือกู้คืนย้อนหลังได้ตลอด</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadServerBackup()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2 text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>สำรองข้อมูลก่อน</span>
+                </button>
+              </div>
+
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs sm:text-sm text-emerald-900">
+                <div className="font-bold mb-1">ข้อมูลที่จะยังเก็บไว้ตามเดิมเสมอ:</div>
+                <div>รายชื่อโรงเรียนและบัญชีโรงเรียน • บัญชีผู้ดูแล/ผู้จัดการ/ลงทะเบียน • คณะกรรมการจัดงาน • ตารางแข่งขัน • เกณฑ์การให้คะแนน • เอกสารดาวน์โหลด • พื้นหลังบัตรและเกียรติบัตร</div>
+              </div>
+
+              <div className="space-y-2.5 text-xs sm:text-sm text-slate-700">
+                <div className="font-bold text-slate-800">เลือกข้อมูลที่ต้องการล้างสำหรับปีใหม่:</div>
+                <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 p-3 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.clearRegistrations}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, clearRegistrations: e.target.checked }))}
+                    className="mt-0.5 rounded border-slate-300 text-rose-600"
+                  />
+                  <span>
+                    <strong className="text-slate-900">ล้างทีมสมัคร คะแนน ผลอนุมัติ การเช็กอิน และลำดับจับสลาก</strong>
+                    <span className="block text-xs text-slate-500">รวมกระดาษคำตอบและสิทธิ์ตรวจข้อสอบธรรมศึกษาของปีเก่า ({registrations.length} ทีม)</span>
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 p-3 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.clearCertOverrides}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, clearCertOverrides: e.target.checked }))}
+                    className="mt-0.5 rounded border-slate-300 text-rose-600"
+                  />
+                  <span>
+                    <strong className="text-slate-900">ล้างเลขที่เกียรติบัตรที่แก้ไขเฉพาะบุคคล</strong>
+                    <span className="block text-xs text-slate-500">คงรูปแบบคำนำหน้าและรหัสประเภทไว้ ({Object.keys(certNumberConfig.overrides || {}).length} รายการ)</span>
+                  </span>
+                </label>
+                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.closeRegistration}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, closeRegistration: e.target.checked }))}
+                    className="rounded border-slate-300 text-rose-600"
+                  />
+                  <span><strong>ปิดรับสมัครชั่วคราว</strong> ระหว่างเตรียมข้อมูลปีใหม่</span>
+                </label>
+                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.clearJudges}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, clearJudges: e.target.checked }))}
+                    className="rounded border-slate-300 text-rose-600"
+                  />
+                  <span>ล้างรายชื่อกรรมการตัดสินทั้งหมด ({judges.length} ท่าน)</span>
+                </label>
+                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.clearDharmaConfigs}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, clearDharmaConfigs: e.target.checked }))}
+                    className="rounded border-slate-300 text-rose-600"
+                  />
+                  <span>ล้างเฉลยและตั้งค่าข้อสอบธรรมศึกษา</span>
+                </label>
+                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.clearAnnouncements}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, clearAnnouncements: e.target.checked }))}
+                    className="rounded border-slate-300 text-rose-600"
+                  />
+                  <span>ล้างบอร์ดประกาศประชาสัมพันธ์ปีเก่า</span>
+                </label>
+                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.clearSupportThreads}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, clearSupportThreads: e.target.checked }))}
+                    className="rounded border-slate-300 text-rose-600"
+                  />
+                  <span>ล้างประวัติข้อความแชทช่วยเหลือ</span>
+                </label>
+                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 px-3 py-2.5 cursor-pointer hover:bg-slate-50">
+                  <input
+                    type="checkbox"
+                    checked={resetYearForm.clearVisitorStats}
+                    onChange={(e) => setResetYearForm((p) => ({ ...p, clearVisitorStats: e.target.checked }))}
+                    className="rounded border-slate-300 text-rose-600"
+                  />
+                  <span>รีเซ็ตสถิติยอดผู้เข้าชมเว็บไซต์เป็น 0</span>
+                </label>
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 space-y-1.5">
+                <label className="block text-xs sm:text-sm font-bold text-rose-700">
+                  พิมพ์คำว่า <span className="underline">เริ่มปีใหม่</span> เพื่อยืนยันการล้างข้อมูล
+                </label>
+                <input
+                  type="text"
+                  value={resetYearForm.confirmText}
+                  onChange={(e) => setResetYearForm((p) => ({ ...p, confirmText: e.target.value }))}
+                  placeholder="เริ่มปีใหม่"
+                  className="w-full rounded-xl border border-rose-300 px-3.5 py-2.5 text-sm font-bold text-rose-800 focus:border-rose-500 focus:outline-none focus:ring-2 focus:ring-rose-200"
+                />
+              </div>
+            </div>
+
+            <div className="bg-slate-50 px-6 py-3.5 border-t border-slate-100 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={isResettingYear}
+                onClick={() => setResetYearModalOpen(false)}
+                className="rounded-xl border border-slate-300 bg-white hover:bg-slate-100 px-4 py-2 text-sm font-bold text-slate-700 cursor-pointer"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={isResettingYear || resetYearForm.confirmText.trim() !== 'เริ่มปีใหม่'}
+                onClick={async () => {
+                  setIsResettingYear(true);
+                  try {
+                    const res = await appApiCall<{ message?: string }>('/admin/reset-year', resetYearForm);
+                    showToast(res.message || 'รีเซ็ตข้อมูลสำหรับเริ่มปีใหม่เรียบร้อยแล้ว');
+                    setResetYearModalOpen(false);
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'ไม่สามารถรีเซ็ตข้อมูลได้', 'error');
+                  } finally {
+                    setIsResettingYear(false);
+                  }
+                }}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white px-4 py-2 text-sm font-bold shadow-sm transition cursor-pointer"
+              >
+                {isResettingYear ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                <span>ยืนยันรีเซ็ตเริ่มปีใหม่</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Confirm Restore JSON Backup Modal */}
       {restoreConfirmData && (
         <div
@@ -34091,8 +34655,8 @@ export default function App() {
               <Clock className="w-4 h-4 animate-pulse shrink-0" />
               <span>
                 {countdown.isPast
-                  ? 'ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ 14 แล้ว!'
-                  : 'นับถอยหลังสู่วันแข่งขัน (18 กุมภาพันธ์ 2570):'}
+                  ? `ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ ${eventConfig.edition} แล้ว!`
+                  : `นับถอยหลังสู่วันแข่งขัน (${EVENT_SHORT_DATE_TH}):`}
               </span>
             </div>
 

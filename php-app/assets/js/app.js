@@ -178,6 +178,20 @@
     editingJudgeSchoolId: '',
     editingManagerId: null,
     editingRegistrarId: null,
+    eventConfig: {
+      edition: '14',
+      year: '2570',
+      eventTitle: 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570',
+      eventDateLabel: 'วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570',
+      eventShortDateLabel: '18 กุมภาพันธ์ 2570',
+      cardBadgeText: 'วันมาฆบูชา ครั้งที่ 14 ปี 2570',
+      organizerLabel: 'คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14',
+      venueLabel: 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์',
+      countdownTarget: '2027-02-18T08:30:00+07:00',
+    },
+    eventConfigDraft: null,
+    eventConfigDirty: false,
+    syncCertYearOnEventSave: true,
     certNumberConfig: {
       prefix: 'จอ.0010.มฆ',
       year: '2570',
@@ -365,6 +379,18 @@
       state.dharmaQuizClaims = s.dharmaQuizClaims;
     }
     state.customCriteriaByComp = s.customCriteriaByComp || {};
+    if (s.eventConfig && typeof s.eventConfig === 'object') {
+      const mergedEv = mergeClientEventConfig(s.eventConfig);
+      state.eventConfig = mergedEv;
+      if (!state.eventConfigDirty || !state.eventConfigDraft) {
+        state.eventConfigDraft = Object.assign({}, mergedEv);
+      }
+      state.eventMeta = {
+        dateTh: mergedEv.eventDateLabel,
+        titleTh: mergedEv.eventTitle,
+        venueTh: mergedEv.venueLabel,
+      };
+    }
     if (s.certNumberConfig && typeof s.certNumberConfig === 'object') {
       state.certNumberConfig = mergeClientCertConfig(s.certNumberConfig);
       state.certConfigDraft = mergeClientCertConfig(s.certNumberConfig);
@@ -374,6 +400,56 @@
     }
     applySupportChatPayload(s);
     state.storageStats = s.storageStats || null;
+  }
+
+  function mergeClientEventConfig(raw) {
+    const def = {
+      edition: '14',
+      year: '2570',
+      eventTitle: 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570',
+      eventDateLabel: 'วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570',
+      eventShortDateLabel: '18 กุมภาพันธ์ 2570',
+      cardBadgeText: 'วันมาฆบูชา ครั้งที่ 14 ปี 2570',
+      organizerLabel: 'คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14',
+      venueLabel: 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์',
+      countdownTarget: '2027-02-18T08:30:00+07:00',
+    };
+    if (!raw || typeof raw !== 'object') return Object.assign({}, def);
+    const clean = function (v, fb, maxLen) {
+      if (typeof v !== 'string') return fb;
+      const t = v.replace(/\s+/g, ' ').trim();
+      return (t || fb).slice(0, maxLen);
+    };
+    const compact = function (v, fb, maxLen) {
+      if (typeof v !== 'string') return fb;
+      const t = v.replace(/\s+/g, '').trim();
+      return (t || fb).slice(0, maxLen);
+    };
+    let cd = def.countdownTarget;
+    if (typeof raw.countdownTarget === 'string' && raw.countdownTarget.trim()) {
+      let cand = raw.countdownTarget.trim();
+      if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(cand)) cand += ':00+07:00';
+      else if (/^\d{4}-\d{2}-\d{2}$/.test(cand)) cand += 'T08:30:00+07:00';
+      if (Number.isFinite(Date.parse(cand))) cd = cand.slice(0, 40);
+    }
+    return {
+      edition: compact(raw.edition, def.edition, 12),
+      year: compact(raw.year, def.year, 12),
+      eventTitle: clean(raw.eventTitle, def.eventTitle, 260),
+      eventDateLabel: clean(raw.eventDateLabel, def.eventDateLabel, 140),
+      eventShortDateLabel: clean(raw.eventShortDateLabel, def.eventShortDateLabel, 80),
+      cardBadgeText: clean(raw.cardBadgeText, def.cardBadgeText, 120),
+      organizerLabel: clean(raw.organizerLabel, def.organizerLabel, 180),
+      venueLabel: clean(raw.venueLabel, def.venueLabel, 260),
+      countdownTarget: cd,
+    };
+  }
+
+  function toCountdownLocalInputVal(iso) {
+    const s = String(iso || '').trim();
+    const m = s.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})/);
+    if (m) return m[1];
+    return '2027-02-18T08:30';
   }
 
   function mergeClientCertConfig(raw) {
@@ -3124,7 +3200,7 @@
             'กิจกรรม: ' + (comp ? comp.name : '-'),
             'ระดับชั้น: ' + (reg.level || ''),
             'สถานที่: ' + (sched.venue || ''),
-            'วันที่: 18 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+            'วันที่: ' + state.eventConfig.eventShortDateLabel + ' เวลา: ' + (sched.timeRange || '')
           ],
           true
         );
@@ -3135,7 +3211,7 @@
               logoImgHtml +
               '<div style="font-size:16px;font-weight:800;color:#78350f;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวผู้เข้าแข่งขัน</div>' +
               '<div style="font-size:11.2px;font-weight:800;color:#b45309;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-              '<div style="font-size:11.2px;font-weight:800;color:#92400e;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+              '<div style="font-size:11.2px;font-weight:800;color:#92400e;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">' + esc(state.eventConfig.cardBadgeText) + '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;">' +
               '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;flex-shrink:0;max-width:100%;">' +
@@ -3151,7 +3227,7 @@
                 '<div><strong style="color:#78350f;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
                 '<div><strong style="color:#78350f;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
                 '<div><strong style="color:#78350f;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-                '<div><strong style="color:#78350f;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#78350f;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
+                '<div><strong style="color:#78350f;">วันที่:</strong> ' + esc(state.eventConfig.eventShortDateLabel) + ' <span style="display:inline-block;"><strong style="color:#78350f;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;text-align:center;padding:1px 0;flex-shrink:0;">' +
@@ -3201,7 +3277,7 @@
             'กิจกรรม: ' + (comp ? comp.name : '-'),
             'ระดับชั้น: ' + (reg.level || ''),
             'สถานที่: ' + (sched.venue || ''),
-            'วันที่: 18 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+            'วันที่: ' + state.eventConfig.eventShortDateLabel + ' เวลา: ' + (sched.timeRange || '')
           ],
           true
         );
@@ -3212,7 +3288,7 @@
               logoImgHtml +
               '<div style="font-size:16px;font-weight:800;color:#064e3b;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวครูผู้ฝึกสอน</div>' +
               '<div style="font-size:11.2px;font-weight:800;color:#047857;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-              '<div style="font-size:11.2px;font-weight:800;color:#059669;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+              '<div style="font-size:11.2px;font-weight:800;color:#059669;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">' + esc(state.eventConfig.cardBadgeText) + '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;">' +
               '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;flex-shrink:0;max-width:100%;">' +
@@ -3229,7 +3305,7 @@
                 '<div><strong style="color:#064e3b;">กิจกรรม:</strong> ' + esc(comp ? comp.name : '-') + '</div>' +
                 '<div><strong style="color:#064e3b;">ระดับชั้น:</strong> ' + esc(reg.level) + '</div>' +
                 '<div><strong style="color:#064e3b;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-                '<div><strong style="color:#064e3b;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#064e3b;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
+                '<div><strong style="color:#064e3b;">วันที่:</strong> ' + esc(state.eventConfig.eventShortDateLabel) + ' <span style="display:inline-block;"><strong style="color:#064e3b;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
               '</div>' +
             '</div>' +
             '<div style="position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;text-align:center;padding:1px 0;flex-shrink:0;">' +
@@ -3272,7 +3348,7 @@
           'กิจกรรมที่ตัดสิน: ' + displayCompName,
           'ระดับชั้น: ' + (jdg.level || ''),
           'สถานที่: ' + (sched.venue || ''),
-          'วันที่: 18 กุมภาพันธ์ 2570 เวลา: ' + (sched.timeRange || '')
+          'วันที่: ' + state.eventConfig.eventShortDateLabel + ' เวลา: ' + (sched.timeRange || '')
         ],
         Boolean(qrDataUrl)
       );
@@ -3283,7 +3359,7 @@
             logoImgHtml +
             '<div style="font-size:16px;font-weight:800;color:#0c4a6e;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการตัดสิน</div>' +
             '<div style="font-size:11.2px;font-weight:800;color:#0369a1;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-            '<div style="font-size:11.2px;font-weight:800;color:#0284c7;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+            '<div style="font-size:11.2px;font-weight:800;color:#0284c7;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">' + esc(state.eventConfig.cardBadgeText) + '</div>' +
           '</div>' +
           '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5px;">' +
             '<div style="display:flex;flex-direction:column;align-items:center;gap:2px;flex-shrink:0;max-width:100%;">' +
@@ -3299,7 +3375,7 @@
               '<div><strong style="color:#0c4a6e;">กิจกรรมที่ตัดสิน:</strong> ' + esc(displayCompName) + '</div>' +
               '<div><strong style="color:#0c4a6e;">ระดับชั้น:</strong> ' + esc(jdg.level) + '</div>' +
               '<div><strong style="color:#0c4a6e;">สถานที่:</strong> ' + esc(sched.venue) + '</div>' +
-              '<div><strong style="color:#0c4a6e;">วันที่:</strong> 18 กุมภาพันธ์ 2570 <span style="display:inline-block;"><strong style="color:#0c4a6e;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
+              '<div><strong style="color:#0c4a6e;">วันที่:</strong> ' + esc(state.eventConfig.eventShortDateLabel) + ' <span style="display:inline-block;"><strong style="color:#0c4a6e;">เวลา:</strong> ' + esc(sched.timeRange) + '</span></div>' +
             '</div>' +
           '</div>' +
           (qrDataUrl
@@ -3335,8 +3411,8 @@
       const photo = safeImg(mem.photoUrl);
       const lines = ['ตำแหน่ง: ' + (mem.position || 'กรรมการจัดงาน')];
       if (mem.duty) lines.push('ฝ่าย/หน้าที่: ' + mem.duty);
-      lines.push('สถานที่: วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
-      lines.push('วันที่: 18 กุมภาพันธ์ 2570');
+      lines.push('สถานที่: ' + state.eventConfig.venueLabel);
+      lines.push('วันที่: ' + state.eventConfig.eventShortDateLabel);
       const boxMetrics = getCardDetailsBoxMetrics(lines, false);
       return (
         '<div class="card-item" style="width:105mm;height:148.5mm;' + bgFallback + 'border-radius:12px;padding:3.5mm 4.5mm;display:flex;flex-direction:column;gap:2px;position:relative;overflow:hidden;">' +
@@ -3345,7 +3421,7 @@
             logoImgHtml +
             '<div style="font-size:15.5px;font-weight:800;color:#115e59;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.8px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">บัตรประจำตัวกรรมการจัดงาน</div>' +
             '<div style="font-size:11px;font-weight:800;color:#0f766e;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">งานโครงการสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนา</div>' +
-            '<div style="font-size:11px;font-weight:800;color:#0d9488;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">วันมาฆบูชา ครั้งที่ 14 ปี 2570</div>' +
+            '<div style="font-size:11px;font-weight:800;color:#0d9488;line-height:1.38;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;">' + esc(state.eventConfig.cardBadgeText) + '</div>' +
           '</div>' +
           '<div style="position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;">' +
             '<div style="display:flex;flex-direction:column;align-items:center;gap:2.5px;flex-shrink:0;max-width:100%;">' +
@@ -3360,11 +3436,11 @@
             '<div style="align-self:center;width:fit-content;min-width:86%;max-width:100%;flex:0 1 auto;display:flex;flex-direction:column;gap:' + boxMetrics.rowGapPx + 'px;background:rgba(255,255,255,0.90);border-radius:10px;padding:' + boxMetrics.padding + ';font-size:' + boxMetrics.fontSizePx + 'px;line-height:' + boxMetrics.lineHeight + ';color:#0f172a;font-weight:500;word-break:break-word;overflow-wrap:break-word;">' +
               '<div><strong style="color:#115e59;">ตำแหน่ง:</strong> ' + esc(mem.position || 'กรรมการจัดงาน') + '</div>' +
               (mem.duty ? '<div><strong style="color:#115e59;">ฝ่าย/หน้าที่:</strong> ' + esc(mem.duty) + '</div>' : '') +
-              '<div><strong style="color:#115e59;">สถานที่:</strong> วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์</div>' +
-              '<div><strong style="color:#115e59;">วันที่:</strong> 18 กุมภาพันธ์ 2570</div>' +
+              '<div><strong style="color:#115e59;">สถานที่:</strong> ' + esc(state.eventConfig.venueLabel) + '</div>' +
+              '<div><strong style="color:#115e59;">วันที่:</strong> ' + esc(state.eventConfig.eventShortDateLabel) + '</div>' +
             '</div>' +
           '</div>' +
-          '<div style="position:relative;z-index:1;text-align:center;font-size:9.8px;font-weight:800;color:#115e59;line-height:1.38;padding-top:2px;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;flex-shrink:0;">คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14</div>' +
+          '<div style="position:relative;z-index:1;text-align:center;font-size:9.8px;font-weight:800;color:#115e59;line-height:1.38;padding-top:2px;paint-order:stroke fill;-webkit-text-stroke:2.2px #ffffff;text-shadow:0 0 4px #ffffff,0 0 2px #ffffff,1px 1px 0 #ffffff,-1px -1px 0 #ffffff,1px -1px 0 #ffffff,-1px 1px 0 #ffffff;flex-shrink:0;">' + esc(state.eventConfig.organizerLabel) + '</div>' +
         '</div>'
       );
     });
@@ -8277,7 +8353,7 @@
                   '<div><label class="field-label">รหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)</label><input type="password" class="input" id="mJdgPass" value="' + esc(draft.password) + '" /></div>' +
                   '<div><label class="field-label">ชื่อ-นามสกุลกรรมการ *</label><input type="text" class="input" id="mJdgName" value="' + esc(draft.name) + '" required /></div>' +
                   '<div><label class="field-label">เบอร์โทรศัพท์ (ตั้ง PIN 6 ตัวท้ายอัตโนมัติ)</label><input type="tel" inputmode="tel" maxlength="30" class="input" id="mJdgPhone" value="' + esc(draft.phone) + '" placeholder="เช่น 0812345678" /></div>' +
-                  '<div><label class="field-label">PIN สแกน QR 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label><input type="text" inputmode="numeric" maxlength="6" class="input" id="mJdgPin" value="' + esc(draft.pin) + '" placeholder="อัตโนมัติจากเบอร์ 6 ตัวท้าย หรือกำหนดเอง" /></div>' +
+                  '<div><label class="field-label">PIN สแกน QR 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)</label><div style="display:flex;gap:6px;align-items:center;"><input type="text" inputmode="numeric" maxlength="6" class="input" id="mJdgPin" value="' + esc(draft.pin) + '" placeholder="อัตโนมัติจากเบอร์ 6 ตัวท้าย หรือกำหนดเอง" style="flex:1;min-width:0;font-variant-numeric:tabular-nums;" /><button type="button" class="btn btn-outline btn-xs" id="btnRandMJdgPin" style="flex-shrink:0;border-color:#c7d2fe;background:#eef2ff;color:#4338ca;white-space:nowrap;">🎲 สุ่ม 6 หลัก</button><button type="button" class="btn btn-outline btn-xs" id="btnCopyMJdgPin" style="flex-shrink:0;white-space:nowrap;" title="คัดลอกรหัส PIN">คัดลอก</button></div><div id="mJdgPinHint" style="font-size:10.5px;color:#4338ca;font-weight:600;margin-top:3px;display:' + (draft.pin && draft.pin.length >= 4 ? 'block' : 'none') + ';">กรุณาคัดลอก/จดรหัส PIN ก่อนบันทึก (ระบบเก็บรหัสแบบเข้ารหัส)</div></div>' +
                   '<div><label class="field-label">ตำแหน่ง</label><select class="select" id="mJdgPos">' +
                     '<option value="ประธานกรรมการตัดสิน"' + (draft.position === 'ประธานกรรมการตัดสิน' ? ' selected' : '') + '>ประธานกรรมการตัดสิน</option>' +
                     '<option value="กรรมการตัดสิน"' + (draft.position !== 'ประธานกรรมการตัดสิน' ? ' selected' : '') + '>กรรมการตัดสิน</option>' +
@@ -8313,7 +8389,40 @@
       document.getElementById('btnCancelAdmJdgModal').onclick = closeJdgModal;
       document.getElementById('mJdgUser').oninput = function (e) { draft.username = e.target.value; };
       document.getElementById('mJdgPass').oninput = function (e) { draft.password = e.target.value; };
-      document.getElementById('mJdgPin').oninput = function (e) { draft.pin = normalizePinInputDigits(e.target.value); e.target.value = draft.pin; };
+      document.getElementById('mJdgPin').oninput = function (e) {
+        draft.pin = normalizePinInputDigits(e.target.value);
+        e.target.value = draft.pin;
+        const hEl = document.getElementById('mJdgPinHint');
+        if (hEl) hEl.style.display = draft.pin.length >= 4 ? 'block' : 'none';
+      };
+      if (document.getElementById('btnRandMJdgPin')) {
+        document.getElementById('btnRandMJdgPin').onclick = function () {
+          const nextPin = generateRandomJudgePin(6);
+          draft.pin = nextPin;
+          const pinEl = document.getElementById('mJdgPin');
+          if (pinEl) pinEl.value = nextPin;
+          const hEl = document.getElementById('mJdgPinHint');
+          if (hEl) hEl.style.display = 'block';
+          showToast('สุ่มรหัส PIN 6 หลักแล้ว: ' + nextPin);
+        };
+      }
+      if (document.getElementById('btnCopyMJdgPin')) {
+        document.getElementById('btnCopyMJdgPin').onclick = function () {
+          const val = normalizePinInputDigits(draft.pin || '');
+          if (val.length < 4) {
+            showToast('กรุณากรอกหรือสุ่มรหัส PIN 4–6 หลักก่อนคัดลอก', 'error');
+            return;
+          }
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(val).then(
+              function () { showToast('คัดลอกรหัส PIN ' + val + ' แล้ว'); },
+              function () { showToast('ไม่สามารถคัดลอกได้ กรุณาจดรหัส PIN ด้วยตนเอง', 'error'); }
+            );
+          } else {
+            showToast('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาจดรหัส PIN: ' + val);
+          }
+        };
+      }
       document.getElementById('mJdgName').oninput = function (e) { draft.name = e.target.value; };
       document.getElementById('mJdgPhone').oninput = function (e) {
         const nextPhone = e.target.value;
@@ -9211,6 +9320,29 @@
   function normalizePinInputDigits(val) {
     const thaiDigits = { '๐': '0', '๑': '1', '๒': '2', '๓': '3', '๔': '4', '๕': '5', '๖': '6', '๗': '7', '๘': '8', '๙': '9' };
     return String(val == null ? '' : val).replace(/[๐-๙]/g, function (ch) { return thaiDigits[ch] || ch; }).replace(/\D/g, '').slice(0, 6);
+  }
+
+  function generateRandomJudgePin(length) {
+    const safeLen = Math.max(4, Math.min(6, Math.round(length || 6)));
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      let digits = '';
+      if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.getRandomValues === 'function') {
+        const buf = new Uint32Array(safeLen);
+        window.crypto.getRandomValues(buf);
+        for (let i = 0; i < safeLen; i += 1) {
+          digits += String(buf[i] % 10);
+        }
+      } else {
+        for (let i = 0; i < safeLen; i += 1) {
+          digits += String(Math.floor(Math.random() * 10));
+        }
+      }
+      if (/^(\d)\1+$/.test(digits) || digits === '123456' || digits === '654321') {
+        continue;
+      }
+      return digits;
+    }
+    return String(Math.floor(100000 + Math.random() * 900000)).slice(0, safeLen);
   }
 
   function openJudgeQrLoginModal(initialToken) {
@@ -12847,7 +12979,7 @@
             '<input type="password" class="input" id="admJdgPass" placeholder="' + (editJdg ? 'รหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)' : 'รหัสผ่าน (ค่าเริ่มต้น 1234)') + '" />' +
             '<input type="text" class="input" id="admJdgName" value="' + esc(editJdg ? editJdg.name : '') + '" placeholder="ชื่อ-นามสกุลกรรมการ *" required />' +
             '<input type="tel" inputmode="tel" maxlength="30" class="input" id="admJdgPhone" value="' + esc(editJdg ? (editJdg.phone || '') : '') + '" placeholder="เบอร์โทร (ตั้ง PIN 6 ตัวท้ายอัตโนมัติ)" />' +
-            '<input type="text" inputmode="numeric" maxlength="6" class="input" id="admJdgPin" placeholder="' + (editJdg ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR (อัตโนมัติจากเบอร์ 6 ตัวท้าย)') + '" />' +
+            '<div style="display:flex;flex-direction:column;gap:3px;"><div style="display:flex;gap:6px;align-items:center;"><input type="text" inputmode="numeric" maxlength="6" class="input" id="admJdgPin" placeholder="' + (editJdg ? 'PIN 4–6 หลักใหม่ (เว้นว่างถ้าไม่เปลี่ยน)' : 'PIN สแกน QR (อัตโนมัติจากเบอร์ 6 ตัวท้าย)') + '" style="flex:1;min-width:0;font-variant-numeric:tabular-nums;" /><button type="button" class="btn btn-outline btn-xs" id="btnRandAdmJdgPin" style="flex-shrink:0;border-color:#c7d2fe;background:#eef2ff;color:#4338ca;white-space:nowrap;">🎲 สุ่ม</button><button type="button" class="btn btn-outline btn-xs" id="btnCopyAdmJdgPin" style="flex-shrink:0;white-space:nowrap;" title="คัดลอกรหัส PIN">คัดลอก</button></div><div id="admJdgPinHint" style="font-size:10.5px;color:#4338ca;font-weight:600;display:none;">กรุณาคัดลอก/จดรหัส PIN ก่อนบันทึก (ระบบเก็บรหัสแบบเข้ารหัส)</div></div>' +
             '<input type="text" class="input" id="admJdgPos" value="' + esc(editJdg ? editJdg.position : 'กรรมการตัดสิน') + '" placeholder="ตำแหน่ง" />' +
             '<select class="select" id="admJdgComp">' + state.competitions.filter(function (c) { return c.id !== 'comp-4'; }).map(function (c) { return '<option value="' + esc(c.id) + '"' + ((jdgComp.id === 'comp-4' ? 'comp-3' : jdgComp.id) === c.id ? ' selected' : '') + '>' + esc(getJudgePanelSelectLabel(c)) + '</option>'; }).join('') + '</select>' +
             '<select class="select" id="admJdgLvl">' + jdgComp.levels.map(function (l) { return '<option value="' + esc(l) + '"' + (editJdg && editJdg.level === l ? ' selected' : '') + '>' + esc(l) + '</option>'; }).join('') + '</select>' +
@@ -13002,6 +13134,42 @@
             '<div><button type="submit" class="btn btn-dark">บันทึกบัญชีผู้ดูแลระบบ</button></div>' +
           '</form>' +
         '</div>' +
+        (function () {
+          const evDraft = state.eventConfigDraft || state.eventConfig;
+          return (
+            '<div class="card stack" style="border:1px solid #fcd34d;">' +
+              '<div class="row-between" style="gap:10px;flex-wrap:wrap;">' +
+                '<div>' +
+                  '<h3 style="margin:0;">📅 ตั้งค่าประจำปี &amp; เตรียมระบบสำหรับปีถัดไป</h3>' +
+                  '<p style="margin:4px 0 0;font-size:13px;color:#64748b;">ปรับครั้งที่ ปี พ.ศ. ชื่องาน วันที่จัดงาน ข้อความบนบัตร และวันนับถอยหลังได้โดยไม่ต้องแก้โค้ด</p>' +
+                '</div>' +
+                '<button type="button" class="btn btn-rose btn-sm" id="btnOpenResetYearModal">🔄 รีเซ็ตข้อมูลเริ่มปีใหม่</button>' +
+              '</div>' +
+              '<form id="admEventConfigForm" class="stack">' +
+                '<div class="grid-2">' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">ครั้งที่</label><input type="text" class="input" id="evEdition" value="' + esc(evDraft.edition) + '" placeholder="เช่น 15" /></div>' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">ปี พ.ศ.</label><input type="text" class="input" id="evYear" value="' + esc(evDraft.year) + '" placeholder="เช่น 2571" /></div>' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">วันที่จัดงาน (แบบสั้นบนบัตร)</label><input type="text" class="input" id="evShortDate" value="' + esc(evDraft.eventShortDateLabel) + '" placeholder="เช่น 18 กุมภาพันธ์ 2571" /></div>' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">วันและเวลานับถอยหลัง</label><input type="datetime-local" class="input" id="evCountdown" value="' + esc(toCountdownLocalInputVal(evDraft.countdownTarget)) + '" /></div>' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">วันที่จัดงาน (แบบเต็ม)</label><input type="text" class="input" id="evDateLabel" value="' + esc(evDraft.eventDateLabel) + '" /></div>' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">ข้อความย่อบนบัตรประจำตัว</label><input type="text" class="input" id="evCardBadge" value="' + esc(evDraft.cardBadgeText) + '" /></div>' +
+                '</div>' +
+                '<div><label style="font-size:12px;font-weight:700;color:#334155;">ชื่องานเต็ม</label><input type="text" class="input" id="evTitle" value="' + esc(evDraft.eventTitle) + '" /></div>' +
+                '<div class="grid-2">' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">ชื่อคณะกรรมการจัดงาน (ท้ายบัตรจัดงาน)</label><input type="text" class="input" id="evOrganizer" value="' + esc(evDraft.organizerLabel) + '" /></div>' +
+                  '<div><label style="font-size:12px;font-weight:700;color:#334155;">สถานที่จัดงานหลัก</label><input type="text" class="input" id="evVenue" value="' + esc(evDraft.venueLabel) + '" /></div>' +
+                '</div>' +
+                '<div class="row-between" style="flex-wrap:wrap;gap:10px;border-top:1px solid #f1f5f9;padding-top:10px;">' +
+                  '<label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:#334155;cursor:pointer;"><input type="checkbox" id="evSyncCertYear" ' + (state.syncCertYearOnEventSave ? 'checked' : '') + ' /> อัปเดตปี พ.ศ. ในเลขที่เกียรติบัตรให้ตรงกัน</label>' +
+                  '<div class="row-wrap">' +
+                    '<button type="button" class="btn btn-sm" id="btnResetEvDraft">คืนค่าที่บันทึกไว้</button>' +
+                    '<button type="submit" class="btn btn-amber btn-sm">💾 บันทึกการตั้งค่าประจำปี</button>' +
+                  '</div>' +
+                '</div>' +
+              '</form>' +
+            '</div>'
+          );
+        })() +
         '<div class="card stack">' +
           '<div class="row-between">' +
             '<div><h3 style="margin:0;">💾 ระบบจัดเก็บข้อมูลและไฟล์ภาพบนเซิร์ฟเวอร์</h3><p style="margin:4px 0 0;font-size:13px;color:#64748b;">จัดเก็บแยกหมวดหมู่ใน data/*.json และ uploads/{students,coaches,judges,backgrounds}/</p></div>' +
@@ -13444,6 +13612,36 @@
     if (document.getElementById('admJdgPin')) {
       document.getElementById('admJdgPin').oninput = function (e) {
         e.target.value = normalizePinInputDigits(e.target.value);
+        const hEl = document.getElementById('admJdgPinHint');
+        if (hEl) hEl.style.display = e.target.value.length >= 4 ? 'block' : 'none';
+      };
+    }
+    if (document.getElementById('btnRandAdmJdgPin')) {
+      document.getElementById('btnRandAdmJdgPin').onclick = function () {
+        const nextPin = generateRandomJudgePin(6);
+        const pinEl = document.getElementById('admJdgPin');
+        if (pinEl) pinEl.value = nextPin;
+        const hEl = document.getElementById('admJdgPinHint');
+        if (hEl) hEl.style.display = 'block';
+        showToast('สุ่มรหัส PIN 6 หลักแล้ว: ' + nextPin);
+      };
+    }
+    if (document.getElementById('btnCopyAdmJdgPin')) {
+      document.getElementById('btnCopyAdmJdgPin').onclick = function () {
+        const pinEl = document.getElementById('admJdgPin');
+        const val = pinEl ? normalizePinInputDigits(pinEl.value) : '';
+        if (val.length < 4) {
+          showToast('กรุณากรอกหรือสุ่มรหัส PIN 4–6 หลักก่อนคัดลอก', 'error');
+          return;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(val).then(
+            function () { showToast('คัดลอกรหัส PIN ' + val + ' แล้ว'); },
+            function () { showToast('ไม่สามารถคัดลอกได้ กรุณาจดรหัส PIN ด้วยตนเอง', 'error'); }
+          );
+        } else {
+          showToast('ไม่สามารถคัดลอกอัตโนมัติได้ กรุณาจดรหัส PIN: ' + val);
+        }
       };
     }
     if (document.getElementById('admJdgForm')) {
@@ -13589,6 +13787,144 @@
           });
           showToast(res.message); renderAll();
         } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+
+    const evForm = document.getElementById('admEventConfigForm');
+    if (evForm) {
+      const bindEvInput = function (id, field, isDate) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.oninput = function () {
+          state.eventConfigDirty = true;
+          if (!state.eventConfigDraft) state.eventConfigDraft = Object.assign({}, state.eventConfig);
+          state.eventConfigDraft[field] = isDate ? (el.value ? el.value + ':00+07:00' : state.eventConfig.countdownTarget) : el.value;
+        };
+      };
+      bindEvInput('evEdition', 'edition', false);
+      bindEvInput('evYear', 'year', false);
+      bindEvInput('evShortDate', 'eventShortDateLabel', false);
+      bindEvInput('evCountdown', 'countdownTarget', true);
+      bindEvInput('evDateLabel', 'eventDateLabel', false);
+      bindEvInput('evCardBadge', 'cardBadgeText', false);
+      bindEvInput('evTitle', 'eventTitle', false);
+      bindEvInput('evOrganizer', 'organizerLabel', false);
+      bindEvInput('evVenue', 'venueLabel', false);
+      const syncEl = document.getElementById('evSyncCertYear');
+      if (syncEl) {
+        syncEl.onchange = function () { state.syncCertYearOnEventSave = Boolean(syncEl.checked); };
+      }
+      const resetDraftBtn = document.getElementById('btnResetEvDraft');
+      if (resetDraftBtn) {
+        resetDraftBtn.onclick = function () {
+          state.eventConfigDirty = false;
+          state.eventConfigDraft = Object.assign({}, state.eventConfig);
+          renderAll();
+        };
+      }
+      evForm.onsubmit = async function (e) {
+        e.preventDefault();
+        try {
+          const payload = Object.assign({}, state.eventConfigDraft || state.eventConfig, {
+            edition: (document.getElementById('evEdition') || {}).value,
+            year: (document.getElementById('evYear') || {}).value,
+            eventShortDateLabel: (document.getElementById('evShortDate') || {}).value,
+            countdownTarget: (function () {
+              const v = ((document.getElementById('evCountdown') || {}).value || '').trim();
+              return v ? v + ':00+07:00' : state.eventConfig.countdownTarget;
+            })(),
+            eventDateLabel: (document.getElementById('evDateLabel') || {}).value,
+            cardBadgeText: (document.getElementById('evCardBadge') || {}).value,
+            eventTitle: (document.getElementById('evTitle') || {}).value,
+            organizerLabel: (document.getElementById('evOrganizer') || {}).value,
+            venueLabel: (document.getElementById('evVenue') || {}).value,
+            syncCertYear: Boolean((document.getElementById('evSyncCertYear') || {}).checked),
+          });
+          const res = await apiCall('save_event_config', payload);
+          state.eventConfigDirty = false;
+          if (res.state && res.state.eventConfig) {
+            state.eventConfig = mergeClientEventConfig(res.state.eventConfig);
+            state.eventConfigDraft = Object.assign({}, state.eventConfig);
+          }
+          showToast(res.message || 'บันทึกการตั้งค่าประจำปีเรียบร้อยแล้ว');
+          updateCountdown();
+          renderAll();
+        } catch (err) { showToast(err.message, 'error'); }
+      };
+    }
+
+    const openResetYearBtn = document.getElementById('btnOpenResetYearModal');
+    if (openResetYearBtn) {
+      openResetYearBtn.onclick = function () {
+        const mc = document.getElementById('modalContainer');
+        if (!mc) return;
+        const closeM = function () { mc.innerHTML = ''; };
+        const regCount = Array.isArray(state.registrations) ? state.registrations.length : 0;
+        const jdgCount = Array.isArray(state.judges) ? state.judges.length : 0;
+        const ovrCount = Object.keys((state.certNumberConfig && state.certNumberConfig.overrides) || {}).length;
+        mc.innerHTML =
+          '<div class="modal-backdrop" id="resetYearBackdrop">' +
+            '<div class="modal-card" style="max-width:560px;padding:0;overflow:hidden;">' +
+              '<div style="background:#dc2626;color:#fff;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;">' +
+                '<strong style="font-size:16px;">⚠️ รีเซ็ตข้อมูลเพื่อเริ่มปีใหม่</strong>' +
+                '<button type="button" id="btnCloseResetYear" style="background:none;border:none;color:#fff;font-size:20px;cursor:pointer;">×</button>' +
+              '</div>' +
+              '<div class="stack" style="padding:18px 20px;max-height:70vh;overflow:auto;">' +
+                '<div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:12px;padding:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">' +
+                  '<div style="font-size:13px;color:#78350f;"><strong>แนะนำให้สำรองข้อมูลปีเก่าเก็บไว้ก่อน</strong><br/>ไฟล์ .json ใช้เก็บหลักฐานหรือกู้คืนย้อนหลังได้</div>' +
+                  '<a href="api.php?action=export_backup" class="btn btn-amber btn-sm" download>⬇ สำรองข้อมูลก่อน</a>' +
+                '</div>' +
+                '<div style="background:#ecfdf5;border:1px solid #6ee7b7;border-radius:12px;padding:10px 12px;font-size:12.5px;color:#065f46;"><strong>ข้อมูลที่ยังเก็บไว้ตามเดิมเสมอ:</strong> รายชื่อโรงเรียนและบัญชีโรงเรียน • บัญชีผู้ดูแล/ผู้จัดการ/ลงทะเบียน • คณะกรรมการจัดงาน • ตารางแข่งขัน • เกณฑ์การให้คะแนน • เอกสารดาวน์โหลด • พื้นหลังบัตร/เกียรติบัตร</div>' +
+                '<div class="stack" style="gap:8px;font-size:13px;">' +
+                  '<label style="display:flex;gap:8px;align-items:flex-start;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryClearRegs" checked /> <span><strong>ล้างทีมสมัคร คะแนน ผลอนุมัติ เช็กอิน และลำดับจับสลาก</strong><br/><small style="color:#64748b;">รวมกระดาษคำตอบธรรมศึกษาของปีเก่า (' + regCount + ' ทีม)</small></span></label>' +
+                  '<label style="display:flex;gap:8px;align-items:flex-start;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryClearCertOvr" checked /> <span><strong>ล้างเลขที่เกียรติบัตรที่แก้ไขเฉพาะบุคคล</strong><br/><small style="color:#64748b;">คงคำนำหน้าและรหัสประเภทไว้ (' + ovrCount + ' รายการ)</small></span></label>' +
+                  '<label style="display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryCloseReg" checked /> <span><strong>ปิดรับสมัครชั่วคราว</strong> ระหว่างเตรียมข้อมูลปีใหม่</span></label>' +
+                  '<label style="display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryClearJudges" /> <span>ล้างรายชื่อกรรมการตัดสินทั้งหมด (' + jdgCount + ' ท่าน)</span></label>' +
+                  '<label style="display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryClearDharmaCfg" /> <span>ล้างเฉลยและตั้งค่าข้อสอบธรรมศึกษา</span></label>' +
+                  '<label style="display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryClearAnn" /> <span>ล้างบอร์ดประกาศประชาสัมพันธ์ปีเก่า</span></label>' +
+                  '<label style="display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryClearChat" /> <span>ล้างประวัติข้อความแชทช่วยเหลือ</span></label>' +
+                  '<label style="display:flex;gap:8px;align-items:center;border:1px solid #e2e8f0;padding:8px 10px;border-radius:10px;cursor:pointer;"><input type="checkbox" id="ryClearVisitor" /> <span>รีเซ็ตสถิติยอดผู้เข้าชมเว็บไซต์เป็น 0</span></label>' +
+                '</div>' +
+                '<div>' +
+                  '<label style="display:block;font-size:13px;font-weight:700;color:#be123c;margin-bottom:4px;">พิมพ์คำว่า <u>เริ่มปีใหม่</u> เพื่อยืนยัน</label>' +
+                  '<input type="text" class="input" id="ryConfirmText" placeholder="เริ่มปีใหม่" />' +
+                '</div>' +
+              '</div>' +
+              '<div style="background:#f8fafc;padding:12px 20px;border-top:1px solid #e2e8f0;display:flex;justify-content:flex-end;gap:8px;">' +
+                '<button type="button" class="btn btn-sm" id="btnCancelResetYear">ยกเลิก</button>' +
+                '<button type="button" class="btn btn-rose btn-sm" id="btnConfirmResetYear" disabled>ยืนยันรีเซ็ตเริ่มปีใหม่</button>' +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        const backdrop = document.getElementById('resetYearBackdrop');
+        if (backdrop) backdrop.onclick = function (e) { if (e.target === backdrop) closeM(); };
+        document.getElementById('btnCloseResetYear').onclick = closeM;
+        document.getElementById('btnCancelResetYear').onclick = closeM;
+        const cInp = document.getElementById('ryConfirmText');
+        const cBtn = document.getElementById('btnConfirmResetYear');
+        cInp.oninput = function () { cBtn.disabled = cInp.value.trim() !== 'เริ่มปีใหม่'; };
+        cBtn.onclick = async function () {
+          cBtn.disabled = true;
+          try {
+            const res = await apiCall('reset_year', {
+              confirmText: cInp.value.trim(),
+              clearRegistrations: document.getElementById('ryClearRegs').checked,
+              clearCertOverrides: document.getElementById('ryClearCertOvr').checked,
+              closeRegistration: document.getElementById('ryCloseReg').checked,
+              clearJudges: document.getElementById('ryClearJudges').checked,
+              clearDharmaConfigs: document.getElementById('ryClearDharmaCfg').checked,
+              clearAnnouncements: document.getElementById('ryClearAnn').checked,
+              clearSupportThreads: document.getElementById('ryClearChat').checked,
+              clearVisitorStats: document.getElementById('ryClearVisitor').checked,
+            });
+            closeM();
+            showToast(res.message || 'รีเซ็ตข้อมูลสำหรับเริ่มปีใหม่เรียบร้อยแล้ว');
+            renderAll();
+          } catch (err) {
+            cBtn.disabled = cInp.value.trim() !== 'เริ่มปีใหม่';
+            showToast(err.message, 'error');
+          }
+        };
       };
     }
 
@@ -16081,16 +16417,20 @@
   }
 
   function updateCountdown() {
-    const target = new Date('2027-02-18T08:30:00+07:00').getTime();
+    const ec = state.eventConfig || {};
+    const parsedTarget = Date.parse(ec.countdownTarget || '2027-02-18T08:30:00+07:00');
+    const target = Number.isFinite(parsedTarget) ? parsedTarget : new Date('2027-02-18T08:30:00+07:00').getTime();
     const diff = target - Date.now();
     const txtEl = document.getElementById('countdownText');
     const badgeEl = document.getElementById('countdownBadge');
     const daysEl = document.getElementById('countdownDays');
+    const editionLabel = ec.edition || '14';
+    const shortDateLabel = ec.eventShortDateLabel || '18 กุมภาพันธ์ 2570';
     if (diff <= 0) {
-      if (txtEl) txtEl.textContent = 'ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ 14 แล้ว!';
+      if (txtEl) txtEl.textContent = 'ถึงวันจัดการแข่งขันวันมาฆบูชา ครั้งที่ ' + editionLabel + ' แล้ว!';
       if (badgeEl) badgeEl.classList.add('hidden');
     } else {
-      if (txtEl) txtEl.textContent = 'นับถอยหลังสู่วันแข่งขัน (18 กุมภาพันธ์ 2570):';
+      if (txtEl) txtEl.textContent = 'นับถอยหลังสู่วันแข่งขัน (' + shortDateLabel + '):';
       if (badgeEl) badgeEl.classList.remove('hidden');
       if (daysEl) daysEl.textContent = String(Math.floor(diff / (1000 * 60 * 60 * 24)));
     }

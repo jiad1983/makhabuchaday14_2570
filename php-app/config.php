@@ -9,6 +9,12 @@ define('DB_FILE', DATA_DIR . DIRECTORY_SEPARATOR . 'db.json');
 define('EVENT_DATE_TH', 'วันพฤหัสบดีที่ 18 กุมภาพันธ์ พ.ศ. 2570');
 define('EVENT_TITLE_TH', 'งานสัปดาห์ส่งเสริมวันสำคัญทางพระพุทธศาสนาวันมาฆบูชา ครั้งที่ 14 ประจำปี 2570');
 define('EVENT_VENUE_TH', 'วัดหนองบัว และโรงเรียนบ้านหนองบัว ตำบลหนองบัว อำเภอศีขรภูมิ จังหวัดสุรินทร์');
+define('EVENT_SHORT_DATE_TH', '18 กุมภาพันธ์ 2570');
+define('EVENT_EDITION_DEFAULT', '14');
+define('EVENT_YEAR_DEFAULT', '2570');
+define('EVENT_CARD_BADGE_TH', 'วันมาฆบูชา ครั้งที่ 14 ปี 2570');
+define('EVENT_ORGANIZER_TH', 'คณะกรรมการจัดงานโครงการวันมาฆบูชา ครั้งที่ 14');
+define('EVENT_COUNTDOWN_DEFAULT', '2027-02-18T08:30:00+07:00');
 
 define('UPLOAD_CATEGORIES', ['students', 'coaches', 'judges', 'backgrounds', 'documents', 'announcements']);
 define('DOCUMENT_KEYS', ['suthibat', 'sitemap', 'schedule', 'orders', 'invitation', 'manual']);
@@ -581,6 +587,73 @@ function mergeAnnouncementBoard($raw): array
     ];
 }
 
+function getDefaultEventConfig(): array
+{
+    return [
+        'edition' => EVENT_EDITION_DEFAULT,
+        'year' => EVENT_YEAR_DEFAULT,
+        'eventTitle' => EVENT_TITLE_TH,
+        'eventDateLabel' => EVENT_DATE_TH,
+        'eventShortDateLabel' => EVENT_SHORT_DATE_TH,
+        'cardBadgeText' => EVENT_CARD_BADGE_TH,
+        'organizerLabel' => EVENT_ORGANIZER_TH,
+        'venueLabel' => EVENT_VENUE_TH,
+        'countdownTarget' => EVENT_COUNTDOWN_DEFAULT,
+    ];
+}
+
+function mergeEventConfig($raw): array
+{
+    $def = getDefaultEventConfig();
+    if (!is_array($raw)) {
+        return $def;
+    }
+    $cleanStr = static function ($v, string $fallback, int $maxLen): string {
+        if (!is_string($v)) {
+            return $fallback;
+        }
+        $trimmed = trim((string)preg_replace('/\s+/u', ' ', $v));
+        if ($trimmed === '') {
+            return $fallback;
+        }
+        return function_exists('mb_substr') ? mb_substr($trimmed, 0, $maxLen, 'UTF-8') : substr($trimmed, 0, $maxLen);
+    };
+    $compactStr = static function ($v, string $fallback, int $maxLen): string {
+        if (!is_string($v)) {
+            return $fallback;
+        }
+        $trimmed = trim((string)preg_replace('/\s+/u', '', $v));
+        if ($trimmed === '') {
+            return $fallback;
+        }
+        return function_exists('mb_substr') ? mb_substr($trimmed, 0, $maxLen, 'UTF-8') : substr($trimmed, 0, $maxLen);
+    };
+    $countdownRaw = is_string($raw['countdownTarget'] ?? null) ? trim($raw['countdownTarget']) : '';
+    $countdown = $def['countdownTarget'];
+    if ($countdownRaw !== '') {
+        $cand = $countdownRaw;
+        if (preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/', $cand)) {
+            $cand .= ':00+07:00';
+        } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/', $cand)) {
+            $cand .= 'T08:30:00+07:00';
+        }
+        if (strtotime($cand) !== false) {
+            $countdown = substr($cand, 0, 40);
+        }
+    }
+    return [
+        'edition' => $compactStr($raw['edition'] ?? null, $def['edition'], 12),
+        'year' => $compactStr($raw['year'] ?? null, $def['year'], 12),
+        'eventTitle' => $cleanStr($raw['eventTitle'] ?? null, $def['eventTitle'], 260),
+        'eventDateLabel' => $cleanStr($raw['eventDateLabel'] ?? null, $def['eventDateLabel'], 140),
+        'eventShortDateLabel' => $cleanStr($raw['eventShortDateLabel'] ?? null, $def['eventShortDateLabel'], 80),
+        'cardBadgeText' => $cleanStr($raw['cardBadgeText'] ?? null, $def['cardBadgeText'], 120),
+        'organizerLabel' => $cleanStr($raw['organizerLabel'] ?? null, $def['organizerLabel'], 180),
+        'venueLabel' => $cleanStr($raw['venueLabel'] ?? null, $def['venueLabel'], 260),
+        'countdownTarget' => $countdown,
+    ];
+}
+
 function getDefaultCertNumberConfig(): array
 {
     return [
@@ -957,6 +1030,7 @@ function getDbDefaults(): array
         'registrationOpen' => true,
         'newsTicker' => getDefaultNewsTicker(),
         'announcementBoard' => getDefaultAnnouncementBoard(),
+        'eventConfig' => getDefaultEventConfig(),
         'certNumberConfig' => getDefaultCertNumberConfig(),
         'menuPermissions' => [
             'student-card' => true,
@@ -1029,6 +1103,7 @@ function createInitialDb(): array
         'registrationOpen' => true,
         'newsTicker' => getDefaultNewsTicker(),
         'announcementBoard' => getDefaultAnnouncementBoard(),
+        'eventConfig' => getDefaultEventConfig(),
         'certNumberConfig' => getDefaultCertNumberConfig(),
         'menuPermissions' => [
             'student-card' => true,
@@ -1672,6 +1747,7 @@ function buildPhpDomainPayloads(array $normalized): array
         'registrationOpen' => (bool)($normalized['registrationOpen'] ?? true),
         'newsTicker' => mergeNewsTicker($normalized['newsTicker'] ?? null),
         'announcementBoard' => mergeAnnouncementBoard($normalized['announcementBoard'] ?? null),
+        'eventConfig' => mergeEventConfig($normalized['eventConfig'] ?? null),
         'certNumberConfig' => mergeCertNumberConfig($normalized['certNumberConfig'] ?? null),
         'visitorStats' => mergeVisitorStats($normalized['visitorStats'] ?? null),
         'menuPermissions' => $asObj($normalized['menuPermissions'] ?? []),
@@ -1718,6 +1794,7 @@ function assemblePhpDbFromDomainMap(array $domainMap): array
         'registrationOpen' => $sys['registrationOpen'] ?? true,
         'newsTicker' => $sys['newsTicker'] ?? null,
         'announcementBoard' => $sys['announcementBoard'] ?? null,
+        'eventConfig' => $sys['eventConfig'] ?? null,
         'certNumberConfig' => $sys['certNumberConfig'] ?? null,
         'visitorStats' => $sys['visitorStats'] ?? null,
         'menuPermissions' => $sys['menuPermissions'] ?? [],
@@ -1764,6 +1841,7 @@ function hydrateDbShape(array $decoded, bool &$migrated = false): array
     $decoded['documents'] = mergeDocumentsMap(is_array($decoded['documents'] ?? null) ? $decoded['documents'] : []);
     $decoded['newsTicker'] = mergeNewsTicker($decoded['newsTicker'] ?? null);
     $decoded['announcementBoard'] = mergeAnnouncementBoard($decoded['announcementBoard'] ?? null);
+    $decoded['eventConfig'] = mergeEventConfig($decoded['eventConfig'] ?? null);
     $decoded['certNumberConfig'] = mergeCertNumberConfig($decoded['certNumberConfig'] ?? null);
     $decoded['visitorStats'] = mergeVisitorStats($decoded['visitorStats'] ?? null);
     $decoded['trophyCheckIns'] = mergeTrophyCheckIns($decoded['trophyCheckIns'] ?? null);
@@ -2284,11 +2362,15 @@ function buildClientPayload(array $db, array $auth, string $rawChatToken = ''): 
         'csrfToken' => (string)($_SESSION['csrf_token'] ?? ''),
         'authSession' => $auth,
         'competitions' => getCompetitions(),
-        'eventMeta' => [
-            'dateTh' => EVENT_DATE_TH,
-            'titleTh' => EVENT_TITLE_TH,
-            'venueTh' => EVENT_VENUE_TH,
-        ],
+        'eventMeta' => (static function () use ($db) {
+            $ec = mergeEventConfig($db['eventConfig'] ?? null);
+            return [
+                'dateTh' => $ec['eventDateLabel'],
+                'titleTh' => $ec['eventTitle'],
+                'venueTh' => $ec['venueLabel'],
+            ];
+        })(),
+        'eventConfig' => mergeEventConfig($db['eventConfig'] ?? null),
         'adminProfile' => [
             'username' => $role === 'admin' ? (string)($db['adminCredentials']['username'] ?? 'admin') : '',
             'displayName' => (string)($db['adminCredentials']['displayName'] ?? 'ผู้ดูแลระบบ'),
